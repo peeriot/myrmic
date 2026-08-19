@@ -582,6 +582,9 @@ extern "C" fn wamr_runtime(wamr_context_box: *mut c_void) {
                     }
                 }
                 CellMessage::Destroy => {
+                    // Cancel any GPIO watch the cell left armed before clearing the channel below,
+                    // so the pins come back to the table and no watch fires into the next cell.
+                    crate::async_request::gpio::cancel_all_watches();
                     // The cell owned whatever BLE state it left behind (an active scan/connection, subscriptions); wipe
                     // it back to idle so the next cell sees a deterministic radio, not this one's leftovers.
                     #[cfg(feature = "ble")]

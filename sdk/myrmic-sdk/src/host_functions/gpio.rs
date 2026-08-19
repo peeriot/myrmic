@@ -76,7 +76,7 @@ macro_rules! impl_pin {
                     /// Claims the pin if the host hardware exposes it, `None` otherwise.
                     pub fn try_get() -> Option<Self> {
                         // SAFETY: calling the imported function without handling memory
-                        if unsafe { is_pin_supported(Self::PIN_ID) == 1 } {
+                        if unsafe { gpio_is_pin_supported(Self::PIN_ID) == 1 } {
                             Some(Self)
                         } else {
                             None
@@ -92,7 +92,7 @@ macro_rules! impl_pin {
                     fn is_high(&mut self) -> Result<bool, Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            match read_pin(Self::PIN_ID) {
+                            match gpio_read(Self::PIN_ID) {
                                 0 => Ok(false),
                                 1 => Ok(true),
                                 _ => Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other),
@@ -103,7 +103,7 @@ macro_rules! impl_pin {
                     fn is_low(&mut self) -> Result<bool, Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            match read_pin(Self::PIN_ID) {
+                            match gpio_read(Self::PIN_ID) {
                                 0 => Ok(true),
                                 1 => Ok(false),
                                 _ => Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other),
@@ -125,13 +125,19 @@ macro_rules! impl_pin {
                     ) -> $crate::ApiResult<()> {
                         $crate::host_functions::gpio::watch_pin(Self::PIN_ID, trigger, callback)
                     }
+
+                    /// Toggles the pin's output level (low becomes high, high becomes low) and
+                    /// returns the resulting level (`true` = high).
+                    pub fn toggle(&self) -> $crate::ApiResult<bool> {
+                        $crate::host_functions::gpio::toggle_pin(Self::PIN_ID)
+                    }
                 }
 
                 impl $crate::__reexports::embedded_hal::digital::OutputPin for [<Gpio $pin>] {
                     fn set_low(&mut self) -> Result<(), Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            if set(Self::PIN_ID, 0) == 0 {
+                            if gpio_set(Self::PIN_ID,0) == 0 {
                                 Ok(())
                             } else {
                                 Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
@@ -143,7 +149,7 @@ macro_rules! impl_pin {
                     fn set_high(&mut self) -> Result<(), Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            if set(Self::PIN_ID, 1) == 0 {
+                            if gpio_set(Self::PIN_ID,1) == 0 {
                                 Ok(())
                             } else {
                                 Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
@@ -187,6 +193,16 @@ fn watch_pin(pin: i32, trigger: Trigger, callback: Callback<bool>) -> ApiResult<
     unsafe { gpio_watch(pin, trigger as _, bytes.as_ptr(), bytes.len() as i32) }.to_result()
 }
 
+/// Toggles the pin's output level and returns the resulting level (`true` = high).
+fn toggle_pin(pin: i32) -> ApiResult<bool> {
+    // SAFETY: no linear-memory access; scalar argument only.
+    match unsafe { gpio_toggle(pin) } {
+        0 => Ok(false),
+        1 => Ok(true),
+        err => Err(err.into()),
+    }
+}
+
 /// Extracts the wire command name a callback targets.
 fn command_name<T>(callback: Callback<T>) -> String {
     let command: Command = callback.into();
@@ -205,7 +221,7 @@ unsafe extern "C" {
     /// - 0 if unavailable
     /// - 1 if available
     /// - [`crate::EINVAL`] if the passed pin is negative
-    fn is_pin_supported(pin: i32) -> i32;
+    fn gpio_is_pin_supported(pin: i32) -> i32;
     /// Requests the host to set the selected GPIO pin to the selected level
     ///
     /// # Arguments
@@ -218,7 +234,7 @@ unsafe extern "C" {
     /// - [`crate::SUCCESS`] on success
     /// - [`crate::EINVAL`] if an invalid argument is passed
     /// - [`crate::GENERIC_ERROR`] on error
-    fn set(pin: i32, level: i32) -> i32;
+    fn gpio_set(pin: i32, level: i32) -> i32;
     /// Requests the host to read the state of a GPIO pin
     ///
     /// # Arguments
@@ -229,8 +245,18 @@ unsafe extern "C" {
     /// - 1: High
     /// - [`crate::EINVAL`] if a negative pin number is passed
     /// - [`crate::GENERIC_ERROR`] on error
-    #[cfg_attr(target_arch = "wasm32", link_name = "read")]
-    fn read_pin(pin: i32) -> i32;
+    fn gpio_read(pin: i32) -> i32;
+    /// Toggles a GPIO pin's output level (low becomes high, high becomes low)
+    ///
+    /// # Arguments
+    /// - pin: GPIO pin number
+    ///
+    /// # Returns
+    /// - 0: Low (the resulting level)
+    /// - 1: High (the resulting level)
+    /// - [`crate::EINVAL`] if a negative pin number is passed
+    /// - [`crate::GENERIC_ERROR`] on error
+    fn gpio_toggle(pin: i32) -> i32;
     /// Arms a one-shot watch on a GPIO pin, delivered to a named command via callback.
     ///
     /// # Arguments

@@ -56,6 +56,7 @@ pub(crate) fn setup() -> Result<Pin<Box<Vec<NativeSymbol>>>, Error> {
         host_function_decl!(gpio_is_pin_supported, c"(i)i"), // (i32) -> i32
         host_function_decl!(gpio_set, c"(ii)i"),             // (i32, i32) -> i32
         host_function_decl!(gpio_read, c"(i)i"),             // (i32) -> i32
+        host_function_decl!(gpio_toggle, c"(i)i"),           // (i32) -> i32
         host_function_decl!(gpio_watch, c"(ii*~)i"),         // (pin, trigger, callback, len) -> i32
     ]);
 
@@ -129,6 +130,26 @@ fn gpio_read(pin: i32) -> i32 {
         reason = "WAMR host function: WASM i32 args reinterpreted as pointer/size"
     )]
     if let Ok(level) = send_request_and_wait(Gpio::Read { pin: pin as usize }) {
+        match level {
+            Level::Low => 0,
+            Level::High => 1,
+        }
+    } else {
+        GENERIC_ERROR
+    }
+}
+
+#[host_function]
+fn gpio_toggle(pin: i32) -> i32 {
+    if pin < 0 {
+        return EINVAL;
+    }
+
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "WAMR host function: WASM i32 args reinterpreted as pointer/size"
+    )]
+    if let Ok(level) = send_request_and_wait(Gpio::Toggle { pin: pin as usize }) {
         match level {
             Level::Low => 0,
             Level::High => 1,
