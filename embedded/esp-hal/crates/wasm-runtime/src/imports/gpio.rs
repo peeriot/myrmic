@@ -7,6 +7,7 @@ use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 
 use esp_hal::gpio::Flex;
+use myrmic_sdk::gpio::Trigger;
 use myrmic_sdk::{EINVAL, GENERIC_ERROR, SUCCESS};
 use wamr_rust_sdk::sys;
 use wamr_rust_sdk::sys::NativeSymbol;
@@ -45,14 +46,6 @@ impl DerefMut for Pins {
     }
 }
 
-/// Representation of a pin state of change
-#[derive(Debug)]
-pub enum Edge {
-    Rising,
-    Falling,
-    Any,
-}
-
 /// Sets up the GPIO imports
 #[expect(
     clippy::box_collection,
@@ -60,11 +53,10 @@ pub enum Edge {
 )]
 pub(crate) fn setup() -> Result<Pin<Box<Vec<NativeSymbol>>>, Error> {
     let native_symbols = Box::pin(vec![
-        host_function_decl!(is_pin_supported, c"(i)i"), // (i32) -> i32
-        host_function_decl!(set, c"(ii)i"),             // (i32, i32) -> i32
-        host_function_decl!(read, c"(i)i"),             // (i32) -> i32
-        host_function_decl!(wait_for_level, c"(ii)i"),  // (i32, i32) -> i32
-        host_function_decl!(wait_for_edge, c"(ii)i"),   // (i32, i32) -> i32
+        host_function_decl!(gpio_is_pin_supported, c"(i)i"), // (i32) -> i32
+        host_function_decl!(gpio_set, c"(ii)i"),             // (i32, i32) -> i32
+        host_function_decl!(gpio_read, c"(i)i"),             // (i32) -> i32
+        host_function_decl!(gpio_watch, c"(ii*~)i"),         // (pin, trigger, callback, len) -> i32
     ]);
 
     // safety: C FFI
@@ -84,7 +76,7 @@ pub(crate) fn setup() -> Result<Pin<Box<Vec<NativeSymbol>>>, Error> {
 }
 
 #[host_function]
-fn is_pin_supported(pin: i32) -> i32 {
+fn gpio_is_pin_supported(pin: i32) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
@@ -99,7 +91,7 @@ fn is_pin_supported(pin: i32) -> i32 {
 }
 
 #[host_function]
-fn set(pin: i32, level: i32) -> i32 {
+fn gpio_set(pin: i32, level: i32) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
@@ -127,7 +119,7 @@ fn set(pin: i32, level: i32) -> i32 {
 }
 
 #[host_function]
-fn read(pin: i32) -> i32 {
+fn gpio_read(pin: i32) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
@@ -147,53 +139,45 @@ fn read(pin: i32) -> i32 {
 }
 
 #[host_function]
-fn wait_for_level(pin: i32, level: i32) -> i32 {
+fn gpio_watch(pin: i32, trigger: i32, callback: *const u8, callback_len: i32) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
 
-    let level = match level {
-        0 => Level::Low,
-        1 => Level::High,
+    let trigger = match trigger {
+        t if t == Trigger::Rising as i32 => Trigger::Rising,
+        t if t == Trigger::Falling as i32 => Trigger::Falling,
+        t if t == Trigger::Any as i32 => Trigger::Any,
+        t if t == Trigger::Low as i32 => Trigger::Low,
+        t if t == Trigger::High as i32 => Trigger::High,
         _ => return EINVAL,
+    };
+
+    if callback.is_null() {
+        return EINVAL;
+    }
+
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "WAMR host function: WASM i32 args reinterpreted as pointer/size"
+    )]
+    // SAFETY: WAMR validates the (ptr, len) pair against guest linear memory before dispatch.
+    let callback = unsafe { core::slice::from_raw_parts(callback, callback_len as usize) };
+    let Ok(callback) = core::str::from_utf8(callback) else {
+        return EINVAL;
+    };
+    let Ok(callback) = heapless::String::try_from(callback) else {
+        return EINVAL;
     };
 
     #[expect(
         clippy::cast_sign_loss,
         reason = "WAMR host function: WASM i32 args reinterpreted as pointer/size"
     )]
-    if send_request_and_wait(Gpio::WaitForLevel {
+    if send_request_and_wait(Gpio::Watch {
         pin: pin as usize,
-        level,
-    })
-    .is_ok()
-    {
-        SUCCESS
-    } else {
-        GENERIC_ERROR
-    }
-}
-
-#[host_function]
-fn wait_for_edge(pin: i32, edge: i32) -> i32 {
-    if pin < 0 {
-        return EINVAL;
-    }
-
-    let edge = match edge {
-        0 => Edge::Rising,
-        1 => Edge::Falling,
-        2 => Edge::Any,
-        _ => return EINVAL,
-    };
-
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "WAMR host function: WASM i32 args reinterpreted as pointer/size"
-    )]
-    if send_request_and_wait(Gpio::WaitForEdge {
-        pin: pin as usize,
-        edge,
+        trigger,
+        callback,
     })
     .is_ok()
     {

@@ -572,6 +572,15 @@ extern "C" fn wamr_runtime(wamr_context_box: *mut c_void) {
                         log::error!("BLE callback error for '{export_name}': {e}");
                     }
                 }
+                CellMessage::GpioCallback {
+                    export_name,
+                    payload,
+                } => {
+                    log::info!("[WAMR] Received Cell GPIO callback message");
+                    if let Err(e) = runtime.handle_gpio_callback(&export_name, payload) {
+                        log::error!("GPIO callback error for '{export_name}': {e}");
+                    }
+                }
                 CellMessage::Destroy => {
                     // The cell owned whatever BLE state it left behind (an active scan/connection, subscriptions); wipe
                     // it back to idle so the next cell sees a deterministic radio, not this one's leftovers.
