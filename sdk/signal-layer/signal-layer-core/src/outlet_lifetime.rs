@@ -90,9 +90,7 @@ mod tests {
     }
 
     /// A cleared slot, typed so `poll` can infer its payload.
-    fn empty() -> Option<(Timestamp, u8)> {
-        None
-    }
+    const EMPTY: Option<(Timestamp, u8)> = None;
 
     #[test]
     fn a_written_command_is_applied_once() {
@@ -151,7 +149,7 @@ mod tests {
         assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
         assert_eq!(life.poll(slot(0, 7), PERIOD_MS), OutletAction::Withdraw);
         assert_eq!(
-            life.poll(empty(), PERIOD_MS + APPLY_TICK_MS),
+            life.poll(EMPTY, PERIOD_MS + APPLY_TICK_MS),
             OutletAction::Idle
         );
 
@@ -165,8 +163,8 @@ mod tests {
     #[test]
     fn an_empty_slot_is_idle() {
         let mut life = OutletLifetime::new(PERIOD_MS);
-        assert_eq!(life.poll(empty(), 0), OutletAction::Idle);
-        assert_eq!(life.poll(empty(), PERIOD_MS * 10), OutletAction::Idle);
+        assert_eq!(life.poll(EMPTY, 0), OutletAction::Idle);
+        assert_eq!(life.poll(EMPTY, PERIOD_MS * 10), OutletAction::Idle);
     }
 
     #[test]

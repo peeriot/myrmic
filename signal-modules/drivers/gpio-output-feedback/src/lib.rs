@@ -69,6 +69,12 @@ impl<O: OutputPin, I: InputPin> GpioOutputFeedback<O, I> {
         self.output.init()
     }
 
+    /// Withdraw the retained command — the write path only. Never touches the
+    /// feedback pin, so status still comes solely from a real read.
+    pub fn revert(&mut self, now_ms: u64) -> Result<(), GpioOutputError<O::Error>> {
+        self.output.revert(now_ms)
+    }
+
     /// Apply a command — the write path only. Never populates status.
     pub fn apply(
         &mut self,

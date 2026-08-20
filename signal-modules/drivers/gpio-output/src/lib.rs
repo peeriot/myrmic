@@ -79,6 +79,23 @@ impl<P: OutputPin> GpioOutput<P> {
         Ok(())
     }
 
+    /// Drive the output to its deasserted (off) state and record it, without
+    /// resetting the protective floor.
+    ///
+    /// Used when a retained command is withdrawn because no writer refreshed it.
+    /// Unlike [`Self::init`] this keeps the floor armed by recording the
+    /// withdrawal as a switch, so a fresh command still has to wait out
+    /// `min_switch_interval_ms`. Idempotent.
+    pub fn revert(&mut self, now_ms: u64) -> Result<(), GpioOutputError<P::Error>> {
+        if self.state_on == Some(false) {
+            return Ok(());
+        }
+        self.drive(false)?;
+        self.state_on = Some(false);
+        self.last_switch_ms = Some(now_ms);
+        Ok(())
+    }
+
     /// Apply a relay command at time `now_ms`, honouring active-low wiring.
     ///
     /// Idempotent (re-commanding the current state is a no-op) and rate-limited:
@@ -195,6 +212,46 @@ mod tests {
         // later real change is not blocked by the floor relative to this no-op.
         out.apply(DigitalState { on: true }, 100).unwrap();
         out.apply(DigitalState { on: false }, 1000).unwrap();
+        assert!(!out.pin.high);
+    }
+
+    #[test]
+    fn revert_deasserts_and_keeps_the_protective_floor() {
+        let cfg = GpioOutputConfig {
+            active_low: false,
+            min_switch_interval_ms: 1_000,
+        };
+        let mut out = GpioOutput::new(&cfg, FakePin { high: false });
+        out.apply(DigitalState { on: true }, 0).unwrap();
+        assert!(out.pin.high, "asserted");
+
+        out.revert(1_000).unwrap();
+        assert!(!out.pin.high, "revert must deassert");
+
+        out.apply(DigitalState { on: true }, 1_500).unwrap();
+        assert!(!out.pin.high, "floor must still apply after a withdrawal");
+
+        out.apply(DigitalState { on: true }, 2_000).unwrap();
+        assert!(out.pin.high, "re-assert once the floor has elapsed");
+    }
+
+    #[test]
+    fn revert_updates_the_memo_so_a_re_assert_is_not_swallowed() {
+        // apply() short-circuits when the commanded state matches its memo, so a
+        // revert that forgot to record "off" would leave the output stuck off.
+        let mut out = GpioOutput::new(&GpioOutputConfig::default(), FakePin { high: false });
+        out.apply(DigitalState { on: true }, 0).unwrap();
+        out.revert(0).unwrap();
+        out.apply(DigitalState { on: true }, 0).unwrap();
+        assert!(out.pin.high, "must be able to re-assert after a withdrawal");
+    }
+
+    #[test]
+    fn revert_is_idempotent() {
+        let mut out = GpioOutput::new(&GpioOutputConfig::default(), FakePin { high: false });
+        out.apply(DigitalState { on: true }, 0).unwrap();
+        out.revert(0).unwrap();
+        out.revert(0).unwrap();
         assert!(!out.pin.high);
     }
 }
