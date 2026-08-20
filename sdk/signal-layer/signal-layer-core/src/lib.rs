@@ -19,6 +19,9 @@ pub use signal_layer_types::WireType;
 // atomics via critical-section on targets without hardware atomic support.
 pub use portable_atomic_util::Arc;
 
+mod outlet_lifetime;
+pub use outlet_lifetime::{OutletAction, OutletLifetime};
+
 mod sealed {
     pub trait Sealed {}
 }
