@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "ble/*",
+    "gpio/blinky",
     "counter",
     "greenhouse/*",
     "chatty",
