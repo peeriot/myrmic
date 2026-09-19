@@ -74,6 +74,9 @@ pub(crate) fn execute_request(ctx: &mut Context, req: GpioRequest) -> GpioRespon
                         Level::Low => pin.set_low(),
                         Level::High => pin.set_high(),
                     }
+                    // `Flex` starts disabled (`Flex::new` -> `init_gpio`), so activate the output
+                    // in case this is the first time the pin is being set.
+                    pin.set_output_enable(true);
 
                     true
                 } else {
@@ -84,9 +87,20 @@ pub(crate) fn execute_request(ctx: &mut Context, req: GpioRequest) -> GpioRespon
             GpioResponse::Set(if set { Ok(()) } else { Err(Error::Generic) })
         }
         GpioRequest::Read { pin } => {
-            let level = ctx.gpio.pins.lock(|cell| match cell.borrow().get(pin) {
-                Some(Some(pin)) => Some(pin.is_high()),
-                _ => None,
+            let level = ctx.gpio.pins.lock(|cell| {
+                if let Some(Some(pin)) = cell.borrow_mut().get_mut(pin) {
+                    // A prior `Set`/`Toggle` on this pin may have left the output driver
+                    // enabled, in which case the input buffer would just read back our own
+                    // driven level instead of an external signal.
+                    pin.set_output_enable(false);
+                    // `Flex::new` -> `init_gpio` clears the input enable and `is_high` doesn't
+                    // set it, so without this the read sees a disabled input buffer (always low).
+                    pin.set_input_enable(true);
+
+                    Some(pin.is_high())
+                } else {
+                    None
+                }
             });
 
             GpioResponse::Read(level.map(Level::from).ok_or(Error::Generic))
@@ -95,7 +109,13 @@ pub(crate) fn execute_request(ctx: &mut Context, req: GpioRequest) -> GpioRespon
             let level = ctx.gpio.pins.lock(|cell| {
                 if let Some(Some(pin)) = cell.borrow_mut().get_mut(pin) {
                     pin.toggle();
-                    Some(pin.is_high())
+                    // See the comment in the `Set` arm above: toggling the latched output
+                    // level has no electrical effect until the output driver is enabled.
+                    pin.set_output_enable(true);
+
+                    // The latched output level, not the pad: the input buffer may be disabled,
+                    // and the toggle reports what this pin now drives.
+                    Some(pin.is_set_high())
                 } else {
                     None
                 }
@@ -152,10 +172,16 @@ fn start_watch(
         .pins
         .lock(|cell| cell.borrow_mut().get_mut(pin).and_then(Option::take));
 
-    let Some(flex) = flex else {
+    let Some(mut flex) = flex else {
         WATCH_SLOTS[slot].store(false, Ordering::Release);
         return Err(Error::Generic);
     };
+    // Same reasoning as `Read`: a prior `Set`/`Toggle` may have left the output driver
+    // enabled, which would mask the external signal this watch waits for.
+    flex.set_output_enable(false);
+    // And as in `Read`, `wait_for` doesn't enable the input buffer itself, so without this the
+    // edge/level detector never sees the pad.
+    flex.set_input_enable(true);
 
     match gpio_watch_task(slot, pin, trigger, callback, flex, ctx.gpio.pins) {
         Ok(token) => {
@@ -212,13 +238,9 @@ async fn gpio_watch_task(
     });
 
     if !cancelled {
-        match postcard::to_allocvec(&is_high) {
-            Ok(payload) => {
-                if !enqueue_gpio_callback(callback.as_str().into(), payload) {
-                    log::debug!("[gpio] watch callback dropped - cell message channel full");
-                }
-            }
-            Err(_) => log::error!("[gpio] failed to serialize watch outcome"),
+        let payload: &[u8] = if is_high { b"true" } else { b"false" };
+        if !enqueue_gpio_callback(callback.as_str().into(), payload.to_vec()) {
+            log::debug!("[gpio] watch callback dropped - cell message channel full");
         }
     }
 
