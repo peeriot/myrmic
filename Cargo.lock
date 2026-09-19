@@ -4963,8 +4963,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09831ec59b80be69e75d29cf36e16afbbe5fd1af9c1bf4689ad91c77db5aa6a6"
 dependencies = [
  "bitflags 2.13.2",
+ "futures",
  "libc",
  "nix 0.27.1",
+ "tokio",
 ]
 
 [[package]]
@@ -10038,6 +10040,7 @@ dependencies = [
  "flume 0.11.1",
  "futures",
  "futures-util",
+ "gpio-cdev",
  "heapless 0.9.3",
  "http 1.5.0",
  "mime_guess",
