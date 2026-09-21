@@ -56,11 +56,24 @@ use crate::{ApiResult, Callback, Command, String};
 /// instead of blocking.
 ///
 /// ```no_run
-/// let Some(gpio_4) = Gpio4::try_get() else {
-///     panic!("GPIO 4 is not available on the host hardware");
-/// };
+/// use myrmic_sdk::gpio::{Gpio4, Trigger};
+/// use myrmic_sdk::{ApiResult, Callback, Metadata, Result};
 ///
-/// gpio_4.watch(Trigger::Any, Callback::of::<on_pin_changed>())?;
+/// fn arm() -> ApiResult<()> {
+///     let Some(gpio_4) = Gpio4::try_get() else {
+///         panic!("GPIO 4 is not available on the host hardware");
+///     };
+///
+///     gpio_4.watch(Trigger::Any, Callback::of::<on_pin_changed>())
+/// }
+///
+/// // The `#[cmd]` handler the host calls back once, when the trigger fires; its
+/// // `bool` payload is the pin level at that moment.
+/// #[myrmic_sdk::cmd]
+/// fn on_pin_changed(_md: Metadata, _level: bool) -> Result<()> {
+///     Ok(())
+/// }
+/// # fn main() {}
 /// ```
 macro_rules! impl_pin {
     ($($pin:expr),+ $(,)?) => {
@@ -167,7 +180,7 @@ impl_pin! {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
 }
 
-/// A pin state of change, or level, that [`watch`] can be armed on.
+/// A pin state of change, or level, that a pin's `watch` method can be armed on.
 #[derive(Debug, Clone, Copy)]
 #[repr(i32)]
 pub enum Trigger {
