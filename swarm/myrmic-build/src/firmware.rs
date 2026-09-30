@@ -2,11 +2,14 @@
 //!
 //! A firmware crate names its chip family in `[package.metadata.myrmic]
 //! firmware`, which is what tells it apart from a cell crate; its own cargo
-//! features pick the chip. It compiles in release mode for the family's
-//! bare-metal RISC-V target with the flags esp-hal needs, and hands
+//! features pick the chip. A chip given on the command line swaps the crate's
+//! default chip feature for the override, and makes a firmware of a crate that
+//! only declares the chip as a cargo feature. It compiles in release mode for
+//! the family's bare-metal RISC-V target with the flags esp-hal needs, and hands
 //! `esp-firmware-build` a default partition layout when the crate ships no
 //! `partitions.toml` of its own.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -146,6 +149,33 @@ pub fn firmware_of(
     )
 }
 
+/// The chip `manifest_path` is known to build for before it is built, or
+/// `None` when that is only settled by the crate's own features.
+///
+/// An override applies to a firmware crate (one that sets
+/// `[package.metadata.myrmic] firmware`) or to any crate that declares the
+/// override's chip feature, so a crate selecting its chip by feature alone is
+/// a firmware for it. Without an override, only the deprecated
+/// `firmware = "<chip>"` spelling names a chip; `firmware = "esp32"` leaves
+/// the choice to the crate's default features.
+pub fn resolve_chip(
+    manifest_path: &Path,
+    cargo_target: &CargoTarget,
+    override_chip: Option<Chip>,
+) -> anyhow::Result<Option<Chip>> {
+    let firmware = firmware_of(manifest_path, cargo_target)?;
+    match override_chip {
+        Some(chip)
+            if firmware.is_some()
+                || cargo::read_features(manifest_path)?.contains_key(chip.name()) =>
+        {
+            Ok(Some(chip))
+        }
+        Some(_) => Ok(None),
+        None => Ok(firmware.and_then(Firmware::deprecated_chip)),
+    }
+}
+
 /// What a firmware build produced.
 pub struct FirmwareBuild {
     /// The linked ELF, ready for `espflash flash`.
@@ -166,13 +196,78 @@ pub struct Features {
     pub features: Vec<String>,
     /// Leaves the crate's default features off.
     pub no_default_features: bool,
+    /// Builds for this chip instead of the one the crate's default features
+    /// select.
+    pub chip: Option<Chip>,
 }
 
 impl Features {
     /// Whether the build uses exactly the crate's default features.
     pub fn is_default(&self) -> bool {
-        self.features.is_empty() && !self.no_default_features
+        self.features.is_empty() && !self.no_default_features && self.chip.is_none()
     }
+}
+
+/// The feature flags handed to cargo.
+#[derive(Debug, PartialEq, Eq)]
+struct FeatureFlags {
+    no_default_features: bool,
+    features: Vec<String>,
+}
+
+/// The cargo feature flags for `features` against the crate's `[features]`
+/// table. Without a chip override the flags pass through. A chip is a cargo
+/// feature and exactly one may be on, so with an override the default set is
+/// spelled out with its chip entry swapped for the override, and an extra
+/// feature naming another chip is refused.
+fn resolve_features(
+    declared: &BTreeMap<String, Vec<String>>,
+    features: &Features,
+) -> anyhow::Result<FeatureFlags> {
+    let Some(chip) = features.chip else {
+        return Ok(FeatureFlags {
+            no_default_features: features.no_default_features,
+            features: features.features.clone(),
+        });
+    };
+    if !declared.contains_key(chip.name()) {
+        anyhow::bail!(
+            "the crate declares no `{chip}` feature, so it cannot be built for that chip"
+        );
+    }
+    if let Some(other) = features
+        .features
+        .iter()
+        .find(|feature| feature.parse::<Chip>().is_ok_and(|named| named != chip))
+    {
+        anyhow::bail!(
+            "--features {other} conflicts with --chip {chip}: exactly one chip may be on"
+        );
+    }
+
+    let mut resolved: Vec<String> = Vec::new();
+    if !features.no_default_features {
+        for feature in declared.get("default").into_iter().flatten() {
+            let feature = if feature.parse::<Chip>().is_ok() {
+                chip.name()
+            } else {
+                feature.as_str()
+            };
+            if !resolved.iter().any(|seen| seen == feature) {
+                resolved.push(feature.to_owned());
+            }
+        }
+    }
+    for feature in std::iter::once(chip.name().to_owned()).chain(features.features.iter().cloned())
+    {
+        if !resolved.contains(&feature) {
+            resolved.push(feature);
+        }
+    }
+    Ok(FeatureFlags {
+        no_default_features: true,
+        features: resolved,
+    })
 }
 
 /// Builds the firmware crate at `manifest_path` in release mode for [`TARGET`],
@@ -218,11 +313,13 @@ pub fn build(
     cmd.args(["--target", TARGET, "--manifest-path"])
         .arg(manifest_path)
         .args(["--bin", &bin]);
-    if features.no_default_features {
+    let flags = resolve_features(&cargo::read_features(manifest_path)?, features)
+        .with_context(|| format!("cannot build {}", manifest_path.display()))?;
+    if flags.no_default_features {
         cmd.arg("--no-default-features");
     }
-    if !features.features.is_empty() {
-        cmd.args(["--features", &features.features.join(",")]);
+    if !flags.features.is_empty() {
+        cmd.args(["--features", &flags.features.join(",")]);
     }
     let default_partitions = configure(&mut cmd, manifest_dir, flash_size, runtime_name, |key| {
         std::env::var_os(key).is_some()
@@ -302,6 +399,7 @@ fn partition_table(manifest_dir: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::process::Command;
 
     fn manifest_with(metadata: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -364,6 +462,209 @@ mod tests {
         assert_eq!("esp32c61".parse::<Chip>().unwrap(), Chip::Esp32c61);
         assert_eq!(Chip::Esp32c5.to_string(), "esp32c5");
         assert!("esp32c3".parse::<Chip>().is_err());
+    }
+
+    fn declared(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        entries
+            .iter()
+            .map(|(name, deps)| {
+                (
+                    (*name).to_owned(),
+                    deps.iter().map(|dep| (*dep).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// The `[features]` table of a firmware-pipeline scaffold.
+    fn chips_and_pipeline() -> BTreeMap<String, Vec<String>> {
+        declared(&[
+            ("default", &["esp32c6", "pipeline"]),
+            ("esp32c5", &["esp-firmware/esp32c5", "ble"]),
+            ("esp32c6", &["esp-firmware/esp32c6"]),
+            ("esp32c61", &["esp-firmware/esp32c61", "ble"]),
+            ("ble", &["esp-firmware/ble"]),
+            ("pipeline", &[]),
+        ])
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn features_pass_through_without_a_chip_override() {
+        let features = Features {
+            features: strings(&["ble"]),
+            no_default_features: true,
+            chip: None,
+        };
+        assert_eq!(
+            resolve_features(&chips_and_pipeline(), &features).unwrap(),
+            FeatureFlags {
+                no_default_features: true,
+                features: strings(&["ble"]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_chip_override_swaps_the_default_chip_feature() {
+        let features = Features {
+            chip: Some(Chip::Esp32c5),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_features(&chips_and_pipeline(), &features).unwrap(),
+            FeatureFlags {
+                no_default_features: true,
+                features: strings(&["esp32c5", "pipeline"]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_chip_override_keeps_the_extra_features() {
+        let features = Features {
+            features: strings(&["ble"]),
+            no_default_features: false,
+            chip: Some(Chip::Esp32c5),
+        };
+        let flags = resolve_features(&chips_and_pipeline(), &features).unwrap();
+        assert_eq!(flags.features, strings(&["esp32c5", "pipeline", "ble"]));
+    }
+
+    #[test]
+    fn a_chip_override_without_defaults_enables_the_chip_and_the_extras_only() {
+        let features = Features {
+            features: strings(&["ble"]),
+            no_default_features: true,
+            chip: Some(Chip::Esp32c5),
+        };
+        assert_eq!(
+            resolve_features(&chips_and_pipeline(), &features).unwrap(),
+            FeatureFlags {
+                no_default_features: true,
+                features: strings(&["esp32c5", "ble"]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_chip_override_is_added_when_no_default_names_a_chip() {
+        let table = declared(&[
+            ("default", &["pipeline"]),
+            ("esp32c5", &[]),
+            ("pipeline", &[]),
+        ]);
+        let features = Features {
+            chip: Some(Chip::Esp32c5),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_features(&table, &features).unwrap().features,
+            strings(&["pipeline", "esp32c5"])
+        );
+    }
+
+    #[test]
+    fn a_chip_override_spelled_as_an_extra_feature_is_not_duplicated() {
+        let features = Features {
+            features: strings(&["esp32c5"]),
+            no_default_features: false,
+            chip: Some(Chip::Esp32c5),
+        };
+        assert_eq!(
+            resolve_features(&chips_and_pipeline(), &features)
+                .unwrap()
+                .features,
+            strings(&["esp32c5", "pipeline"])
+        );
+    }
+
+    #[test]
+    fn a_chip_override_rejects_a_conflicting_chip_feature() {
+        let features = Features {
+            features: strings(&["esp32c6"]),
+            no_default_features: false,
+            chip: Some(Chip::Esp32c5),
+        };
+        let err = format!(
+            "{:#}",
+            resolve_features(&chips_and_pipeline(), &features).unwrap_err()
+        );
+        assert!(err.contains("esp32c6") && err.contains("esp32c5"), "{err}");
+    }
+
+    #[test]
+    fn a_chip_override_rejects_a_crate_without_that_chip_feature() {
+        let table = declared(&[("default", &["esp32c6"]), ("esp32c6", &[])]);
+        let features = Features {
+            chip: Some(Chip::Esp32c5),
+            ..Default::default()
+        };
+        let err = format!("{:#}", resolve_features(&table, &features).unwrap_err());
+        assert!(err.contains("esp32c5"), "{err}");
+    }
+
+    #[test]
+    fn features_are_default_only_without_extras_defaults_off_or_a_chip() {
+        assert!(Features::default().is_default());
+        assert!(
+            !Features {
+                chip: Some(Chip::Esp32c5),
+                ..Default::default()
+            }
+            .is_default()
+        );
+    }
+
+    #[test]
+    fn resolve_chip_prefers_the_override_over_the_manifest() {
+        let (_dir, path) = manifest_with(
+            "[package.metadata.myrmic]\nfirmware = \"esp32\"\n\n[features]\nesp32c5 = []\nesp32c6 = []\n",
+        );
+        assert_eq!(
+            resolve_chip(&path, &CargoTarget::Auto, Some(Chip::Esp32c5)).unwrap(),
+            Some(Chip::Esp32c5)
+        );
+    }
+
+    #[test]
+    fn resolve_chip_takes_the_override_for_a_crate_declaring_the_chip_feature() {
+        let (_dir, path) =
+            manifest_with("[features]\ndefault = [\"esp32c6\"]\nesp32c5 = []\nesp32c6 = []\n");
+        assert_eq!(firmware_of(&path, &CargoTarget::Auto).unwrap(), None);
+        assert_eq!(
+            resolve_chip(&path, &CargoTarget::Auto, Some(Chip::Esp32c5)).unwrap(),
+            Some(Chip::Esp32c5)
+        );
+    }
+
+    #[test]
+    fn resolve_chip_leaves_a_cell_crate_alone() {
+        let (_dir, path) = manifest_with("[package.metadata.myrmic]\nheap_size = 2048\n");
+        assert_eq!(
+            resolve_chip(&path, &CargoTarget::Auto, Some(Chip::Esp32c5)).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_chip_names_no_chip_for_a_family_without_an_override() {
+        let (_dir, path) = manifest_with("[package.metadata.myrmic]\nfirmware = \"esp32\"\n");
+        assert_eq!(resolve_chip(&path, &CargoTarget::Auto, None).unwrap(), None);
+        let (_dir, path) = manifest_with("");
+        assert_eq!(resolve_chip(&path, &CargoTarget::Auto, None).unwrap(), None);
+    }
+
+    #[test]
+    fn resolve_chip_reads_a_deprecated_chip_spelling() {
+        let (_dir, path) = manifest_with("[package.metadata.myrmic]\nfirmware = \"esp32c6\"\n");
+        assert_eq!(
+            resolve_chip(&path, &CargoTarget::Auto, None).unwrap(),
+            Some(Chip::Esp32c6)
+        );
     }
 
     const M: u64 = 1024 * 1024;
