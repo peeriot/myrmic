@@ -280,8 +280,18 @@ fn build_member(
     runtime_name: Option<&str>,
     features: &firmware::Features,
 ) -> anyhow::Result<Option<CellClass>> {
-    if firmware_of(ctx, path, cargo_target)?.is_some() {
-        build_firmware(ctx, path, platforms, cargo_target, runtime_name, features)?;
+    let firmware = firmware_of(ctx, path, cargo_target)?;
+    let chip = firmware::resolve_chip(path, cargo_target, features.chip)?;
+    if firmware.is_some() || chip.is_some() {
+        build_firmware(
+            ctx,
+            path,
+            chip,
+            platforms,
+            cargo_target,
+            runtime_name,
+            features,
+        )?;
         Ok(None)
     } else if linux_pipeline::is_linux_pipeline(path, cargo_target)? {
         build_linux_pipeline(ctx, path, platforms, cargo_target, runtime_name, features)?;
@@ -290,8 +300,8 @@ fn build_member(
         if !features.is_default() {
             crate::warn!(
                 ctx,
-                "--features and --no-default-features are currently only supported for \
-                 firmware crates; ignoring them for cell `{}`",
+                "--features, --no-default-features and --chip are currently only supported \
+                 for firmware crates; ignoring them for cell `{}`",
                 path.display()
             );
         }
@@ -322,6 +332,7 @@ pub(crate) fn firmware_of(
 fn build_firmware(
     ctx: &Ctx,
     path: &Path,
+    chip: Option<firmware::Chip>,
     platforms: &[PlatformFamily],
     cargo_target: &myrmic_build::CargoTarget,
     runtime_name: Option<&str>,
@@ -330,10 +341,11 @@ fn build_firmware(
     if platforms != PlatformFamily::DEFAULT {
         crate::warn!(
             ctx,
-            "--platform is ignored for a firmware crate; its cargo features pick the chip"
+            "--platform is ignored for a firmware crate; its cargo features or `--chip` \
+             pick the chip"
         );
     }
-    report_building(ctx, path, runtime_name);
+    report_building(ctx, chip, path, runtime_name);
 
     let built = firmware::build(path, cargo_target, None, runtime_name, features)?;
     report_layout(ctx, &built);
@@ -374,7 +386,7 @@ fn build_linux_pipeline(
     if !features.is_default() {
         crate::warn!(
             ctx,
-            "--features and --no-default-features are ignored for a signal-layer pipeline"
+            "--features, --no-default-features and --chip are ignored for a signal-layer pipeline"
         );
     }
 
@@ -390,15 +402,25 @@ fn build_linux_pipeline(
 }
 
 /// Announces a firmware build, naming the runtime it is built for when one was
-/// given.
-pub(crate) fn report_building(ctx: &Ctx, manifest_path: &Path, runtime_name: Option<&str>) {
+/// given, and the chip when it is known before the build (`--chip`, or a
+/// manifest still naming one).
+pub(crate) fn report_building(
+    ctx: &Ctx,
+    chip: Option<firmware::Chip>,
+    manifest_path: &Path,
+    runtime_name: Option<&str>,
+) {
+    let what = match chip {
+        Some(chip) => format!("{chip} firmware"),
+        None => "firmware".to_owned(),
+    };
     match runtime_name {
         Some(name) => crate::info!(
             ctx,
-            "Building firmware for runtime `{name}`: {}",
+            "Building {what} for runtime `{name}`: {}",
             manifest_path.display()
         ),
-        None => crate::info!(ctx, "Building firmware: {}", manifest_path.display()),
+        None => crate::info!(ctx, "Building {what}: {}", manifest_path.display()),
     }
 }
 

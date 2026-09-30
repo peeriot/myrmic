@@ -10,7 +10,7 @@ pub struct Build {
     /// Path to the cell or firmware directory, Cargo.toml, or `app_specs.yml` to build (defaults to the current directory).
     path: Option<PathBuf>,
     /// Comma-separated list of build platforms to compile for (e.g. `linux`).
-    /// Ignored for a firmware crate, whose chip comes from its manifest.
+    /// Ignored for a firmware crate, whose chip comes from its manifest or `--chip`.
     #[clap(long)]
     platform: Option<String>,
 
@@ -28,6 +28,13 @@ pub struct Build {
     /// Currently only firmware crates use them.
     #[clap(flatten)]
     features: FeatureArgs,
+
+    /// Build for this chip (`esp32c5`, `esp32c6`, `esp32c61`) instead of the one
+    /// the crate selects: its default chip feature is swapped for this one. A
+    /// crate without `[package.metadata.myrmic] firmware` that declares the chip
+    /// feature builds as a firmware for it.
+    #[clap(long)]
+    chip: Option<firmware::Chip>,
 }
 
 /// The cargo feature flags of the commands that build a firmware crate.
@@ -50,8 +57,12 @@ pub fn handle(ctx: &Ctx, cmd: Build) -> anyhow::Result<()> {
         target,
         name,
         features,
+        chip,
     } = cmd;
-    let features = firmware::Features::from(features);
+    let features = firmware::Features {
+        chip,
+        ..firmware::Features::from(features)
+    };
 
     let path = determine_wd(ctx, path)?;
 
@@ -70,7 +81,7 @@ pub fn handle(ctx: &Ctx, cmd: Build) -> anyhow::Result<()> {
                 if !features.is_default() {
                     crate::warn!(
                         ctx,
-                        "--features or --no-default-features was provided, but will be \
+                        "--features, --no-default-features or --chip was provided, but will be \
                          ignored for an app"
                     );
                 }
@@ -107,6 +118,7 @@ impl From<FeatureArgs> for firmware::Features {
         Self {
             features: args.features,
             no_default_features: args.no_default_features,
+            chip: None,
         }
     }
 }
@@ -146,5 +158,12 @@ mod tests {
 
         let build = Build::try_parse_from(["build", "--no-default-features"]).unwrap();
         assert!(build.features.no_default_features);
+    }
+
+    #[test]
+    fn chip_names_a_supported_chip() {
+        let build = Build::try_parse_from(["build", "--chip", "esp32c5"]).unwrap();
+        assert_eq!(build.chip, Some(firmware::Chip::Esp32c5));
+        assert!(Build::try_parse_from(["build", "--chip", "esp32"]).is_err());
     }
 }
