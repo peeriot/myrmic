@@ -106,6 +106,7 @@ cell-failing-init-logic
 cell-ff-receiver-logic
 cell-ff-sender-logic
 cell-gateway-mount-logic
+cell-gpio-loopback
 cell-nested-logic
 cell-no-init-logic
 cell-periodic-fixed-delay-logic

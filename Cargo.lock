@@ -1270,6 +1270,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cell-gpio-loopback"
+version = "0.7.1"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "myrmic-sdk",
+ "serde",
+]
+
+[[package]]
 name = "cell-mailbox"
 version = "0.7.1"
 dependencies = [
