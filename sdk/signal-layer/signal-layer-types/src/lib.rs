@@ -21,14 +21,24 @@ pub struct DigitalState {
     pub on: bool,
 }
 
-/// Command payload for a PWM outlet, as a duty-cycle fraction in `0.0..=1.0`.
+/// Command payload for a PWM outlet: a power gate plus a duty-cycle fraction
+/// in `0.0..=1.0`.
+///
+/// `power` and `duty` travel in one write so they cannot disagree: a driver
+/// clamps a requested duty to its configured range (a protective floor), so
+/// `duty: 0.0` alone cannot express "off" on a device with a minimum duty —
+/// the gate can, bypassing the floor.
 ///
 /// The value carried here is only the *declared type* half of validation:
 /// the backing PWM driver still has to clamp it to its allowed range and
 /// honour its own protective limits before applying it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PwmDuty {
-    /// Duty cycle as a fraction of full scale, nominally `0.0..=1.0`.
+    /// Whether the channel is energized at all. `false` de-energizes the
+    /// output regardless of `duty`, bypassing the driver's duty floor.
+    pub power: bool,
+    /// Duty cycle as a fraction of full scale, nominally `0.0..=1.0`, clamped
+    /// to the driver's configured range when powered.
     pub duty: f32,
 }
 

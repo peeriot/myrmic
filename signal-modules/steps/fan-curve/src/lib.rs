@@ -55,7 +55,10 @@ impl ProcessingStep for FanCurveState {
             ((value - self.in_min) / span).clamp(0.0, 1.0)
         };
         let duty = self.out_min + t * (self.out_max - self.out_min);
-        Some(PwmDuty { duty })
+        // Always powered: deriving the gate from `duty > 0` would overload
+        // zero again (the collision the gate exists to remove). A curve that
+        // should stop the device gates it downstream, in a cell or a later step.
+        Some(PwmDuty { power: true, duty })
     }
 }
 
@@ -75,13 +78,31 @@ mod tests {
 
     #[test]
     fn maps_midpoint_to_half_duty() {
-        assert_eq!(curve().step(30.0), Some(PwmDuty { duty: 0.5 }));
+        assert_eq!(
+            curve().step(30.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 0.5
+            })
+        );
     }
 
     #[test]
     fn clamps_below_and_above_the_input_span() {
-        assert_eq!(curve().step(10.0), Some(PwmDuty { duty: 0.0 }));
-        assert_eq!(curve().step(50.0), Some(PwmDuty { duty: 1.0 }));
+        assert_eq!(
+            curve().step(10.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 0.0
+            })
+        );
+        assert_eq!(
+            curve().step(50.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 1.0
+            })
+        );
     }
 
     #[test]
@@ -92,8 +113,20 @@ mod tests {
             out_min: 0.3,
             out_max: 0.8,
         });
-        assert_eq!(c.step(0.0), Some(PwmDuty { duty: 0.3 }));
-        assert_eq!(c.step(10.0), Some(PwmDuty { duty: 0.8 }));
+        assert_eq!(
+            c.step(0.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 0.3
+            })
+        );
+        assert_eq!(
+            c.step(10.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 0.8
+            })
+        );
     }
 
     #[test]
@@ -104,7 +137,19 @@ mod tests {
             out_min: 0.0,
             out_max: 1.0,
         });
-        assert_eq!(c.step(24.0), Some(PwmDuty { duty: 0.0 }));
-        assert_eq!(c.step(25.0), Some(PwmDuty { duty: 1.0 }));
+        assert_eq!(
+            c.step(24.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 0.0
+            })
+        );
+        assert_eq!(
+            c.step(25.0),
+            Some(PwmDuty {
+                power: true,
+                duty: 1.0
+            })
+        );
     }
 }
