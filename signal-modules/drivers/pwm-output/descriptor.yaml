@@ -8,6 +8,11 @@ description: >
 writes:
   type: PwmDuty
   mode: pwm
+  # Withdrawal deadline (REQ-SIG-003-SEC-001): a retained command no writer
+  # refreshes for this long is discarded and the device reverted. Deliberately
+  # generous — a writer refreshing once a second has 30 tries — and tunable per
+  # device, but never absent.
+  inactivity_ms: 30000
 requires:
   # The PWM output pin is wired via the manifest device's `pins.out`.
   optional_pins: [out]

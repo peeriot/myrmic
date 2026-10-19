@@ -1331,6 +1331,7 @@ devices:
             writes: Some(DriverWrite {
                 command_type: "PwmDuty".into(),
                 mode: OutputMode::Pwm,
+                inactivity_ms: 30_000,
             }),
             ..Default::default()
         };
