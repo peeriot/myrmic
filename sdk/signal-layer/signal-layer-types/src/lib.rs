@@ -53,6 +53,24 @@ pub enum OutletFault {
     ReadFailed,
 }
 
+/// Arming state of an outlet, published on its reserved `<outlet>.arming`
+/// Retained tap (opt-in per pipeline, like `<outlet>.error`).
+///
+/// Level, not edge: the consumer of a withdrawal is typically a replacement or
+/// restarted cell that was not running when it happened, so the fact has to be
+/// readable after the fact. Carries the device-declared inactivity period too,
+/// because a cell is compiled with no knowledge of any pipeline — without it a
+/// writer cannot deliberately choose a refresh rate that holds its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutletArming {
+    /// `true` after a successful apply; `false` once the retained command was
+    /// withdrawn because no writer refreshed it within the inactivity period.
+    pub armed: bool,
+    /// The inactivity period (ms) the backing device declares: a writer that
+    /// refreshes faster than this holds its position.
+    pub inactivity_ms: u32,
+}
+
 /// Fired by a threshold step when the monitored value crosses its configured limit.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThresholdAlarm {

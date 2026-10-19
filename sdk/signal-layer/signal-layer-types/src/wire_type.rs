@@ -67,6 +67,7 @@ impl_wire_type! {
     crate::DigitalState => "DigitalState",
     crate::PwmDuty => "PwmDuty",
     crate::OutletFault => "OutletFault",
+    crate::OutletArming => "OutletArming",
 }
 
 #[cfg(test)]
@@ -108,6 +109,10 @@ mod tests {
         (
             <crate::OutletFault as WireType>::TYPE_NAME,
             <crate::OutletFault as WireType>::TYPE_ID,
+        ),
+        (
+            <crate::OutletArming as WireType>::TYPE_NAME,
+            <crate::OutletArming as WireType>::TYPE_ID,
         ),
     ];
 
