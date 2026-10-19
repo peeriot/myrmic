@@ -55,7 +55,10 @@ impl OutletLifetime {
     /// the writer stamps with).
     ///
     /// Withdraws at most once per retained command: after withdrawing, later
-    /// ticks are [`OutletAction::Idle`] until a fresh write re-arms it.
+    /// ticks are [`OutletAction::Idle`] until a fresh write re-arms it. A
+    /// failed apply or revert is reported back ([`Self::apply_failed`],
+    /// [`Self::revert_failed`]) so the next tick retries instead of treating
+    /// the command as handled.
     pub fn poll<T>(&mut self, slot: Option<(Timestamp, T)>, now: u64) -> OutletAction<T> {
         let Some((slot_ts, cmd)) = slot else {
             return OutletAction::Idle;
@@ -74,6 +77,21 @@ impl OutletLifetime {
 
         OutletAction::Idle
     }
+
+    /// Report that the apply returned by [`Self::poll`] failed, so the same
+    /// command is offered again on the next tick instead of being treated as
+    /// handled (a transient bus error must not swallow a command).
+    pub fn apply_failed(&mut self) {
+        self.last_seen = None;
+    }
+
+    /// Report that the revert of a withdrawal failed, so the withdrawal is
+    /// retried on the next tick. A withdrawal that did not reach the hardware
+    /// leaves the equipment energized — the state the whole mechanism exists
+    /// to end — so it must not count as done.
+    pub fn revert_failed(&mut self) {
+        self.withdrawn = false;
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +103,10 @@ mod tests {
     const PERIOD_MS: u64 = 5_000;
     const APPLY_TICK_MS: u64 = 100;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the Option is the slot shape `poll` takes; the wrap is the point"
+    )]
     fn slot(ts: u64, val: u8) -> Option<(Timestamp, u8)> {
         Some((Timestamp(ts), val))
     }
@@ -165,6 +187,42 @@ mod tests {
         let mut life = OutletLifetime::new(PERIOD_MS);
         assert_eq!(life.poll(EMPTY, 0), OutletAction::Idle);
         assert_eq!(life.poll(EMPTY, PERIOD_MS * 10), OutletAction::Idle);
+    }
+
+    #[test]
+    fn a_failed_apply_is_retried_on_the_next_tick() {
+        let mut life = OutletLifetime::new(PERIOD_MS);
+        assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
+        life.apply_failed();
+        assert_eq!(
+            life.poll(slot(0, 7), APPLY_TICK_MS),
+            OutletAction::Apply(7),
+            "the unapplied command must be offered again"
+        );
+        assert_eq!(
+            life.poll(slot(0, 7), 2 * APPLY_TICK_MS),
+            OutletAction::Idle,
+            "a successful apply ends the retries"
+        );
+    }
+
+    #[test]
+    fn a_failed_revert_is_retried_on_the_next_tick() {
+        let mut life = OutletLifetime::new(PERIOD_MS);
+        assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
+        assert_eq!(life.poll(slot(0, 7), PERIOD_MS), OutletAction::Withdraw);
+        // The revert did not reach the hardware: the slot is kept and the
+        // withdrawal must fire again.
+        life.revert_failed();
+        assert_eq!(
+            life.poll(slot(0, 7), PERIOD_MS + APPLY_TICK_MS),
+            OutletAction::Withdraw
+        );
+        assert_eq!(
+            life.poll(slot(0, 7), PERIOD_MS + 2 * APPLY_TICK_MS),
+            OutletAction::Idle,
+            "a successful revert ends the retries"
+        );
     }
 
     #[test]
