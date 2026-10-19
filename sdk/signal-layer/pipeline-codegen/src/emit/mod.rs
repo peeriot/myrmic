@@ -984,6 +984,7 @@ devices:
             writes: Some(DriverWrite {
                 command_type: "DigitalState".into(),
                 mode: OutputMode::Digital,
+                inactivity_ms: 30_000,
             }),
             ..Default::default()
         }
@@ -1204,6 +1205,7 @@ devices:
                 writes: Some(DriverWrite {
                     command_type: "DigitalState".into(),
                     mode: OutputMode::Digital,
+                    inactivity_ms: 30_000,
                 }),
                 outputs: vec![DriverOutput {
                     name: "contact".into(),

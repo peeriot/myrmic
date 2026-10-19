@@ -474,7 +474,14 @@ mod tests {
             },
             FakePwm { max: 1000, duty: 0 },
         );
-        out.apply(PwmDuty { power: true, duty: 0.5 }, 0).unwrap();
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            0,
+        )
+        .unwrap();
         assert_eq!(out.pwm.duty, 500);
         out.revert(0).unwrap();
         assert_eq!(out.pwm.duty, 0, "revert must bypass min_duty");
@@ -490,15 +497,36 @@ mod tests {
             },
             FakePwm { max: 1000, duty: 0 },
         );
-        out.apply(PwmDuty { power: true, duty: 0.5 }, 0).unwrap();
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            0,
+        )
+        .unwrap();
         out.revert(1_000).unwrap();
         assert_eq!(out.pwm.duty, 0);
 
         // The withdrawal counts as an update, so a command inside the floor is dropped.
-        out.apply(PwmDuty { power: true, duty: 0.5 }, 1_500).unwrap();
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            1_500,
+        )
+        .unwrap();
         assert_eq!(out.pwm.duty, 0, "floor must still apply after a withdrawal");
 
-        out.apply(PwmDuty { power: true, duty: 0.5 }, 2_000).unwrap();
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            2_000,
+        )
+        .unwrap();
         assert_eq!(out.pwm.duty, 500, "re-apply once the floor has elapsed");
     }
 }

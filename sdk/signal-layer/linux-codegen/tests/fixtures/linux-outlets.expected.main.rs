@@ -140,20 +140,32 @@ async fn relay1_sink_task(out: linux_gpio_shim::LinuxOutputPin) {
     if driver.init().is_err() {
         log::error!("[{}] outlet init failed", "relay1");
     }
-    let mut last_ts = None;
+    let mut lifetime = signal_layer_core::OutletLifetime::new(30000u64);
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(100u64)));
     loop {
         ticker.next().await;
         let now = signal_layer_linux_rt::time::now_millis();
         let ts = Timestamp(now);
-        if let Some((slot_ts, cmd)) = OUTLET_RELAY1_CMD.read() {
-            if last_ts != Some(slot_ts) {
+        match lifetime.poll(OUTLET_RELAY1_CMD.read(), now) {
+            signal_layer_core::OutletAction::Apply(cmd) => {
                 if driver.apply(cmd, now).is_err() {
                     log::error!("[{}] outlet apply failed", "relay1");
-                } else {
-                    last_ts = Some(slot_ts);
+                    lifetime.apply_failed();
                 }
             }
+            signal_layer_core::OutletAction::Withdraw => {
+                if driver.revert(now).is_err() {
+                    log::error!("[{}] outlet revert failed", "relay1");
+                    lifetime.revert_failed();
+                } else {
+                    OUTLET_RELAY1_CMD.clear();
+                    log::warn!(
+                        "[{}] outlet command withdrawn: no write within {} ms", "relay1",
+                        30000u64
+                    );
+                }
+            }
+            signal_layer_core::OutletAction::Idle => {}
         }
     }
 }

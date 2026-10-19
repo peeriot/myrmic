@@ -15,6 +15,7 @@ use esp_hal::gpio::{Level, Output};
 use esp_hal::i2c::master::I2c;
 use esp_hal::spi::master::Spi;
 use esp_hal::Async;
+pub static TAP_RELAY1_ARMING: RetainedSlot<signal_layer_types::OutletArming, Metric> = RetainedSlot::new();
 pub static OUTLET_RELAY1_CMD: RetainedSlot<signal_layer_types::DigitalState> = RetainedSlot::new();
 pub struct BoardPeripherals {
     pub i2c0: esp_hal::i2c::master::I2c<'static, esp_hal::Async>,
@@ -70,20 +71,49 @@ async fn relay1_sink_task(out: esp_hal::gpio::Output<'static>) {
     if driver.init().is_err() {
         log::error!("[{}] outlet init failed", "relay1");
     }
-    let mut last_ts = None;
+    let mut lifetime = signal_layer_core::OutletLifetime::new(30000u64);
     let mut ticker = Ticker::every(Duration::from_millis(100u64));
     loop {
         ticker.next().await;
         let now = embassy_time::Instant::now().as_millis();
         let ts = Timestamp(now);
-        if let Some((slot_ts, cmd)) = OUTLET_RELAY1_CMD.read() {
-            if last_ts != Some(slot_ts) {
+        match lifetime.poll(OUTLET_RELAY1_CMD.read(), now) {
+            signal_layer_core::OutletAction::Apply(cmd) => {
                 if driver.apply(cmd, now).is_err() {
                     log::error!("[{}] outlet apply failed", "relay1");
+                    lifetime.apply_failed();
                 } else {
-                    last_ts = Some(slot_ts);
+                    TAP_RELAY1_ARMING
+                        .update(
+                            ts,
+                            signal_layer_types::OutletArming {
+                                armed: true,
+                                inactivity_ms: 30000u32,
+                            },
+                        );
                 }
             }
+            signal_layer_core::OutletAction::Withdraw => {
+                if driver.revert(now).is_err() {
+                    log::error!("[{}] outlet revert failed", "relay1");
+                    lifetime.revert_failed();
+                } else {
+                    OUTLET_RELAY1_CMD.clear();
+                    log::warn!(
+                        "[{}] outlet command withdrawn: no write within {} ms", "relay1",
+                        30000u64
+                    );
+                    TAP_RELAY1_ARMING
+                        .update(
+                            ts,
+                            signal_layer_types::OutletArming {
+                                armed: false,
+                                inactivity_ms: 30000u32,
+                            },
+                        );
+                }
+            }
+            signal_layer_core::OutletAction::Idle => {}
         }
     }
 }
@@ -95,6 +125,7 @@ pub fn spawn_sources(spawner: &Spawner, peripherals: BoardPeripherals) {
 }
 /// Register every pipeline tap into the host tap registry by name.
 pub fn register_taps(registry: &mut TapRegistry) -> Result<(), TapError> {
+    registry.register("relay1_arming", SlotEntry::retained(&TAP_RELAY1_ARMING))?;
     Ok(())
 }
 /// Build the tap registry, register all pipeline taps, and hand it to

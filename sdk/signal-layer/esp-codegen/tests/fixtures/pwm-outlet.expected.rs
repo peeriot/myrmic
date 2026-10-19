@@ -104,20 +104,32 @@ async fn fan1_sink_task(
     if driver.init().is_err() {
         log::error!("[{}] outlet init failed", "fan1");
     }
-    let mut last_ts = None;
+    let mut lifetime = signal_layer_core::OutletLifetime::new(30000u64);
     let mut ticker = Ticker::every(Duration::from_millis(100u64));
     loop {
         ticker.next().await;
         let now = embassy_time::Instant::now().as_millis();
         let ts = Timestamp(now);
-        if let Some((slot_ts, cmd)) = OUTLET_FAN1_DUTY.read() {
-            if last_ts != Some(slot_ts) {
+        match lifetime.poll(OUTLET_FAN1_DUTY.read(), now) {
+            signal_layer_core::OutletAction::Apply(cmd) => {
                 if driver.apply(cmd, now).is_err() {
                     log::error!("[{}] outlet apply failed", "fan1");
-                } else {
-                    last_ts = Some(slot_ts);
+                    lifetime.apply_failed();
                 }
             }
+            signal_layer_core::OutletAction::Withdraw => {
+                if driver.revert(now).is_err() {
+                    log::error!("[{}] outlet revert failed", "fan1");
+                    lifetime.revert_failed();
+                } else {
+                    OUTLET_FAN1_DUTY.clear();
+                    log::warn!(
+                        "[{}] outlet command withdrawn: no write within {} ms", "fan1",
+                        30000u64
+                    );
+                }
+            }
+            signal_layer_core::OutletAction::Idle => {}
         }
     }
 }
