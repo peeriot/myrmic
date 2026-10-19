@@ -99,7 +99,7 @@ These are the type names accepted in a tap's or outlet's `type` field.
 | `i32`, `i64` | signed values |
 | `bool` | on/off state, such as a contact read-back |
 | `DigitalState` | value for an on/off output |
-| `PwmDuty` | value for a duty-cycle output |
+| `PwmDuty` | power gate + duty for a duty-cycle output |
 | `ThresholdAlarm` | event from a threshold step |
 | `OutletFault` | event from an outlet's `.error` |
 | `HealthEvent`, `DriverHealth` | source health, on `_signal_layer_health` |

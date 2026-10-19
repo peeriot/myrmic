@@ -69,10 +69,16 @@ use myrmic_sdk::Outlet;
 use myrmic_sdk::signal_layer::{DigitalState, PwmDuty};
 
 let fan = Outlet::resolve("fan1_duty")?.unwrap();
-fan.write_typed(&PwmDuty { duty: 0.5 })?;        // 50 % PWM on GPIO3
+fan.write_typed(&PwmDuty { power: true, duty: 0.5 })?;   // 50 % PWM on GPIO3
+fan.write_typed(&PwmDuty { power: false, duty: 0.0 })?;  // off: GPIO3 at 0 %
 let relay = Outlet::resolve("relay1_cmd")?.unwrap();
-relay.write_typed(&DigitalState { on: true })?;  // GPIO2 high
+relay.write_typed(&DigitalState { on: true })?;          // GPIO2 high
 ```
+
+With `hardware.min_duty` set on `fan1` (e.g. `0.2`), verify the gate against the floor: a
+powered `duty: 0.0` write scopes as 20 % (clamped up), while the `power: false` write reaches
+a flat 0 % immediately — off bypasses the floor and does not wait out
+`min_update_interval_ms`.
 
 The outlet names come from the pipeline, not the device ids: `actuators-demo` declares
 `relay1_cmd` and `fan1_duty` (see [`../pipelines/actuators-demo.yaml`](../pipelines/actuators-demo.yaml)).

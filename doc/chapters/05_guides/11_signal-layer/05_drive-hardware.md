@@ -26,7 +26,7 @@ heater.write_typed(&DigitalState { on: true })?;
 ```
 
 The type has to match what the pipeline declared for that outlet. A `DigitalState` for an on/off
-device, a `PwmDuty` for a duty fraction.
+device, a `PwmDuty` for a power gate plus a duty fraction.
 
 Get this wrong and you are told, twice. `write_typed` compares your type against the outlet's
 declared one before anything crosses the boundary, and a mismatch fails with
