@@ -170,6 +170,31 @@ populates it either: status comes only from a real read-back.
 If knowing the true state matters, wire the feedback and use a driver that reads it. If it does
 not, do not pretend the write is confirmation.
 
+## A command is a lease, not a setting
+
+A written command does not stand forever. Every output device declares an inactivity period
+(`writes.inactivity_ms` in its descriptor, 30 s for the shipped drivers), and once no write has
+reached the outlet for that long, the command is withdrawn: the retained value is discarded and
+the device reverts to its safe state (relay deasserted, PWM de-energized). This is what keeps an
+actuator from running forever on behalf of a cell that was undeployed, replaced or crashed.
+
+Holding a position is therefore refreshing it: rewrite the command before the period runs out,
+and writing the same value counts. A withdrawal is observable through the reserved `.arming`
+tap, retained so that a cell deployed *after* the withdrawal can still see it — the typical
+reader is the replacement of the writer that vanished:
+
+```yaml
+taps:
+  - name: relay_arming
+    kind: retained
+    type: OutletArming
+    source: relay_cmd.arming
+```
+
+The payload carries `armed` and the device's `inactivity_ms`, so a cell derives its refresh
+rate from what the device declares instead of guessing. After a withdrawal, the next successful
+write arms the outlet again.
+
 ## One writer per device
 
 A device can be driven by exactly one outlet. Declare two outlets on the same device and

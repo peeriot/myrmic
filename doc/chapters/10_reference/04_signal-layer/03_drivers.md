@@ -156,7 +156,9 @@ volatile organic compounds (TVOC).
 Hybrid digital output with intrinsic feedback: drives a relay/output on the `out` pin
 (consuming a DigitalState Outlet) AND reads the device's real state from a separate `feedback`
 input pin (e.g. a relay's auxiliary contact). The status comes only from the real pin read —
-never inferred from the command write (SDS A1 / OUT-09).
+never inferred from the command write (SDS A1 / OUT-09). A retained command no writer
+refreshes for 30 s (`writes.inactivity_ms`, device-declared) is withdrawn: discarded and the
+device reverted to its safe state.
 
 
 **Requires** - pins: `out`, `feedback`
@@ -184,7 +186,7 @@ never inferred from the command write (SDS A1 / OUT-09).
 ### `gpio-output`
 
 Digital on/off GPIO output (relay, LED, valve, …). Consumes a DigitalState Outlet and drives a
-single GPIO high/low, honouring active-low wiring.
+single GPIO high/low, honouring active-low wiring. A retained command no writer refreshes for 30 s (`writes.inactivity_ms`, device-declared) is withdrawn: discarded and the device reverted to its safe state.
 
 
 **Requires** - pins: `out`
@@ -239,7 +241,7 @@ angular rate (dps), and die temperature.
 PWM duty-cycle output (fan, pump, dimmable LED, …). Consumes a PwmDuty Outlet (a power gate
 plus a 0.0–1.0 duty fraction) and drives a PWM channel. The driver clamps a powered duty to
 its configured range as a non-negotiable floor; power off de-energizes the channel, bypassing
-the floor.
+the floor. A retained command no writer refreshes for 30 s (`writes.inactivity_ms`, device-declared) is withdrawn: discarded and the device reverted to its safe state.
 
 
 **Requires** - pins: `out`

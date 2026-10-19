@@ -28,3 +28,11 @@ taps:
     kind: event
     type: OutletFault
     source: relay_cmd.error
+
+  # Reserved withdrawal state: armed after an apply, disarmed once the retained
+  # command was withdrawn because no writer refreshed it. Carries the device's
+  # inactivity period, so a cell can derive its refresh rate instead of guessing.
+  - name: relay_arming
+    kind: retained
+    type: OutletArming
+    source: relay_cmd.arming

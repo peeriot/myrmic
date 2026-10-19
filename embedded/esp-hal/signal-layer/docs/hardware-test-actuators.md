@@ -104,6 +104,26 @@ In the board manifest, give a second device the same GPIO as `relay1` (`out: 2`)
 rebuild. Codegen (in `build.rs`) **fails** with "GPIO2 is claimed by both …" — the pin can be
 owned by the pipeline or the cell GPIO host function, never both (resolved at codegen time).
 
+## Test 6 — retained-command withdrawal (REQ-SIG-003-SEC-001)
+
+**Pipeline:** `feedback-demo` (declares the reserved `relay_arming` tap). A cell writes
+`relay_cmd` **once** and then stops writing — simulating a writer that was undeployed or
+crashed.
+
+- GPIO14 asserts on the write; `relay_arming` reads `armed: true, inactivity_ms: 30000`.
+- After 30 s of silence (one write-interval of slack), GPIO14 **drops on its own**: the retained
+  command was withdrawn and the driver reverted. The firmware logs
+  `outlet command withdrawn: no write within 30000 ms`.
+- `relay_arming` now reads `armed: false` — also from a cell deployed *after* the withdrawal
+  (the tap is retained; that is the point).
+- Have the cell refresh the same value every second instead: the relay holds indefinitely —
+  an identical rewrite counts as a write.
+- Write again after a withdrawal: the relay re-asserts and `relay_arming` returns to
+  `armed: true`.
+
+Exercises the sink-task withdrawal path end to end on the digital driver; the PWM path shares
+the same `OutletLifetime` core and driver `revert()` contract.
+
 ---
 
 ## Notes / caveats

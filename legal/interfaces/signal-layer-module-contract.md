@@ -15,7 +15,7 @@ This interface is the contract between a signal-layer module — a processing st
 | Stream-kind markers (`signal-layer-core`) | `StreamKindMarker`, `Signal`, `Metric` | The kinds a retained slot may declare |
 | Registry contract (`signal-layer-core`) | `TapRegistry` and `OutletRegistry` (`new`, `register`, `resolve`, `get`, `name_at`, `len`, `is_empty`), `SlotEntry` (`kind`, `wire_type_id`, `retained`, `event`, `batch`), `OutletEntry` (`kind`, `wire_type_id`, `retained`, `write_bytes`), `TapKind`, `TapError`, `MAX_TAPS`, `MAX_OUTLETS` | How module slots are registered by name and resolved by the platform |
 | Type-erasure traits (`signal-layer-core`) | `AnyRetained`, `AnyEvent`, `AnyBatch`, `AnyWritable` | How the platform reads and writes slots without knowing their concrete types |
-| Wire-type contract (`myrmic-signal-layer-types`) | trait `WireType`, `fnv1a_32`, and the standard payload types `DigitalState`, `PwmDuty`, `OutletFault`, `ThresholdAlarm`, `DriverHealth`, `HealthEvent` | How a value type declares its stable identity and encoding, and the payload types every module may rely on |
+| Wire-type contract (`myrmic-signal-layer-types`) | trait `WireType`, `fnv1a_32`, and the standard payload types `DigitalState`, `PwmDuty`, `OutletFault`, `OutletArming`, `ThresholdAlarm`, `DriverHealth`, `HealthEvent` | How a value type declares its stable identity and encoding, and the payload types every module may rely on |
 
 An Application interacts with Covered Code through this interface when its modules implement and use these items as published — whether it obtains them from the crates named above or from its own compatible definitions.
 
