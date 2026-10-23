@@ -2,13 +2,17 @@
 //!
 //! Provides `GpioX` structs that implement the
 //! [`InputPin`](embedded_hal::digital::InputPin) and
-//! [`OutputPin`](embedded_hal::digital::OutputPin) traits
+//! [`OutputPin`](embedded_hal::digital::OutputPin) traits, plus a callback-oriented
+//! [`watch`](Gpio4::watch) method: instead of blocking, it registers a [`Callback`] naming one of
+//! the cell's own `#[cmd]` handlers; the host invokes that command once, when the armed
+//! [`Trigger`] fires, passing the resulting pin level.
 
-/// Macro for implementing GPIOs and their
-/// [`InputPin`](embedded_hal::digital::InputPin),
-/// [`OutputPin`](embedded_hal::digital::OutputPin) and [`Wait`] (a blocking
-/// copy of `embedded_hal_async::digital::Wait`) traits using WASM host
-/// functions.
+use crate::error::ErrorCode;
+use crate::{ApiResult, Callback, Command, String};
+
+/// Macro for implementing GPIOs and their [`InputPin`](embedded_hal::digital::InputPin) and
+/// [`OutputPin`](embedded_hal::digital::OutputPin) traits, plus a callback-oriented `watch`
+/// method, using WASM host functions.
 ///
 /// This implements both the `GpioX` structs and their behaviour as "Input/Output pins". This can be
 /// used to easily implement the necessary functions and types for a range of pins.
@@ -48,22 +52,28 @@
 /// # }
 /// ```
 ///
-/// Also [`Wait`] is implemented for those structs, so that one can make blocking requests in a
-/// similar way as using the async `embedded_hal_async::digital::Wait` traits.
+/// Each struct also exposes [`watch`](Gpio4::watch) to arm a one-shot, callback-delivered trigger
+/// instead of blocking.
 ///
-/// ```
-/// # fn demo() -> Result<(), embedded_hal::digital::ErrorKind> {
-/// use myrmic_sdk::gpio::{Gpio4, Wait};
+/// ```no_run
+/// use myrmic_sdk::gpio::{Gpio4, Trigger};
+/// use myrmic_sdk::{ApiResult, Callback, Metadata, Result};
 ///
-/// let Some(mut gpio_4) = Gpio4::try_get() else {
-///     panic!("GPIO 4 is not available on the host hardware");
-/// };
+/// fn arm() -> ApiResult<()> {
+///     let Some(gpio_4) = Gpio4::try_get() else {
+///         panic!("GPIO 4 is not available on the host hardware");
+///     };
 ///
-/// loop {
-///     gpio_4.wait_for_any_edge()?;
-///     // the pin state changed
+///     gpio_4.watch(Trigger::Any, Callback::of::<on_pin_changed>())
 /// }
-/// # }
+///
+/// // The `#[cmd]` handler the host calls back once, when the trigger fires; its
+/// // `bool` payload is the pin level at that moment.
+/// #[myrmic_sdk::cmd]
+/// fn on_pin_changed(_md: Metadata, _level: bool) -> Result<()> {
+///     Ok(())
+/// }
+/// # fn main() {}
 /// ```
 macro_rules! impl_pin {
     ($($pin:expr),+ $(,)?) => {
@@ -79,7 +89,7 @@ macro_rules! impl_pin {
                     /// Claims the pin if the host hardware exposes it, `None` otherwise.
                     pub fn try_get() -> Option<Self> {
                         // SAFETY: calling the imported function without handling memory
-                        if unsafe { is_pin_supported(Self::PIN_ID) == 1 } {
+                        if unsafe { gpio_is_pin_supported(Self::PIN_ID) == 1 } {
                             Some(Self)
                         } else {
                             None
@@ -95,7 +105,7 @@ macro_rules! impl_pin {
                     fn is_high(&mut self) -> Result<bool, Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            match read_pin(Self::PIN_ID) {
+                            match gpio_read(Self::PIN_ID) {
                                 0 => Ok(false),
                                 1 => Ok(true),
                                 _ => Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other),
@@ -106,7 +116,7 @@ macro_rules! impl_pin {
                     fn is_low(&mut self) -> Result<bool, Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            match read_pin(Self::PIN_ID) {
+                            match gpio_read(Self::PIN_ID) {
                                 0 => Ok(true),
                                 1 => Ok(false),
                                 _ => Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other),
@@ -115,68 +125,32 @@ macro_rules! impl_pin {
                     }
                 }
 
-                impl $crate::host_functions::gpio::Wait for [<Gpio $pin>] {
-                    fn wait_for_high(&mut self) -> Result<(), Self::Error>{
-                        // SAFETY: calling the imported function without handling memory
-                        unsafe {
-                            if wait_for_level(Self::PIN_ID, 1) == 0 {
-                                Ok(())
-                            } else {
-                                Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
-                            }
-                        }
+                impl [<Gpio $pin>] {
+                    /// Arms a one-shot watch for `trigger` on this pin.
+                    ///
+                    /// Returns as soon as the watch is queued; the host invokes `callback` once
+                    /// with the resulting pin level when `trigger` occurs. Register another watch
+                    /// from within the callback to keep observing the pin.
+                    pub fn watch(
+                        &self,
+                        trigger: $crate::host_functions::gpio::Trigger,
+                        callback: $crate::Callback<bool>,
+                    ) -> $crate::ApiResult<()> {
+                        $crate::host_functions::gpio::watch_pin(Self::PIN_ID, trigger, callback)
                     }
 
-                    fn wait_for_low(&mut self) -> Result<(), Self::Error>{
-                        // SAFETY: calling the imported function without handling memory
-                        unsafe {
-                            if wait_for_level(Self::PIN_ID, 0) == 0 {
-                                Ok(())
-                            } else {
-                                Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
-                            }
-                        }
+                    /// Toggles the pin's output level (low becomes high, high becomes low) and
+                    /// returns the resulting level (`true` = high).
+                    pub fn toggle(&self) -> $crate::ApiResult<bool> {
+                        $crate::host_functions::gpio::toggle_pin(Self::PIN_ID)
                     }
-
-                    fn wait_for_rising_edge(&mut self) -> Result<(), Self::Error>{
-                        // SAFETY: calling the imported function without handling memory
-                        unsafe {
-                            if wait_for_edge(Self::PIN_ID, 0) == 0 {
-                                Ok(())
-                            } else {
-                                Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
-                            }
-                        }
-                    }
-
-                    fn wait_for_falling_edge(&mut self) -> Result<(), Self::Error>{
-                        // SAFETY: calling the imported function without handling memory
-                        unsafe {
-                            if wait_for_edge(Self::PIN_ID, 1) == 0 {
-                                Ok(())
-                            } else {
-                                Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
-                            }
-                        }
-                    }
-
-                    fn wait_for_any_edge(&mut self) -> Result<(), Self::Error>{
-                        // SAFETY: calling the imported function without handling memory
-                        unsafe {
-                            if wait_for_edge(Self::PIN_ID, 2) == 0 {
-                                Ok(())
-                            } else {
-                                Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
-                        }
-                    }
-                }
                 }
 
                 impl $crate::__reexports::embedded_hal::digital::OutputPin for [<Gpio $pin>] {
                     fn set_low(&mut self) -> Result<(), Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            if set(Self::PIN_ID, 0) == 0 {
+                            if gpio_set(Self::PIN_ID,0) == 0 {
                                 Ok(())
                             } else {
                                 Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
@@ -188,7 +162,7 @@ macro_rules! impl_pin {
                     fn set_high(&mut self) -> Result<(), Self::Error> {
                         // SAFETY: calling the imported function without handling memory
                         unsafe {
-                            if set(Self::PIN_ID, 1) == 0 {
+                            if gpio_set(Self::PIN_ID,1) == 0 {
                                 Ok(())
                             } else {
                                 Err($crate::__reexports::embedded_hal::digital::ErrorKind::Other)
@@ -206,44 +180,47 @@ impl_pin! {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
 }
 
-/// Cloned trait from `embedded_hal_async::digital::Wait` but with a blocking implementation
-pub trait Wait: embedded_hal::digital::ErrorType {
-    /// Wait until the pin is high. If it is already high, return immediately.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pin cannot be controlled as an input
-    fn wait_for_high(&mut self) -> Result<(), Self::Error>;
-    /// Wait until the pin is low. If it is already low, return immediately.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pin cannot be controlled as an input
-    fn wait_for_low(&mut self) -> Result<(), Self::Error>;
-    /// Wait for the pin to undergo a transition from low to high.
-    ///
-    /// If the pin is already high, this does *not* return immediately, it'll wait for the
-    /// pin to go low and then high again.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pin cannot be controlled as an input
-    fn wait_for_rising_edge(&mut self) -> Result<(), Self::Error>;
-    /// Wait for the pin to undergo a transition from high to low.
-    ///
-    /// If the pin is already low, this does *not* return immediately, it'll wait for the
-    /// pin to go high and then low again.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pin cannot be controlled as an input
-    fn wait_for_falling_edge(&mut self) -> Result<(), Self::Error>;
-    /// Wait for the pin to undergo any transition, i.e low to high OR high to low.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the pin cannot be controlled as an input
-    fn wait_for_any_edge(&mut self) -> Result<(), Self::Error>;
+/// A pin state of change, or level, that a pin's `watch` method can be armed on.
+#[derive(Debug, Clone, Copy)]
+#[repr(i32)]
+pub enum Trigger {
+    /// Low-to-high transition
+    Rising,
+    /// High-to-low transition
+    Falling,
+    /// Either a rising or a falling edge
+    Any,
+    /// The pin is (or becomes) low
+    Low,
+    /// The pin is (or becomes) high
+    High,
+}
+
+/// Arms a one-shot watch for `trigger` on `pin`. `callback` is invoked once, with the resulting
+/// pin level, when `trigger` occurs.
+fn watch_pin(pin: i32, trigger: Trigger, callback: Callback<bool>) -> ApiResult<()> {
+    let name = command_name(callback);
+    let bytes = name.as_bytes();
+
+    // SAFETY: the host reads `bytes.len()` bytes from the provided pointer.
+    unsafe { gpio_watch(pin, trigger as _, bytes.as_ptr(), bytes.len() as i32) }.to_result()
+}
+
+/// Toggles the pin's output level and returns the resulting level (`true` = high).
+fn toggle_pin(pin: i32) -> ApiResult<bool> {
+    // SAFETY: no linear-memory access; scalar argument only.
+    match unsafe { gpio_toggle(pin) } {
+        0 => Ok(false),
+        1 => Ok(true),
+        err => Err(err.into()),
+    }
+}
+
+/// Extracts the wire command name a callback targets.
+fn command_name<T>(callback: Callback<T>) -> String {
+    let command: Command = callback.into();
+
+    command.as_ref().into()
 }
 
 #[link(wasm_import_module = "gpio")]
@@ -257,7 +234,7 @@ unsafe extern "C" {
     /// - 0 if unavailable
     /// - 1 if available
     /// - [`crate::EINVAL`] if the passed pin is negative
-    fn is_pin_supported(pin: i32) -> i32;
+    fn gpio_is_pin_supported(pin: i32) -> i32;
     /// Requests the host to set the selected GPIO pin to the selected level
     ///
     /// # Arguments
@@ -270,7 +247,7 @@ unsafe extern "C" {
     /// - [`crate::SUCCESS`] on success
     /// - [`crate::EINVAL`] if an invalid argument is passed
     /// - [`crate::GENERIC_ERROR`] on error
-    fn set(pin: i32, level: i32) -> i32;
+    fn gpio_set(pin: i32, level: i32) -> i32;
     /// Requests the host to read the state of a GPIO pin
     ///
     /// # Arguments
@@ -281,33 +258,33 @@ unsafe extern "C" {
     /// - 1: High
     /// - [`crate::EINVAL`] if a negative pin number is passed
     /// - [`crate::GENERIC_ERROR`] on error
-    #[cfg_attr(target_arch = "wasm32", link_name = "read")]
-    fn read_pin(pin: i32) -> i32;
-    /// Requests the host to await for the selected GPIO pin to be in the selected level
+    fn gpio_read(pin: i32) -> i32;
+    /// Toggles a GPIO pin's output level (low becomes high, high becomes low)
     ///
     /// # Arguments
     /// - pin: GPIO pin number
-    /// - level:
-    ///  * `0` - Low
-    ///  * `1` - High
     ///
     /// # Returns
-    /// - [`crate::SUCCESS`] on success
-    /// - [`crate::EINVAL`] if an invalid argument is passed
+    /// - 0: Low (the resulting level)
+    /// - 1: High (the resulting level)
+    /// - [`crate::EINVAL`] if a negative pin number is passed
     /// - [`crate::GENERIC_ERROR`] on error
-    fn wait_for_level(pin: i32, level: i32) -> i32;
-    /// Requests the host to await for the selected GPIO pin to witness the selected edge
+    fn gpio_toggle(pin: i32) -> i32;
+    /// Arms a one-shot watch on a GPIO pin, delivered to a named command via callback.
     ///
     /// # Arguments
     /// - pin: GPIO pin number
-    /// - edge:
-    ///  * `0` - Rising
-    ///  * `1` - Falling
-    ///  * `2` - Any
+    /// - trigger:
+    ///  * `0` - Rising edge
+    ///  * `1` - Falling edge
+    ///  * `2` - Any edge
+    ///  * `3` - Low level
+    ///  * `4` - High level
+    /// - callback / `callback_len`: UTF-8 name of the command to invoke once the watch fires
     ///
     /// # Returns
-    /// - [`crate::SUCCESS`] on success
+    /// - [`crate::SUCCESS`] once the watch is queued
     /// - [`crate::EINVAL`] if an invalid argument is passed
     /// - [`crate::GENERIC_ERROR`] on error
-    fn wait_for_edge(pin: i32, edge: i32) -> i32;
+    fn gpio_watch(pin: i32, trigger: i32, callback: *const u8, callback_len: i32) -> i32;
 }

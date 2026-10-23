@@ -99,6 +99,21 @@ pub(crate) async fn enqueue_ble_callback_or_wait(
     }
 }
 
+/// Enqueues a GPIO watch callback for the cell to process: the runtime loop will invoke the
+/// `command_<export_name>` handler with `payload` as its argument.
+///
+/// Non-blocking; returns `false` and drops the callback if the cell message channel is full
+/// (matching the timer tick and BLE callback paths). Called by [`super::gpio::gpio_watch_task`]
+/// once a watch's trigger condition is met.
+pub(crate) fn enqueue_gpio_callback(export_name: String, payload: Vec<u8>) -> bool {
+    let msg = CellMessage::GpioCallback {
+        export_name,
+        payload,
+    };
+
+    CELL_MSG_CHANNEL.try_send(msg).is_ok()
+}
+
 /// Context of a cell
 #[derive(Debug)]
 pub(crate) struct CellContext {

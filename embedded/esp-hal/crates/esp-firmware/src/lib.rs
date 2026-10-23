@@ -293,6 +293,7 @@ pub fn start(board: Board, spawner: Spawner) {
         spawner.spawn(
             wasm::wasm_request_handler(
                 parts.pins,
+                spawner,
                 DB_REQUESTS.sender(),
                 DB_RESPONSES.receiver(),
                 ZENOH_REQUESTS.sender(),

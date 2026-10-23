@@ -52,7 +52,7 @@ fn intrinsic_tags(zid: ZenohIdProto) -> Vec<String> {
         tags.push(String::from(myrmic_tags::TAG_BLE));
     }
     // Add hardware capabilities
-    tags.push(String::from("gpio"));
+    tags.push(String::from(myrmic_tags::TAG_GPIO));
     if cfg!(any(feature = "esp32c5", feature = "esp32c61")) {
         tags.push(String::from("psram"));
     }
