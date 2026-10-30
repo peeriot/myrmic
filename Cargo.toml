@@ -354,18 +354,18 @@ embedded-storage = "0.3.1"
 edge-nal-embassy = { version = "0.9", features = ["all"] }
 embassy-net = "0.9"
 riscv = "0.15.0"
-esp32c5 = "0.3"
-esp32c61 = "0.4"
-esp-alloc = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-backtrace = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-bootloader-esp-idf = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-hal = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-nimble-host = { git = "https://github.com/peeriot/esp-nimble-host.git", branch = "main" }
-esp-println = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream", default-features = false }
-esp-radio = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-radio-rtos-driver = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-rtos = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
-esp-storage = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
+esp32c5 = { version = "0.4", git = "https://github.com/esp-rs/esp-pacs.git", rev = "5cb8c50" }
+esp32c61 = { version = "0.5", git = "https://github.com/esp-rs/esp-pacs.git", rev = "5cb8c50" }
+esp-alloc = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-backtrace = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-bootloader-esp-idf = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-hal = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-nimble-host = { git = "https://github.com/peeriot/esp-nimble-host.git", branch = "wasilij/esp-hal-merge-upstream-main" }
+esp-println = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main", default-features = false }
+esp-radio = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-radio-rtos-driver = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-rtos = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
+esp-storage = { git = "https://github.com/peeriot/esp-hal.git", branch = "wasilij/merge-upstream-main" }
 
 # `no_std` Dev dependencies
 embassy-executor = "0.10"
