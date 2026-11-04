@@ -354,8 +354,8 @@ embedded-storage = "0.3.1"
 edge-nal-embassy = { version = "0.9", features = ["all"] }
 embassy-net = "0.9"
 riscv = "0.15.0"
-esp32c5 = "0.3"
-esp32c61 = "0.4"
+esp32c5 = { version = "0.4", git = "https://github.com/esp-rs/esp-pacs.git", rev = "5cb8c50" }
+esp32c61 = { version = "0.5", git = "https://github.com/esp-rs/esp-pacs.git", rev = "5cb8c50" }
 esp-alloc = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
 esp-backtrace = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
 esp-bootloader-esp-idf = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
@@ -448,7 +448,7 @@ libc = "0.2.186"
 
 tryhard = "0.5.2"
 # The defaults minus `cache`: nothing uses the on-disk module cache, and it is the only path to `zstd`.
-wasmtime = { version = "49.0.4", default-features = false, features = [
+wasmtime = { version = "49.0.5", default-features = false, features = [
     "anyhow", "async", "backtrace", "gc", "gc-copying", "gc-drc", "gc-null", "wat", "profiling",
     "parallel-compilation", "cranelift", "pooling-allocator", "demangle", "addr2line", "coredump",
     "debug-builtins", "runtime", "component-model", "component-model-async", "threads",
