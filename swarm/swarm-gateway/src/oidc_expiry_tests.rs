@@ -288,6 +288,7 @@ impl Gateway {
                 RouteConfig {
                     srn: None,
                     oidc: Some(oidc),
+                    anonymous: false,
                 },
             )])),
         };
@@ -301,6 +302,7 @@ impl Gateway {
             sessions: sessions::Sessions::default(),
             routing: Some(Arc::new(RwLock::new(routing))),
             http_client: client.clone(),
+            anonymous: false,
         };
         let app = axum::Router::new()
             .fallback(handler)
