@@ -303,6 +303,7 @@ impl Gateway {
             routing: Some(Arc::new(RwLock::new(routing))),
             http_client: client.clone(),
             anonymous: false,
+            over_https: false,
         };
         let app = axum::Router::new()
             .fallback(handler)
