@@ -1,6 +1,7 @@
 mod events;
 mod handler_crash;
 mod init;
+mod limits;
 mod macros;
 mod oob_host_call;
 mod periodic;
