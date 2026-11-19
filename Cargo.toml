@@ -256,9 +256,11 @@ codegen-units = 1
 [profile.dev.package.esp-network]
 codegen-units = 1
 
+# Cell builds. Keep in sync with the codegen flags in `rustflags()` in
+# `swarm/myrmic-build/src/compile.rs`, which also explains why `opt-level` is `s` rather than `z`.
 [profile.wasm-release]
 inherits = "release"
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
@@ -398,6 +400,7 @@ flume = { version = "0.11.1", default-features = false }
 thiserror = { version = "2.0.12", default-features = false }
 
 bollard = "0.21"
+enum-map = "3.1"
 tar = "0.4"
 
 futures = { version = "0.3.31", default-features = false }
@@ -497,6 +500,8 @@ dashmap = "6.1.0"
 revision = { version = "0.17.0" }
 
 axum = "0.8"
+tokio-tungstenite = "0.29"
+rsa = "0.9.10"
 tower-http = "0.6"
 
 openidconnect = { version = "4.0.1" }
