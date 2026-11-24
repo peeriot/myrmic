@@ -206,6 +206,14 @@ mod tests {
     }
 
     #[test]
+    fn aon_rejects_fresh_and_held_evidence_together() {
+        let (payload, _) = pack(&HangRecord::NEW.on_stage0(UPTIME_MS, STALE));
+        let flags = FLAG_HELD;
+        let control = (TAG << TAG_SHIFT) | (flags << FLAGS_SHIFT) | checksum(payload, 0, flags);
+        assert_eq!(unpack(payload, control), None);
+    }
+
+    #[test]
     fn aon_narrows_uptime_and_count() {
         let (payload, control) = pack(&HangRecord {
             reset_count: u32::MAX,

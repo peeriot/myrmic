@@ -240,6 +240,53 @@ mod tests {
     }
 
     #[test]
+    fn delivery_keeps_evidence_of_a_hang_that_started_since() {
+        let later_uptime = UPTIME_MS * 2;
+        let record = staged_reset_with_evidence()
+            .on_stage0(later_uptime, STALE)
+            .on_delivered(1);
+        assert_eq!(record.owed_report(), None);
+        assert_eq!(record.evidence, Evidence::Fresh);
+        assert_eq!(
+            record.on_boot(Some(ResetLayer::Staged)).owed_report(),
+            Some(BootReport {
+                reset_count: 2,
+                layer: ResetLayer::Staged,
+                uptime_ms: Some(later_uptime),
+                stale_mask: STALE,
+            })
+        );
+    }
+
+    #[test]
+    fn stage0_changes_only_the_evidence() {
+        let owed = HangRecord::NEW.on_boot(Some(ResetLayer::Backstop));
+        assert_eq!(
+            owed.on_stage0(UPTIME_MS, STALE),
+            HangRecord {
+                evidence: Evidence::Fresh,
+                uptime_ms: UPTIME_MS,
+                stale_mask: STALE,
+                ..owed
+            }
+        );
+    }
+
+    #[test]
+    fn a_staged_reset_without_stage0_drops_the_previous_evidence() {
+        let record = staged_reset_with_evidence().on_boot(Some(ResetLayer::Staged));
+        assert_eq!(
+            record.owed_report(),
+            Some(BootReport {
+                reset_count: 2,
+                layer: ResetLayer::Staged,
+                uptime_ms: None,
+                stale_mask: 0,
+            })
+        );
+    }
+
+    #[test]
     fn an_interrupted_escalation_leaves_no_evidence() {
         let record = HangRecord::NEW.on_stage0(UPTIME_MS, STALE).on_boot(None);
         assert_eq!(record, HangRecord::NEW);
