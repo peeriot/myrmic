@@ -22,7 +22,7 @@
 //!     .db()
 //!     .start()
 //!     .await?; // running
-//! let session = zenoh::open(group.get_zenoh_config()).await.unwrap(); // a peer on its group
+//! let session = zenoh::open(group.get_zenoh_config()).await.unwrap(); // a router on its group
 //! let rt = rt.delete().await?; // stopped: the node has left the network
 //! let rt = rt.start().await?; // running again, under the same zid
 //! ```
