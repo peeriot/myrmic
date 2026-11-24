@@ -38,5 +38,6 @@ critical-section  = { workspace = true }
 embassy-time      = { workspace = true }
 esp-alloc         = { workspace = true }
 esp-hal           = { workspace = true, features = ["unstable"] }
+esp-watchdog-record = { workspace = true }
 log               = { workspace = true }
 static_assertions = { workspace = true }
