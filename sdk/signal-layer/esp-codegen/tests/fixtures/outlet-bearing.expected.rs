@@ -71,6 +71,14 @@ async fn relay1_sink_task(out: esp_hal::gpio::Output<'static>) {
     if driver.init().is_err() {
         log::error!("[{}] outlet init failed", "relay1");
     }
+    TAP_RELAY1_ARMING
+        .update(
+            Timestamp(embassy_time::Instant::now().as_millis()),
+            signal_layer_types::OutletArming {
+                armed: false,
+                inactivity_ms: 30000u32,
+            },
+        );
     let mut lifetime = signal_layer_core::OutletLifetime::new(30000u64);
     let mut ticker = Ticker::every(Duration::from_millis(100u64));
     loop {

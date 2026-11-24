@@ -169,6 +169,12 @@ pub(crate) fn emit_sink_task(
         let value = arming_value(false);
         quote! { #a.update(ts, #value); }
     });
+    // Published before the first command, so a cell can read the inactivity
+    // period before it writes rather than after.
+    let initially_disarmed = arming_static.as_ref().map(|a| {
+        let value = arming_value(false);
+        quote! { #a.update(Timestamp(#now_millis_expr), #value); }
+    });
 
     let hybrid = !status_updates.is_empty();
     if hybrid && driver_schema.outputs.is_empty() {
@@ -219,6 +225,7 @@ pub(crate) fn emit_sink_task(
             if driver.init().is_err() {
                 log::error!("[{}] outlet init failed", #device_id_str);
             }
+            #initially_disarmed
             // Apply the latest command on a fixed cadence, re-applying only when
             // a new command is written (slot timestamp). A retained command no
             // writer refreshes within the device-declared inactivity period is

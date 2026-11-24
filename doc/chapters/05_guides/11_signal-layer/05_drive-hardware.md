@@ -192,8 +192,9 @@ taps:
 ```
 
 The payload carries `armed` and the device's `inactivity_ms`, so a cell derives its refresh
-rate from what the device declares instead of guessing. After a withdrawal, the next successful
-write arms the outlet again.
+rate from what the device declares instead of guessing. The tap reads `armed: false` from the
+moment the pipeline starts, so the period is there to read before the first write. After a
+withdrawal, the next successful write arms the outlet again.
 
 ## One writer per device
 

@@ -110,6 +110,7 @@ owned by the pipeline or the cell GPIO host function, never both (resolved at co
 `relay_cmd` **once** and then stops writing — simulating a writer that was undeployed or
 crashed.
 
+- Before the write, `relay_arming` already reads `armed: false, inactivity_ms: 30000`.
 - GPIO14 asserts on the write; `relay_arming` reads `armed: true, inactivity_ms: 30000`.
 - After 30 s of silence (one write-interval of slack), GPIO14 **drops on its own**: the retained
   command was withdrawn and the driver reverted. The firmware logs
