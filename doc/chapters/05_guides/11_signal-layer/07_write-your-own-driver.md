@@ -212,6 +212,18 @@ impl<P: OutputPin> MyActuator<P> {
         self.last_switch_ms = now_ms;
         Ok(())
     }
+
+    pub fn revert(&mut self, now_ms: u64) -> Result<(), MyActuatorError<P::Error>> {
+        // Back to the safe state, and it counts as a switch: the next command
+        // still waits out the minimum interval.
+        if !self.is_on {
+            return Ok(());
+        }
+        self.pin.set_low().map_err(MyActuatorError::Pin)?;
+        self.is_on = false;
+        self.last_switch_ms = now_ms;
+        Ok(())
+    }
 }
 ```
 
@@ -231,6 +243,7 @@ The descriptor declares `writes` instead of `outputs`:
 writes:
   type: DigitalState
   mode: digital
+  inactivity_ms: 30000
 requires:
   optional_pins: [out]
 ```
@@ -239,6 +252,23 @@ requires:
 `mode` tells the generator what kind of hardware to hand over: a plain output for `digital`, a
 configured PWM channel for `pwm` (pulse-width modulation: a fixed-frequency square wave whose
 on-fraction the value sets, which is how fan speeds and LED brightness are driven).
+`inactivity_ms` is how long the device may hold a command nobody refreshes. It is required, so
+a descriptor without it fails generation.
+
+### Give the command back: `revert`
+
+A command is a lease. Once no write has reached the outlet for `inactivity_ms`, the pipeline
+withdraws it: it calls `revert` and, when that succeeds, discards the retained command. This is
+what stops an actuator from running forever for a cell that was undeployed or crashed, and it is
+why every actuator driver must provide `revert`.
+
+`revert` puts the device into the state that is safe to be left in, normally the one `init`
+establishes. Do not implement it by calling `init`: bring-up may reset the bookkeeping that
+protects the hardware, and a withdrawal followed by a fresh write would then switch with no
+dwell at all. Treat the revert as a switch and record its time. Return an error if the hardware
+did not take it, because the pipeline keeps the command and tries the withdrawal again on the
+next tick. Choose the period for the device, not for the application: it is the longest the
+equipment may run unattended.
 
 ### Protect the hardware inside the driver
 
