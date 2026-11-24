@@ -139,13 +139,15 @@ device. `ReadFailed` means the driver could not read the device's state back, wh
 to devices wired to report it.
 
 A failed apply is retried. The pipeline does not mark the value as applied unless it succeeds,
-so the next tick tries the same value again, and it keeps trying until it works or a new
-write replaces it. A cell does not need to implement its own retry.
+so the next tick tries the same value again, and it keeps trying until it works, a new write
+replaces it, or the value is withdrawn. A cell does not need to implement its own retry.
 
-One case is not a failure and so is not retried. When a driver declines a write because it
-arrived inside its minimum interval, it reports success, and the pipeline records the value as
-applied. That write is dropped: no fault, no retry, and the hardware never moved. It is the one
-way a write can be silently lost, and it only happens once the interval is configured.
+A write that arrives inside a driver's minimum interval is not a failure and raises no fault,
+but it is not lost either. The driver reports that it held the value back, and the pipeline
+offers the same value again on every tick until the interval has passed and the device takes
+it. A newer write replaces the held one, so the device ends up in the latest state asked for.
+The inactivity period described below keeps running meanwhile: a value still held when it
+expires is withdrawn, never applied late.
 
 ## Knowing what actually happened
 
@@ -193,8 +195,10 @@ taps:
 
 The payload carries `armed` and the device's `inactivity_ms`, so a cell derives its refresh
 rate from what the device declares instead of guessing. The tap reads `armed: false` from the
-moment the pipeline starts, so the period is there to read before the first write. After a
-withdrawal, the next successful write arms the outlet again.
+moment the pipeline starts, so the period is there to read before the first write. `armed`
+turns `true` only when a value has reached the device, so a write the driver is still holding
+back does not arm the outlet. After a withdrawal, the next write that reaches the device arms
+it again.
 
 ## One writer per device
 
