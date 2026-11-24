@@ -6,6 +6,7 @@
 //! the host. This crate has no dependencies and touches no hardware.
 #![no_std]
 
+pub mod aon;
 mod record;
 pub mod rtc;
 
