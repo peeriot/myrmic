@@ -112,9 +112,15 @@ async fn fan1_sink_task(
         let ts = Timestamp(now);
         match lifetime.poll(OUTLET_FAN1_DUTY.read(), now) {
             signal_layer_core::OutletAction::Apply(cmd) => {
-                if driver.apply(cmd, now).is_err() {
-                    log::error!("[{}] outlet apply failed", "fan1");
-                    lifetime.apply_failed();
+                match driver.apply(cmd, now) {
+                    Ok(signal_layer_types::ApplyOutcome::Applied) => {}
+                    Ok(signal_layer_types::ApplyOutcome::Held) => {
+                        lifetime.apply_pending();
+                    }
+                    Err(_) => {
+                        log::error!("[{}] outlet apply failed", "fan1");
+                        lifetime.apply_pending();
+                    }
                 }
             }
             signal_layer_core::OutletAction::Withdraw => {

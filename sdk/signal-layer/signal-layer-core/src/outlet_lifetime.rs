@@ -15,7 +15,8 @@ use crate::Timestamp;
 /// What the applying loop should do this tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutletAction<T> {
-    /// A command arrived since the last tick: apply it.
+    /// A command arrived since the last tick, or the retained one has not
+    /// reached the device yet: apply it.
     Apply(T),
     /// No write has arrived within the inactivity period. Discard the retained
     /// command *and* revert the device — discarding alone leaves the equipment
@@ -33,6 +34,7 @@ pub enum OutletAction<T> {
 pub struct OutletLifetime {
     inactivity_ms: u64,
     last_seen: Option<Timestamp>,
+    pending: bool,
     withdrawn: bool,
 }
 
@@ -47,6 +49,7 @@ impl OutletLifetime {
         Self {
             inactivity_ms,
             last_seen: None,
+            pending: false,
             withdrawn: false,
         }
     }
@@ -55,10 +58,12 @@ impl OutletLifetime {
     /// the writer stamps with).
     ///
     /// Withdraws at most once per retained command: after withdrawing, later
-    /// ticks are [`OutletAction::Idle`] until a fresh write re-arms it. A
-    /// failed apply or revert is reported back ([`Self::apply_failed`],
-    /// [`Self::revert_failed`]) so the next tick retries instead of treating
-    /// the command as handled.
+    /// ticks are [`OutletAction::Idle`] until a fresh write re-arms it. An
+    /// apply that did not reach the device and a failed revert are reported
+    /// back ([`Self::apply_pending`], [`Self::revert_failed`]) so the next
+    /// tick retries instead of treating the command as handled. The deadline
+    /// keeps running meanwhile: a command still pending when it expires is
+    /// withdrawn, never applied late.
     pub fn poll<T>(&mut self, slot: Option<(Timestamp, T)>, now: u64) -> OutletAction<T> {
         let Some((slot_ts, cmd)) = slot else {
             return OutletAction::Idle;
@@ -66,23 +71,37 @@ impl OutletLifetime {
 
         if self.last_seen != Some(slot_ts) {
             self.last_seen = Some(slot_ts);
+            self.pending = false;
             self.withdrawn = false;
             return OutletAction::Apply(cmd);
         }
 
-        if !self.withdrawn && now.saturating_sub(slot_ts.0) >= self.inactivity_ms {
+        if self.withdrawn {
+            return OutletAction::Idle;
+        }
+
+        if now.saturating_sub(slot_ts.0) >= self.inactivity_ms {
+            self.pending = false;
             self.withdrawn = true;
             return OutletAction::Withdraw;
+        }
+
+        if self.pending {
+            // Offered once more; the caller reports back if it is held again.
+            self.pending = false;
+            return OutletAction::Apply(cmd);
         }
 
         OutletAction::Idle
     }
 
-    /// Report that the apply returned by [`Self::poll`] failed, so the same
-    /// command is offered again on the next tick instead of being treated as
-    /// handled (a transient bus error must not swallow a command).
-    pub fn apply_failed(&mut self) {
-        self.last_seen = None;
+    /// Report that the apply returned by [`Self::poll`] did not reach the
+    /// device, because it failed or because the driver held it back, so the
+    /// same command is offered again on the next tick instead of being treated
+    /// as handled. Neither a transient bus error nor a protective interval may
+    /// swallow a command.
+    pub fn apply_pending(&mut self) {
+        self.pending = true;
     }
 
     /// Report that the revert of a withdrawal failed, so the withdrawal is
@@ -193,7 +212,7 @@ mod tests {
     fn a_failed_apply_is_retried_on_the_next_tick() {
         let mut life = OutletLifetime::new(PERIOD_MS);
         assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
-        life.apply_failed();
+        life.apply_pending();
         assert_eq!(
             life.poll(slot(0, 7), APPLY_TICK_MS),
             OutletAction::Apply(7),
@@ -203,6 +222,63 @@ mod tests {
             life.poll(slot(0, 7), 2 * APPLY_TICK_MS),
             OutletAction::Idle,
             "a successful apply ends the retries"
+        );
+    }
+
+    #[test]
+    fn a_held_command_is_offered_every_tick_until_it_applies() {
+        let mut life = OutletLifetime::new(PERIOD_MS);
+        let held_ticks = 5;
+
+        assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
+        for tick in 1..=held_ticks {
+            life.apply_pending();
+            assert_eq!(
+                life.poll(slot(0, 7), tick * APPLY_TICK_MS),
+                OutletAction::Apply(7),
+                "tick {tick}"
+            );
+        }
+        assert_eq!(
+            life.poll(slot(0, 7), (held_ticks + 1) * APPLY_TICK_MS),
+            OutletAction::Idle,
+            "the apply that went through ends the retries"
+        );
+    }
+
+    #[test]
+    fn a_command_still_pending_at_the_deadline_is_withdrawn_not_applied() {
+        let mut life = OutletLifetime::new(PERIOD_MS);
+        assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
+
+        let mut now = APPLY_TICK_MS;
+        while now < PERIOD_MS {
+            life.apply_pending();
+            assert_eq!(life.poll(slot(0, 7), now), OutletAction::Apply(7));
+            now += APPLY_TICK_MS;
+        }
+
+        life.apply_pending();
+        assert_eq!(life.poll(slot(0, 7), PERIOD_MS), OutletAction::Withdraw);
+        assert_eq!(
+            life.poll(slot(0, 7), PERIOD_MS + APPLY_TICK_MS),
+            OutletAction::Idle,
+            "a withdrawn command is not offered again"
+        );
+    }
+
+    #[test]
+    fn a_new_write_replaces_a_pending_command() {
+        let mut life = OutletLifetime::new(PERIOD_MS);
+        assert_eq!(life.poll(slot(0, 7), 0), OutletAction::Apply(7));
+        life.apply_pending();
+
+        let t = APPLY_TICK_MS;
+        assert_eq!(life.poll(slot(t, 9), t), OutletAction::Apply(9));
+        assert_eq!(
+            life.poll(slot(t, 9), t + APPLY_TICK_MS),
+            OutletAction::Idle,
+            "the replacement applied, so nothing is pending"
         );
     }
 

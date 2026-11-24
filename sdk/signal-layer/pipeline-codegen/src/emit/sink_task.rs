@@ -160,10 +160,9 @@ pub(crate) fn emit_sink_task(
             }
         }
     };
-    // Whole else-block, so a pipeline without the arming tap gets no empty arm.
     let armed = arming_static.as_ref().map(|a| {
         let value = arming_value(true);
-        quote! { else { #a.update(ts, #value); } }
+        quote! { #a.update(ts, #value); }
     });
     let disarmed = arming_static.as_ref().map(|a| {
         let value = arming_value(false);
@@ -238,13 +237,19 @@ pub(crate) fn emit_sink_task(
                 let now = #now_millis_expr;
                 let ts = Timestamp(now);
                 match lifetime.poll(#outlet_static.read(), now) {
-                    signal_layer_core::OutletAction::Apply(cmd) => {
-                        if driver.apply(cmd, now).is_err() {
+                    signal_layer_core::OutletAction::Apply(cmd) => match driver.apply(cmd, now) {
+                        Ok(signal_layer_types::ApplyOutcome::Applied) => { #armed }
+                        // The driver's protective interval held the command
+                        // back: offer it again next tick, without a fault.
+                        Ok(signal_layer_types::ApplyOutcome::Held) => {
+                            lifetime.apply_pending();
+                        }
+                        Err(_) => {
                             log::error!("[{}] outlet apply failed", #device_id_str);
-                            lifetime.apply_failed();
+                            lifetime.apply_pending();
                             #write_err
-                        } #armed
-                    }
+                        }
+                    },
                     signal_layer_core::OutletAction::Withdraw => {
                         if driver.revert(now).is_err() {
                             // The slot is kept so the withdrawal fires again next tick.

@@ -87,18 +87,24 @@ async fn relay1_sink_task(out: esp_hal::gpio::Output<'static>) {
         let ts = Timestamp(now);
         match lifetime.poll(OUTLET_RELAY1_CMD.read(), now) {
             signal_layer_core::OutletAction::Apply(cmd) => {
-                if driver.apply(cmd, now).is_err() {
-                    log::error!("[{}] outlet apply failed", "relay1");
-                    lifetime.apply_failed();
-                } else {
-                    TAP_RELAY1_ARMING
-                        .update(
-                            ts,
-                            signal_layer_types::OutletArming {
-                                armed: true,
-                                inactivity_ms: 30000u32,
-                            },
-                        );
+                match driver.apply(cmd, now) {
+                    Ok(signal_layer_types::ApplyOutcome::Applied) => {
+                        TAP_RELAY1_ARMING
+                            .update(
+                                ts,
+                                signal_layer_types::OutletArming {
+                                    armed: true,
+                                    inactivity_ms: 30000u32,
+                                },
+                            );
+                    }
+                    Ok(signal_layer_types::ApplyOutcome::Held) => {
+                        lifetime.apply_pending();
+                    }
+                    Err(_) => {
+                        log::error!("[{}] outlet apply failed", "relay1");
+                        lifetime.apply_pending();
+                    }
                 }
             }
             signal_layer_core::OutletAction::Withdraw => {

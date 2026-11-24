@@ -8,7 +8,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use embedded_hal::digital::OutputPin;
-use signal_layer_types::DigitalState;
+use signal_layer_types::{ApplyOutcome, DigitalState};
 
 /// Hardware-tier configuration for a GPIO output.
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,8 +17,8 @@ pub struct GpioOutputConfig {
     /// for relay boards); when false, asserting drives the pin high.
     pub active_low: bool,
     /// Protective floor: the minimum time (ms) between physical state changes.
-    /// A command that would switch the output sooner than this is dropped, so a
-    /// relay is never toggled faster than its contacts allow — enforced here,
+    /// A command that would switch the output sooner than this is held back, so
+    /// a relay is never toggled faster than its contacts allow — enforced here,
     /// independent of any pipeline config. `0` disables the limit.
     pub min_switch_interval_ms: u64,
 }
@@ -100,24 +100,25 @@ impl<P: OutputPin> GpioOutput<P> {
     ///
     /// Idempotent (re-commanding the current state is a no-op) and rate-limited:
     /// a command that would switch the output within `min_switch_interval_ms` of
-    /// the last switch is dropped — the non-negotiable protective floor.
+    /// the last switch is held — the non-negotiable protective floor — and
+    /// reported as [`ApplyOutcome::Held`], so the caller offers it again.
     pub fn apply(
         &mut self,
         cmd: DigitalState,
         now_ms: u64,
-    ) -> Result<(), GpioOutputError<P::Error>> {
+    ) -> Result<ApplyOutcome, GpioOutputError<P::Error>> {
         if self.state_on == Some(cmd.on) {
-            return Ok(()); // already in the commanded state
+            return Ok(ApplyOutcome::Applied);
         }
         if let Some(last) = self.last_switch_ms
             && now_ms.saturating_sub(last) < self.min_switch_interval_ms
         {
-            return Ok(()); // too soon — hold the current state
+            return Ok(ApplyOutcome::Held);
         }
         self.drive(cmd.on)?;
         self.state_on = Some(cmd.on);
         self.last_switch_ms = Some(now_ms);
-        Ok(())
+        Ok(ApplyOutcome::Applied)
     }
 }
 
@@ -190,11 +191,41 @@ mod tests {
         // First switch at t=0 goes through.
         out.apply(DigitalState { on: true }, 0).unwrap();
         assert!(out.pin.high);
-        // A switch-back only 500 ms later is dropped (floor is 1000 ms).
+        // A switch-back only 500 ms later is held (floor is 1000 ms).
         out.apply(DigitalState { on: false }, 500).unwrap();
         assert!(out.pin.high, "early switch must be held off");
         // After the interval elapses, it goes through.
         out.apply(DigitalState { on: false }, 1000).unwrap();
+        assert!(!out.pin.high);
+    }
+
+    #[test]
+    fn apply_reports_whether_the_command_reached_the_pin() {
+        let interval_ms = 1_000;
+        let mut out = GpioOutput::new(
+            &GpioOutputConfig {
+                active_low: false,
+                min_switch_interval_ms: interval_ms,
+            },
+            FakePin { high: false },
+        );
+        out.init().unwrap();
+
+        let on = DigitalState { on: true };
+        let off = DigitalState { on: false };
+        assert_eq!(out.apply(on, 0), Ok(ApplyOutcome::Applied));
+        assert_eq!(
+            out.apply(on, 1),
+            Ok(ApplyOutcome::Applied),
+            "already in the commanded state"
+        );
+        assert_eq!(
+            out.apply(off, interval_ms - 1),
+            Ok(ApplyOutcome::Held),
+            "inside the floor the command is held, not reported as applied"
+        );
+        assert!(out.pin.high);
+        assert_eq!(out.apply(off, interval_ms), Ok(ApplyOutcome::Applied));
         assert!(!out.pin.high);
     }
 

@@ -148,9 +148,15 @@ async fn relay1_sink_task(out: linux_gpio_shim::LinuxOutputPin) {
         let ts = Timestamp(now);
         match lifetime.poll(OUTLET_RELAY1_CMD.read(), now) {
             signal_layer_core::OutletAction::Apply(cmd) => {
-                if driver.apply(cmd, now).is_err() {
-                    log::error!("[{}] outlet apply failed", "relay1");
-                    lifetime.apply_failed();
+                match driver.apply(cmd, now) {
+                    Ok(signal_layer_types::ApplyOutcome::Applied) => {}
+                    Ok(signal_layer_types::ApplyOutcome::Held) => {
+                        lifetime.apply_pending();
+                    }
+                    Err(_) => {
+                        log::error!("[{}] outlet apply failed", "relay1");
+                        lifetime.apply_pending();
+                    }
                 }
             }
             signal_layer_core::OutletAction::Withdraw => {

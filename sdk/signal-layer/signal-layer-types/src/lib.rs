@@ -53,6 +53,19 @@ pub enum OutletFault {
     ReadFailed,
 }
 
+/// What an output driver did with a command, returned from its `apply`.
+///
+/// Not a wire type: it never leaves the firmware. It lives here because this
+/// is the one crate every output driver already depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// The device is in the commanded state, including when it already was.
+    Applied,
+    /// A protective limit held the command back and the device did not move.
+    /// The applying loop offers the same command again on the next tick.
+    Held,
+}
+
 /// Arming state of an outlet, published on its reserved `<outlet>.arming`
 /// Retained tap (opt-in per pipeline, like `<outlet>.error`).
 ///
@@ -63,8 +76,9 @@ pub enum OutletFault {
 /// writer cannot deliberately choose a refresh rate that holds its position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutletArming {
-    /// `true` after a successful apply; `false` once the retained command was
-    /// withdrawn because no writer refreshed it within the inactivity period.
+    /// `true` once a command reached the device; `false` before the first one
+    /// did, and again once the retained command was withdrawn because no
+    /// writer refreshed it within the inactivity period.
     pub armed: bool,
     /// The inactivity period (ms) the backing device declares: a writer that
     /// refreshes faster than this holds its position.
