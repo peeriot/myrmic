@@ -4296,6 +4296,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "esp-watchdog-record"
+version = "0.7.1"
+
+[[package]]
 name = "esp-wifi-sys-esp32"
 version = "0.2.0"
 source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"

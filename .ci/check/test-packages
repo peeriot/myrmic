@@ -80,6 +80,7 @@ esp-firmware-build
 esp-firmware-macros
 esp-heap
 esp-mmu-consts
+esp-watchdog-record
 linux-gpio-shim
 linux-spi-shim
 myrmic-tags
