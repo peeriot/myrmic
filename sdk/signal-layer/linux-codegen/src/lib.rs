@@ -23,7 +23,7 @@ use backend::validate_linux_manifest;
 /// Validate a pipeline YAML structurally (no manifest required).
 ///
 /// Returns `Ok(pipeline)` if the YAML is well-formed, or an error string.
-/// This is the SR-3(a) mode: manifest-independent structural validation.
+/// This is manifest-independent structural validation.
 pub fn validate_pipeline_only(pipeline_yaml: &str) -> Result<PipelineFile> {
     let pipeline: PipelineFile =
         serde_yaml::from_str(pipeline_yaml).context("pipeline YAML is not well-formed")?;
@@ -453,7 +453,7 @@ fn generate_cargo_toml(
         ""
     };
 
-    // D1: Collect unique driver crate names and their real directory paths.
+    // Collect unique driver crate names and their real directory paths.
     // The driver dir is named after the driver id (e.g. `bme280`) but the
     // crate package name is `<id>-driver` (e.g. `bme280-driver`).  The
     // Cargo.toml key must be the Rust identifier form (`bme280_driver`) so the
@@ -469,7 +469,7 @@ fn generate_cargo_toml(
     let crate_name = pipeline_id.replace('-', "_");
     let mut driver_deps = String::new();
     for c in &driver_crates {
-        // D1 fix: the directory under signal-modules/drivers/ is named
+        // The directory under signal-modules/drivers/ is named
         // after the raw driver id (e.g. `bme280`), NOT `bme280-driver`.
         // Strip the `_driver` suffix, then convert underscores to hyphens to
         // get the dir name (e.g. `bme280`). The actual package name in that
@@ -488,7 +488,7 @@ fn generate_cargo_toml(
         );
     }
 
-    // D2: Collect unique step crate dependencies (e.g. `moving_average`).
+    // Collect unique step crate dependencies (e.g. `moving_average`).
     // Step dirs are named after the op id (e.g. `moving-average`); the Rust
     // identifier form is `moving_average` (replace `-` → `_`). The package
     // name in the step's Cargo.toml uses hyphens (e.g. `moving-average`), so
@@ -552,7 +552,7 @@ fn driver_crate_name(driver_id: &str) -> String {
 /// The generated test self-hosts an in-process server: it builds a stub
 /// `TapStore` with a known retained tap and an event tap, binds
 /// `run_tap_server` on a tempdir socket, connects a `TapClient`, and
-/// asserts the three definition-of-done contracts (SR-9):
+/// asserts the three tap contracts:
 ///   1. retained read returns the value then behaves correctly,
 ///   2. event take returns the value then empty,
 ///   3. `drain_batch` returns `Empty`.
@@ -570,14 +570,14 @@ fn generate_tap_contract(pipeline: &PipelineFile) -> String {
     let tap_list = tap_names.join(", ");
 
     format!(
-        r#"//! Tap-contract test for the generated pipeline (SR-9 real-pipeline leg).
+        r#"//! Tap-contract test for the generated pipeline.
 //!
 //! Self-hosts an in-process server: builds a stub `TapStore` with a known
 //! retained tap and an event tap, binds `run_tap_server` on a tempdir socket,
-//! connects a `TapClient`, and asserts the three DoD contracts:
+//! connects a `TapClient`, and asserts these contracts:
 //!   1. `read_retained` returns `Value` for the retained tap.
 //!   2. `take_event` returns `Value` then `Empty` for the event tap.
-//!   3. `drain_batch` returns `Empty` (D1 always-Empty contract).
+//!   3. `drain_batch` returns `Empty` (always, regardless of handle).
 //!   4. outlet resolve/write round-trips (`Written` / `Rejected` mapping).
 //!
 //! No skip path — runs fully in CI without hardware or an external pipeline.
@@ -660,7 +660,7 @@ impl TapStore for StubTapStore {{
 //
 // One outlet:
 //   handle 1 = "outlet_cmd" (kind 0 = Retained); the only payload it decodes
-//   is OUTLET_OK_PAYLOAD (stand-in for the OUT-08 typed-decode check).
+//   is OUTLET_OK_PAYLOAD (stand-in for a typed-decode check).
 
 struct StubOutletStore;
 
@@ -711,7 +711,7 @@ async fn start_server(path: std::path::PathBuf) {{
 
 // ── Contract 1: retained read returns Value ───────────────────────────────────
 
-/// SR-9 contract 1: `read_retained` on a retained tap returns `Value` with the
+/// `read_retained` on a retained tap returns `Value` with the
 /// expected payload over a real Unix-domain socket.
 #[tokio::test]
 async fn tap_contract_retained_read_returns_value() {{
@@ -736,7 +736,7 @@ async fn tap_contract_retained_read_returns_value() {{
 
 // ── Contract 2a: event take returns Value the first time ─────────────────────
 
-/// SR-9 contract 2a: `take_event` on an event tap returns `Value` with the
+/// `take_event` on an event tap returns `Value` with the
 /// expected payload the first time it is called.
 #[tokio::test]
 async fn tap_contract_event_take_returns_value() {{
@@ -761,7 +761,7 @@ async fn tap_contract_event_take_returns_value() {{
 
 // ── Contract 2b: event take after drain returns Empty ────────────────────────
 
-/// SR-9 contract 2b: after the first `take_event` has consumed the event,
+/// After the first `take_event` has consumed the event,
 /// `take_event` on a known-empty slot returns `Empty`.
 /// This test uses the retained tap (which returns InvalidHandle for take_event)
 /// to verify the Empty path — the stub's event tap always returns Value,
@@ -784,9 +784,9 @@ async fn tap_contract_event_take_on_empty_slot_returns_empty_or_unavailable() {{
     );
 }}
 
-// ── Contract 3: drain_batch returns Empty (D1) ───────────────────────────────
+// --- Contract 3: drain_batch returns Empty ---
 
-/// SR-9 contract 3 / D1: `drain_batch` always returns `Empty` regardless of
+/// `drain_batch` always returns `Empty` regardless of
 /// the handle.
 #[tokio::test]
 async fn tap_contract_drain_batch_returns_empty() {{
@@ -801,13 +801,13 @@ async fn tap_contract_drain_batch_returns_empty() {{
     assert_eq!(
         read,
         ClientRead::Empty,
-        "drain_batch must always return Empty (D1)"
+        "drain_batch must always return Empty"
     );
 }}
 
 // ── Contract 4: outlet resolve/write round-trip ───────────────────────────────
 
-/// SR-9 contract 4: `outlet_resolve` + `outlet_write` round-trip over the same
+/// `outlet_resolve` + `outlet_write` round-trip over the same
 /// socket the taps use — an accepted payload maps to `Ok`, a refused one to
 /// `Rejected`, and a tap handle never crosses into the outlet family.
 #[tokio::test]
@@ -828,7 +828,7 @@ async fn outlet_contract_resolve_write_round_trip() {{
     assert_eq!(
         client.outlet_write(vh, vec![0xFF, 0xFF]).await,
         ClientWrite::Rejected,
-        "a payload the outlet cannot decode must be rejected (OUT-08)"
+        "a payload the outlet cannot decode must be rejected"
     );
 
     // Family isolation: a tap handle must not write outlets.
