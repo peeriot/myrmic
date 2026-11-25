@@ -375,7 +375,7 @@ fn with_generations(instances: &[cell_protocol::CellInstance], sris: Vec<Sri>) -
 
 /// Reaps a set of cells: orchestrator-mediated undeploy, then instance-row
 /// erase, each tolerant of already-gone state. Descendants the walk cannot
-/// reach die via fencing (spec §3).
+/// reach die via fencing.
 async fn reap_cells(session: &zenoh::Session, cells: Vec<(Sri, Gen)>) {
     for (sri, gen_id) in cells {
         if let Err(err) = undeploy_cell(session, sri, DEPLOY_TIMEOUT).await {
@@ -387,7 +387,7 @@ async fn reap_cells(session: &zenoh::Session, cells: Vec<(Sri, Gen)>) {
     }
 }
 
-/// `stop_self(code)`: kills the calling cell and its whole subtree (spec §6).
+/// `stop_self(code)`: kills the calling cell and its whole subtree.
 /// The parent is notified with the cell's stated reason; descendants die
 /// silently (their deaths cross no supervision boundary). The kills run on a
 /// host-side task that survives the calling cell, self last — the guest is

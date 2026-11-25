@@ -1,7 +1,9 @@
 # Integration tests for the Linux Signal Layer end-to-end pipeline.
 #
-# This crate is NOT a member of the root workspace because the root Cargo.toml
-# is Task-1-owned.  Run these tests explicitly:
+# This crate is NOT a member of the root workspace: the workspace-wide
+# `critical-section` features collide (esp-hal forces `restore-state-u32`, the
+# host-target crates force `restore-state-bool` via `critical-section/std`).
+# Run these tests explicitly:
 #
 #   cargo nextest run \
 #       --manifest-path tests/integration/signal_layer_linux/Cargo.toml
@@ -9,9 +11,6 @@
 #   # or with plain cargo test:
 #   cargo test \
 #       --manifest-path tests/integration/signal_layer_linux/Cargo.toml
-#
-# SR-Trace: SR-10(a)(b) [ABI conformance, e2e], SR-14 [health events],
-#           SR-16(a) [socket mode 0660], SR-2 [unmodified moving-average].
 
 [workspace]
 resolver = "2"

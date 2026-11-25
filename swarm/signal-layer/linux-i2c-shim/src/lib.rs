@@ -5,7 +5,7 @@
 //! [`SharedI2c`] wraps a blocking bus `B: BlockingI2c` behind two mutex layers:
 //!
 //! - Outer: `tokio::sync::Mutex` — held across the **entire** async transaction including
-//!   the `spawn_blocking` await.  This is the serialization guarantee (SR-8): concurrent
+//!   the `spawn_blocking` await.  This is the serialization guarantee: concurrent
 //!   callers on the same bus wait at the async layer.
 //! - Inner: `std::sync::Mutex` — exists solely to move `B` into the `'static` closure
 //!   required by `spawn_blocking`.  It is provably uncontended because the outer tokio
@@ -358,15 +358,15 @@ mod tests {
         }
     }
 
-    // ── SR-8 op-sequence integrity: multi-op transactions are never split ─────
+    // --- op-sequence integrity: multi-op transactions are never split ---
     //
-    // The spec SR-8 serialization guarantee means that a multi-op transaction
+    // The serialization guarantee means that a multi-op transaction
     // (e.g. a write-then-read that is 2 ops) is never interleaved with another
     // task's ops.  The per-bus tokio Mutex is held for the ENTIRE transaction
     // including all ops.  This test verifies that adjacent entries in the log
     // for a given task always belong to the same transaction (sequence integrity).
 
-    /// SR-8: Multi-op transactions on one bus are never partially interleaved.
+    /// Multi-op transactions on one bus are never partially interleaved.
     /// Two tasks each issue 50 transactions of 3 ops each.  The resulting log
     /// of 300 ops must consist only of complete 3-op runs from one task at a
     /// time — no run of 1 or 2 ops from a task sandwiched between another task's
@@ -438,11 +438,11 @@ mod tests {
             for (op_pos, &(tid, op_idx)) in chunk.iter().enumerate() {
                 assert_eq!(
                     tid, task_id,
-                    "SR-8 op-sequence integrity: chunk {chunk_idx} op {op_pos}: task_id changed mid-transaction ({task_id} → {tid})"
+                    "op-sequence integrity: chunk {chunk_idx} op {op_pos}: task_id changed mid-transaction ({task_id} -> {tid})"
                 );
                 assert_eq!(
                     op_idx, op_pos,
-                    "SR-8 op-sequence integrity: chunk {chunk_idx} op {op_pos}: op_index mismatch (expected {op_pos}, got {op_idx})"
+                    "op-sequence integrity: chunk {chunk_idx} op {op_pos}: op_index mismatch (expected {op_pos}, got {op_idx})"
                 );
             }
         }
@@ -450,7 +450,8 @@ mod tests {
 
     // ── (c) cross-bus independence: blocking on bus-A does not stall bus-B ──
 
-    // Test-only wall-clock measurement (sanctioned pattern — see plan §Task 4).
+    // Test-only wall-clock measurement: the bus blocks in a real `thread::sleep`,
+    // which a virtual clock cannot observe, so the system clock is read directly.
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn cross_bus_independence_under_blocking_mock() {
