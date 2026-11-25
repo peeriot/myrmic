@@ -73,7 +73,7 @@ pub enum TapError {
     Duplicate,
     /// A command payload failed to decode into the slot's declared type.
     /// Raised on the write path ([`AnyWritable::write_bytes`]) — the "declared
-    /// type" half of command validation (OUT-08).
+    /// type" half of command validation.
     Decode,
 }
 
@@ -361,8 +361,8 @@ impl<T: AnyBatch + 'static> AnyBatch for &'static T {
 /// slot as the latest command value. This is how a WASM cell drives an
 /// [`OutletRegistry`] entry through the host `outlet` module.
 ///
-/// A successful decode is the "declared type" half of command validation
-/// (OUT-08): bytes that do not decode into the slot's `T` are rejected with
+/// A successful decode is the "declared type" half of command validation:
+/// bytes that do not decode into the slot's `T` are rejected with
 /// [`TapError::Decode`]. Output-mode and allowed-range enforcement live in the
 /// backing driver, not here.
 pub trait AnyWritable: Send + Sync + Any {
@@ -373,7 +373,7 @@ pub trait AnyWritable: Send + Sync + Any {
 
 /// Blanket impl: any `T: DeserializeOwned + WireType + Clone + Send + Sync` is
 /// writable without editing this crate. Last write wins — there is no
-/// arbitration or merge, which is how single-writer ownership (F1) is embodied
+/// arbitration or merge, which is how single-writer ownership is embodied
 /// at runtime; the static single-writer guarantee is enforced at
 /// manifest/codegen time.
 ///
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn outlet_write_last_write_wins() {
-        // No arbitration: the most recent command is the one a driver observes (F1).
+        // No arbitration: the most recent command is the one a driver observes.
         let slot: RetainedSlot<f32> = RetainedSlot::new();
         let mut buf = [0u8; 8];
 

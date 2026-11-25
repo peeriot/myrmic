@@ -1,5 +1,5 @@
 //! The host-agnostic supervision core, shared by the Linux exec and the
-//! embedded cell host: the child-side fencing decision table (spec §3) and
+//! embedded cell host: the child-side fencing decision table and
 //! the observer-local lease staleness tracker. Pure and `no_std`: the host
 //! gathers evidence (placement reads, lease scans) on its own cadence and
 //! clock; this decides. One evidence rule throughout: only an affirmative,
@@ -106,7 +106,7 @@ impl FencingState {
         Self::default()
     }
 
-    /// Applies spec §3 to one cell's evidence. Order: self-check first, then
+    /// Applies the fencing decision table to one cell's evidence. Order: self-check first, then
     /// parent checks (skipped for roots and detached cells).
     pub fn evaluate(&mut self, my_exec: RuntimeId, cell: &WatchedCell, ev: &Evidence) -> Verdict {
         if let Some(why) = self.check_self(my_exec, cell, ev) {

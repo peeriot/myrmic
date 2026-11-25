@@ -612,7 +612,7 @@ pipeline-backend-api = { path = "sdk/signal-layer/pipeline-backend-api" }
 esp-codegen = { path = "sdk/signal-layer/esp-codegen" }
 include_dir = "0.7"
 
-# Linux Signal Layer (FEAT-2026-SIG-002)
+# Linux Signal Layer
 i2cdev = "0.6"
 spidev = "0.7"
 linux-embedded-hal = { version = "0.5", default-features = false }

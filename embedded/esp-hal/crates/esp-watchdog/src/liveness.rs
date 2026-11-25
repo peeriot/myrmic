@@ -1,5 +1,4 @@
-//! Task-liveness monitoring — the detection layer of the hardware watchdog
-//! (SDS-FEAT-2026-HWD-001, Area A1).
+//! Task-liveness monitoring - the detection layer of the hardware watchdog.
 //!
 //! Every instrumented task bumps a per-task progress counter at the top of its
 //! main loop. A feeder task on the main embassy executor periodically
@@ -7,11 +6,10 @@
 //! invokes the watchdog feed hook ([`crate::watchdog::feed`], which feeds the
 //! on-die RWDT/MWDT).
 //!
-//! Naming: the SDS (SDS-FEAT-2026-HWD-001) calls this component the *liveness
-//! supervisor*; the code says *watchdog feeder* so it cannot be confused with
-//! cell supervision (leases, incarnations, fencing).
+//! Naming: the code says *watchdog feeder* (not *liveness supervisor*) so it
+//! cannot be confused with cell supervision (leases, incarnations, fencing).
 //!
-//! Failure semantics (SDS Area A1) — all four end in a withheld feed, so the
+//! Failure semantics: all four end in a withheld feed, so the
 //! watchdog fires once #1012 arms it:
 //! - a non-yielding task wedges the (cooperative) main executor → the
 //!   feeder never runs → no feed;
@@ -34,7 +32,7 @@
 //! before WiFi is up — must not trip the watchdog, since a reset would not fix
 //! that.
 //!
-//! All periods are platform-defined (SDS: no operator configuration surface).
+//! All periods are platform-defined (there is no operator configuration surface).
 //! The #1014 characterization measured worst-case stalls under sustained
 //! BLE/WiFi radio load: a held BLE connection perturbs the executor by only
 //! ~2 ms (round gap 5002 ms vs the 5 s ideal) and leaves `stats` staleness at

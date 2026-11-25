@@ -543,7 +543,7 @@ pub fn validate_pipeline_against_manifest(
                 outlet.name
             )));
         }
-        // Single-writer (F1): at most one outlet may drive a given device.
+        // Single writer: at most one outlet may drive a given device.
         if !driven_devices.insert(outlet.device.as_str()) {
             errors.push(ValidationError::new(format!(
                 "outlet `{}`: device `{}` is already driven by another outlet \
@@ -2027,7 +2027,7 @@ devices:
         );
     }
 
-    // ── config value validation tests (F2, F3, F4, F5) ──────────────────────
+    // --- config value validation tests ---
 
     fn schema_with_hardware_field(rust_type: &str) -> DriverSchema {
         schema_with_hardware_field_and_default(rust_type, serde_yaml::Value::Number(0.into()))

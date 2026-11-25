@@ -1,4 +1,4 @@
-//! Emission of `cell_lost` notifications (spec §5): a reserved system
+//! Emission of `cell_lost` notifications: a reserved system
 //! command into the parent's per-SRI mailbox. Db-backed, so it works
 //! cross-exec and survives the parent's exec restarting.
 
