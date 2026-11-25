@@ -12,14 +12,14 @@ use crate::{MAX_OUTLET_WRITE_LEN, MAX_RESOLVE_NAME_LEN};
 /// Virtual handles issued by this client start at 1; 0 is never returned.
 /// On reconnect the generation counter increments; any lookup against a
 /// handle from a previous generation returns `Unavailable` without a wire
-/// call (SR-12).
+/// call.
 ///
 /// Every operation completes or fails within [`TAP_CALL_TIMEOUT`]; a stalled
 /// peer therefore cannot keep a cell — or any cell queued behind it on the
 /// shared connection — waiting for longer than that.
 pub struct TapClient {
-    /// `None` means no socket is configured (S4 fail-closed): every operation
-    /// reports `Unavailable` (D3) without attempting a connection.
+    /// `None` means no socket is configured (fail closed, no `/tmp` fallback): every
+    /// operation reports `Unavailable` without attempting a connection.
     socket_path: Option<PathBuf>,
     inner: tokio::sync::Mutex<ClientInner>,
 }
@@ -110,10 +110,10 @@ impl TapClient {
     }
 
     /// Construct a client with no socket configured. Every tap operation
-    /// fail-closes to `Unavailable` (D3) without attempting a connection.
+    /// fails closed to `Unavailable` without attempting a connection.
     ///
-    /// Used when the host cannot resolve a signal-layer socket path (S4:
-    /// neither `/run/peeriot` writable nor `XDG_RUNTIME_DIR` set). The cell
+    /// Used when the host cannot resolve a signal-layer socket path (neither
+    /// `/run/peeriot` writable nor `XDG_RUNTIME_DIR` set). The cell
     /// host must still run cells that do not use taps, so a missing socket
     /// path maps to "taps unavailable", never a hard runtime-setup failure.
     pub fn unavailable() -> Self {
@@ -217,8 +217,7 @@ impl TapClient {
             return ClientRead::Unavailable;
         };
 
-        // S5: handle ensure_connected's Option result consistently with
-        // resolve/list_len — return Unavailable if the connection cannot be made.
+        // Return Unavailable if the connection cannot be made, as resolve/list_len do.
         let Some(()) = ensure_connected(&mut inner, self.socket_path.as_deref()).await else {
             return ClientRead::Unavailable;
         };
@@ -253,7 +252,6 @@ impl TapClient {
             return ClientRead::Unavailable;
         };
 
-        // S5: handle ensure_connected's Option result consistently.
         let Some(()) = ensure_connected(&mut inner, self.socket_path.as_deref()).await else {
             return ClientRead::Unavailable;
         };
@@ -271,7 +269,7 @@ impl TapClient {
         }
     }
 
-    /// Drain batch — always `Empty` (D1).
+    /// Drain batch - always `Empty`.
     pub fn drain_batch(&self, _vh: u32) -> impl Future<Output = ClientRead> + Send {
         ready(ClientRead::Empty)
     }
@@ -494,8 +492,8 @@ async fn ensure_connected(inner: &mut ClientInner, path: Option<&std::path::Path
     if inner.conn.is_some() {
         return Some(());
     }
-    // No socket configured (S4 fail-closed) → permanently unavailable (D3),
-    // without a connect attempt.
+    // No socket configured (fail closed): permanently unavailable, without a
+    // connect attempt.
     let path = path?;
     try_connect(inner, path).await
 }
@@ -685,8 +683,8 @@ impl TapClient {
     /// deterministically by pausing tokio time and calling
     /// `tokio::time::advance`.
     pub async fn connect_with_backoff(&self) {
-        // No socket configured (S4) → nothing to connect to; return immediately
-        // rather than spin forever. Taps fail-closed to Unavailable (D3).
+        // No socket configured: nothing to connect to; return immediately rather
+        // than spin forever. Taps fail closed to Unavailable.
         let Some(path) = self.socket_path.as_deref() else {
             return;
         };

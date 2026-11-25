@@ -5,13 +5,13 @@ use tokio::net::UnixListener;
 
 use crate::{OutletStore, TapStore};
 
-/// Maximum number of concurrently open connections (S1: slow-loris / FD cap).
+/// Maximum number of concurrently open connections (slow-loris / FD cap).
 const MAX_CONNECTIONS: usize = 64;
 
-/// Timeout for the initial Hello handshake (S1: slow-loris mitigation).
+/// Timeout for the initial Hello handshake (slow-loris mitigation).
 const HANDSHAKE_TIMEOUT_SECS: u64 = 5;
 
-/// Per-request idle read timeout (S1: slow-loris mitigation for post-handshake).
+/// Per-request idle read timeout (slow-loris mitigation for post-handshake).
 /// A client that completes the Hello then stalls mid-frame would otherwise hold
 /// a [`MAX_CONNECTIONS`] permit indefinitely.  Larger than the handshake timeout
 /// to give legitimate clients time to issue their first request.
@@ -27,7 +27,7 @@ const REQUEST_TIMEOUT_SECS: u64 = 30;
 ///
 /// At most `MAX_CONNECTIONS` concurrent connections are serviced; additional
 /// connection attempts are accepted and immediately dropped when the cap is
-/// reached (S1: no unbounded spawn growth / FD exhaustion).  A per-connection
+/// reached (no unbounded spawn growth / FD exhaustion).  A per-connection
 /// handshake timeout of `HANDSHAKE_TIMEOUT_SECS` seconds defends against
 /// slow-loris attacks; request reads AND response writes are bounded by
 /// `REQUEST_TIMEOUT_SECS`, so a peer that stalls either direction of the
@@ -79,7 +79,7 @@ where
     use crate::types::{Request, Response};
 
     // ── Handshake ─────────────────────────────────────────────────────────
-    // Apply a timeout to the Hello read to defend against slow-loris (S1).
+    // Apply a timeout to the Hello read to defend against slow-loris.
     let (mut reader, mut writer) = tokio::io::split(stream);
     let frame = tokio::time::timeout(
         tokio::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
@@ -126,7 +126,7 @@ where
     }
 
     // ── Request loop ──────────────────────────────────────────────────────
-    // Apply a per-request idle read timeout (S1): a client that completes the
+    // Apply a per-request idle read timeout: a client that completes the
     // Hello but then stalls mid-frame would otherwise hold a permit
     // indefinitely.  The read bound alone cannot defend the slot, though: a
     // client that keeps pipelining requests while never reading responses
@@ -193,7 +193,7 @@ fn dispatch_request(
             retained_read_to_response(store.read_retained(handle))
         }
         Request::TapTakeEvent { handle } => event_read_to_response(store.take_event(handle)),
-        Request::TapDrainBatch { handle: _ } => Response::Empty, // D1: always Empty
+        Request::TapDrainBatch { handle: _ } => Response::Empty, // always Empty
         Request::TapListLen => Response::Count {
             count: store.list_len(),
         },
@@ -202,7 +202,7 @@ fn dispatch_request(
             None => Response::OutOfRange,
         },
         // Outlet operations: served when an outlet store is present, otherwise
-        // Unsupported (the sensors-only v1 answer, D10).
+        // Unsupported (the sensors-only v1 answer).
         Request::OutletResolve { name } => match outlets {
             Some(o) => match o.resolve(&name) {
                 Some(h) => Response::Handle { handle: h },
