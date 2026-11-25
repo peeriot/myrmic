@@ -168,6 +168,7 @@ default-members = [
     # so they belong in a default build even though most of them are compiled
     # for wasm32 in anger.
     "tests/fixtures/cell-ble-sensor-client",
+    "tests/fixtures/cell-gpio-loopback",
     "tests/fixtures/cell-blinky-periodic-logic",
     "tests/fixtures/cell-counter-caller-logic",
     "tests/fixtures/cell-event-sub-logic",
@@ -355,8 +356,8 @@ embedded-storage = "0.3.1"
 edge-nal-embassy = { version = "0.9", features = ["all"] }
 embassy-net = "0.9"
 riscv = "0.15.0"
-esp32c5 = "0.3"
-esp32c61 = "0.4"
+esp32c5 = { version = "0.4", git = "https://github.com/esp-rs/esp-pacs.git", rev = "5cb8c50" }
+esp32c61 = { version = "0.5", git = "https://github.com/esp-rs/esp-pacs.git", rev = "5cb8c50" }
 esp-alloc = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
 esp-backtrace = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
 esp-bootloader-esp-idf = { git = "https://github.com/peeriot/esp-hal.git", branch = "feature/ble-host-npl-upstream" }
@@ -391,7 +392,7 @@ base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 darling = "0.21.0"
 
 rust-embed = { version = "8.5.0" }
-espflash = { version = "4.4.0", default-features = false }
+espflash = { version = "~4.6.0", default-features = false }
 serialport = { version = "4.9", default-features = false }
 
 flume = { version = "0.11.1", default-features = false }
@@ -583,6 +584,7 @@ swarm-telemetry-embedded = { path = "swarm/swarm-telemetry-embedded", default-fe
 swarm-api = { path = "swarm/swarm-api", default-features = false }
 
 bluer = "0.17.4"
+gpio-cdev = { version = "0.6", features = ["async-tokio"] }
 
 aot-compiler = { path = "sdk/tools/aot-compiler" }
 myrmic-common = { path = "sdk/myrmic-common", version = "0.7.1" }

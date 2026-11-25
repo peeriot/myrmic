@@ -161,7 +161,7 @@ pub use tap::{DeclareError, EventTap, Tap};
 /// async fn setup(board: &mut Board) { /* ... */ }
 /// ```
 ///
-/// `Peripherals` is what the boot sequence (`PSRAM`, `TIMG0`, `FROM_CPU_INTR0`)
+/// `Peripherals` is what the boot sequence (`PSRAM`, `TIMG0`)
 /// and [`board!`] did not claim: RMT, SPI, I2C, LEDC and the rest, which no
 /// shipped subsystem uses and so the [`Board`] does not hold. Move what you need
 /// out of it. A field the board did take is a "use of moved value" error at
@@ -297,6 +297,7 @@ pub fn start(board: Board, spawner: Spawner) {
         spawner.spawn(
             wasm::wasm_request_handler(
                 parts.pins,
+                spawner,
                 DB_REQUESTS.sender(),
                 DB_RESPONSES.receiver(),
                 ZENOH_REQUESTS.sender(),

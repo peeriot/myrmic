@@ -11,11 +11,14 @@ pub(crate) mod timers;
 pub mod zenoh;
 
 use alloc::boxed::Box;
+use core::cell::RefCell;
 use core::mem::MaybeUninit;
 use core::ptr;
 use core::ptr::NonNull;
 use core::time::Duration;
 
+use embassy_executor::Spawner;
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Receiver, Sender};
 use embassy_sync::signal::Signal;
@@ -28,6 +31,7 @@ use wasm_runtime_macros::root_requests;
 use crate::Pins;
 use crate::async_request::cell_host::CellContext;
 use crate::async_request::db::DbContext;
+use crate::async_request::gpio::GpioContext;
 use crate::async_request::zenoh::ZenohContext;
 
 #[cfg(feature = "ble")]
@@ -42,6 +46,10 @@ pub use db::{DbClient, DbClientRequest, DbClientResponse, DbRequest, DbResponse}
 pub use gpio::{GpioRequest, GpioResponse};
 pub use timers::timer_manager_task;
 pub use zenoh::{ZenohRequest, ZenohResponse};
+
+/// Shared table of GPIO pins, checked out briefly for `Set`/`Read`/`IsPinSupported` and for the
+/// duration of a `Watch` (moved into [`gpio::gpio_watch_task`]).
+static PIN_TABLE: StaticCell<Mutex<CriticalSectionRawMutex, RefCell<Pins>>> = StaticCell::new();
 
 /// Signal used to send and receive requests
 static ASYNC_REQUEST: Signal<CriticalSectionRawMutex, Request> = Signal::new();
@@ -63,8 +71,8 @@ static ASYNC_RESPONSE_PTR: AtomicPtr<QueueHandle> = AtomicPtr::new(core::ptr::nu
 /// This usually includes hardware peripherals and communication stacks
 #[derive(Debug)]
 pub struct Context {
-    /// GPIO pins
-    pins: Pins,
+    /// Context of the GPIO subsystem
+    gpio: GpioContext,
     /// Context of the cell
     cell: CellContext,
     /// Context of the DB client
@@ -161,7 +169,7 @@ impl Request {
                 Response::CellHost(cell_host::execute_request(ctx, cell_req).await)
             }
             Request::DB(db_req) => Response::DB(db::execute_request(ctx, db_req).await),
-            Request::Gpio(gpio_req) => Response::Gpio(gpio::execute_request(ctx, gpio_req).await),
+            Request::Gpio(gpio_req) => Response::Gpio(gpio::execute_request(ctx, gpio_req)),
             Request::Zenoh(zenoh_req) => {
                 Response::Zenoh(zenoh::execute_request(ctx, zenoh_req).await)
             }
@@ -177,6 +185,7 @@ impl Request {
 /// them may block that executor (e.g. inside an RTOS call) without stalling every host call.
 pub async fn request_handler(
     pins: Pins,
+    gpio_spawner: Spawner,
     db_requests: Sender<'static, CriticalSectionRawMutex, DbClientRequest, 1>,
     db_responses: Receiver<'static, CriticalSectionRawMutex, DbClientResponse, 1>,
     zenoh_requests: zenoh::RequestsSender,
@@ -184,7 +193,10 @@ pub async fn request_handler(
     liveliness_bumper: fn(),
 ) -> Response {
     let mut ctx = Context {
-        pins,
+        gpio: GpioContext {
+            pins: PIN_TABLE.init(Mutex::new(RefCell::new(pins))),
+            spawner: gpio_spawner,
+        },
         cell: CellContext::default(),
         db: DbContext {
             requests: db_requests,

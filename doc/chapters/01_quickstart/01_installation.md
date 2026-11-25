@@ -187,6 +187,16 @@ cargo install --path swarm/myrmic-cli/ --features ble
 
 Without the feature, BLE support is compiled out of the runtime, so it does not advertise `ble` and cannot serve BLE cells. See [Work with BLE peripherals](../05_guides/12_ble.md) for how a cell uses BLE.
 
+### With GPIO support
+
+To run cells that control GPIO pins, the myrmic binary has to be built with its `gpio` feature. The release packages are built without it, so GPIO support on Linux requires building from source. Unlike BLE, it needs no extra system library - it talks to the kernel's GPIO character-device interface directly - but the user running the runtime needs read/write access to `/dev/gpiochip0` (root, or membership in the `gpio` group on distributions that ship one).
+
+```bash
+cargo install --path swarm/myrmic-cli/ --features gpio
+```
+
+See [Work with GPIO pins](../05_guides/13_gpio.md#building-with-gpio-support) for how a cell uses GPIO.
+
 ## Verify the installation
 
 ```bash

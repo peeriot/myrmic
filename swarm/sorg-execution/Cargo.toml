@@ -12,6 +12,8 @@ publish = false
 default = []
 # When activated, cells get a real BlueZ-backed BLE host; without it the BLE host functions will fail to link
 ble-linux = ["dep:bluer"]
+# When activated, cells get a real gpio-cdev-backed GPIO host; without it the GPIO host functions will fail to link
+gpio-linux = ["dep:gpio-cdev", "dep:myrmic-sdk"]
 
 [dependencies]
 thiserror = { workspace = true }
@@ -66,7 +68,9 @@ serde_json = { workspace = true, features = ["std"] }
 myrmic-common = { workspace = true, features = ["types-web", "cells", "alloc"] }
 
 bluer = { workspace = true, features = ["bluetoothd"], optional = true }
+gpio-cdev = { workspace = true, optional = true }
 heapless = { workspace = true }
+myrmic-sdk = { workspace = true, optional = true }
 
 futures = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }

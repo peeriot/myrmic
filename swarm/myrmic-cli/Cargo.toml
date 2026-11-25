@@ -34,6 +34,7 @@ path = "src/main.rs"
 [features]
 default = ["telemetry"]
 ble = ["swarm/ble-linux"]
+gpio = ["swarm/gpio-linux"]
 telemetry = [
     "dep:swarm-telemetry",
     "dep:chrono",
