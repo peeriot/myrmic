@@ -343,7 +343,7 @@ pub async fn service(
                         .collect();
                     registered(myrmic::register_exec_runtime(&client, runtime_info).await);
 
-                    // If this boot followed a watchdog reset, report it to the swarm.
+                    // If the node owes a watchdog reset report, send it to the swarm.
                     // The report is held until the swarm accepted it, so a write that
                     // could not reach a database is reattempted on every following
                     // registration round - that round is already the node's "is the

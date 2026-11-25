@@ -146,6 +146,12 @@ pub fn report_boot() {
         record
     };
 
+    // Report what the storage holds, not what was computed: a store that
+    // narrows the record (the C61 saturates the count) then reports the same
+    // numbers on this boot as on any later one that finds the debt unpaid.
+    write_record(record);
+    let record = read_record().unwrap_or(record);
+
     if let Some(report) = record.owed_report() {
         if layer.is_some() {
             log_recovery(&report);
@@ -170,8 +176,6 @@ pub fn report_boot() {
                 });
         });
     }
-
-    write_record(record);
 }
 
 /// Log the watchdog reset this boot recovered from.
