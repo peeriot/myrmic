@@ -157,6 +157,15 @@ myrmic flash
 
 `myrmic flash` connects to the board first (to read its flash size), then builds and writes the image, and the board resets into it. Add `--monitor` to stream the board's serial output afterwards, and `--port /dev/ttyACM0` to name the port when more than one board is attached.
 
+The image is built for the chip the crate names in its `Cargo.toml`, and the board has to be that chip. To put the same crate on another board, pass `--chip`; it swaps the crate's chip feature for the given one and leaves the rest of the crate's features as they are:
+
+```bash
+myrmic build --chip esp32c5
+myrmic flash --chip esp32c5 --monitor
+```
+
+`--chip` also builds and flashes a crate that has no `[package.metadata.myrmic] firmware` entry and selects its chip by cargo feature alone, such as the in-tree `firmware-examples`.
+
 With no board connected the command stops at the connect step - which is the expected result when you are only checking the tooling:
 
 ```text
