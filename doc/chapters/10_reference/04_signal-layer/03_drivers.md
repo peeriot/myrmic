@@ -236,9 +236,10 @@ angular rate (dps), and die temperature.
 
 ### `pwm-output`
 
-PWM duty-cycle output (fan, pump, dimmable LED, …). Consumes a PwmDuty Outlet (a 0.0–1.0 duty
-fraction) and drives a PWM channel. The driver clamps to its configured range as a
-non-negotiable floor.
+PWM duty-cycle output (fan, pump, dimmable LED, …). Consumes a PwmDuty Outlet (a power gate
+plus a 0.0–1.0 duty fraction) and drives a PWM channel. The driver clamps a powered duty to
+its configured range as a non-negotiable floor; power off de-energizes the channel, bypassing
+the floor.
 
 
 **Requires** - pins: `out`
