@@ -120,7 +120,7 @@ impl<P: SetDutyCycle> PwmOutput<P> {
     ///
     /// Used when a retained command is withdrawn because no writer refreshed it,
     /// and by a `power: false` command — a commanded stop and a withdrawal are
-    /// the same operation. Goes through [`Self::drive_off`], so it reaches zero
+    /// the same operation. Goes through `drive_off`, so it reaches zero
     /// even when `min_duty` is set; unlike [`Self::init`] it keeps
     /// `last_update_ms`, so a fresh command still has to wait out
     /// `min_update_interval_ms`.
