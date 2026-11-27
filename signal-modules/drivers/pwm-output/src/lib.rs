@@ -11,7 +11,7 @@
 #![cfg_attr(not(test), no_std)]
 
 use embedded_hal::pwm::SetDutyCycle;
-use signal_layer_types::PwmDuty;
+use signal_layer_types::{ApplyOutcome, PwmDuty};
 
 /// Hardware-tier configuration for a PWM output.
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +21,7 @@ pub struct PwmOutputConfig {
     /// Upper duty-cycle clamp (fraction of full scale, `0.0..=1.0`).
     pub max_duty: f32,
     /// Protective floor: the minimum time (ms) between duty updates. A command
-    /// arriving sooner is dropped, rate-limiting how fast the duty can change —
+    /// arriving sooner is held back, rate-limiting how fast the duty can change —
     /// enforced here, independent of any pipeline config. `0` disables the limit.
     pub min_update_interval_ms: u64,
 }
@@ -116,29 +116,47 @@ impl<P: SetDutyCycle> PwmOutput<P> {
         Ok(())
     }
 
+    /// De-energize the channel without resetting the protective floor.
+    ///
+    /// Used when a retained command is withdrawn because no writer refreshed it,
+    /// and by a `power: false` command — a commanded stop and a withdrawal are
+    /// the same operation. Goes through `drive_off`, so it reaches zero
+    /// even when `min_duty` is set; unlike [`Self::init`] it keeps
+    /// `last_update_ms`, so a fresh command still has to wait out
+    /// `min_update_interval_ms`.
+    pub fn revert(&mut self, now_ms: u64) -> Result<(), PwmOutputError<P::Error>> {
+        self.drive_off()?;
+        self.last_update_ms = Some(now_ms);
+        Ok(())
+    }
+
     /// Apply a command at time `now_ms`. A powered command's duty is clamped
     /// to the configured range (and to the physical `0.0..=1.0`) and scaled to
-    /// the channel's raw resolution; `power: false` de-energizes the channel,
-    /// bypassing `min_duty`.
+    /// the channel's raw resolution; `power: false` de-energizes the channel
+    /// via [`Self::revert`], bypassing `min_duty`.
     ///
     /// Rate-limited: a powered command arriving within
-    /// `min_update_interval_ms` of the last update is dropped. De-energizing
+    /// `min_update_interval_ms` of the last update is held and reported as
+    /// [`ApplyOutcome::Held`], so the caller offers it again. De-energizing
     /// is not held back — stopping must not wait out a protective interval —
     /// but it counts as an update, so the following re-energize does.
-    pub fn apply(&mut self, cmd: PwmDuty, now_ms: u64) -> Result<(), PwmOutputError<P::Error>> {
+    pub fn apply(
+        &mut self,
+        cmd: PwmDuty,
+        now_ms: u64,
+    ) -> Result<ApplyOutcome, PwmOutputError<P::Error>> {
         if !cmd.power {
-            self.drive_off()?;
-            self.last_update_ms = Some(now_ms);
-            return Ok(());
+            self.revert(now_ms)?;
+            return Ok(ApplyOutcome::Applied);
         }
         if let Some(last) = self.last_update_ms
             && now_ms.saturating_sub(last) < self.min_update_interval_ms
         {
-            return Ok(()); // too soon — hold the current duty
+            return Ok(ApplyOutcome::Held);
         }
         self.drive(cmd.duty)?;
         self.last_update_ms = Some(now_ms);
-        Ok(())
+        Ok(ApplyOutcome::Applied)
     }
 }
 
@@ -255,7 +273,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.pwm.duty, 500);
-        // Only 50 ms later — dropped, duty held.
+        // Only 50 ms later — held, duty unchanged.
         out.apply(
             PwmDuty {
                 power: true,
@@ -419,6 +437,48 @@ mod tests {
     }
 
     #[test]
+    fn apply_reports_whether_the_command_reached_the_channel() {
+        let interval_ms = 100;
+        let mut out = PwmOutput::new(
+            &PwmOutputConfig {
+                min_duty: 0.0,
+                max_duty: 1.0,
+                min_update_interval_ms: interval_ms,
+            },
+            FakePwm { max: 1000, duty: 0 },
+        );
+        let half = PwmDuty {
+            power: true,
+            duty: 0.5,
+        };
+        let full = PwmDuty {
+            power: true,
+            duty: 1.0,
+        };
+        let off = PwmDuty {
+            power: false,
+            duty: 1.0,
+        };
+
+        assert!(matches!(out.apply(half, 0), Ok(ApplyOutcome::Applied)));
+        assert!(
+            matches!(out.apply(full, interval_ms - 1), Ok(ApplyOutcome::Held)),
+            "inside the floor the command is held, not reported as applied"
+        );
+        assert_eq!(out.pwm.duty, 500);
+        assert!(matches!(
+            out.apply(full, interval_ms),
+            Ok(ApplyOutcome::Applied)
+        ));
+        assert_eq!(out.pwm.duty, 1000);
+        assert!(
+            matches!(out.apply(off, interval_ms + 1), Ok(ApplyOutcome::Applied)),
+            "de-energizing is never held"
+        );
+        assert_eq!(out.pwm.duty, 0);
+    }
+
+    #[test]
     fn swapped_bounds_are_normalized_not_panicking() {
         // A mis-ordered config (min > max) must not panic f32::clamp; the driver
         // normalizes the bounds to [0.2, 0.8].
@@ -448,5 +508,73 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.pwm.duty, 200, "clamped to normalized min");
+    }
+
+    #[test]
+    fn revert_reaches_zero_even_with_a_minimum_duty() {
+        // The case that makes revert a real operation rather than apply(0.0):
+        // a minimum-duty device must still be de-energizable.
+        let mut out = PwmOutput::new(
+            &PwmOutputConfig {
+                min_duty: 0.2,
+                max_duty: 1.0,
+                min_update_interval_ms: 0,
+            },
+            FakePwm { max: 1000, duty: 0 },
+        );
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(out.pwm.duty, 500);
+        out.revert(0).unwrap();
+        assert_eq!(out.pwm.duty, 0, "revert must bypass min_duty");
+    }
+
+    #[test]
+    fn revert_keeps_the_protective_floor() {
+        let mut out = PwmOutput::new(
+            &PwmOutputConfig {
+                min_duty: 0.0,
+                max_duty: 1.0,
+                min_update_interval_ms: 1_000,
+            },
+            FakePwm { max: 1000, duty: 0 },
+        );
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            0,
+        )
+        .unwrap();
+        out.revert(1_000).unwrap();
+        assert_eq!(out.pwm.duty, 0);
+
+        // The withdrawal counts as an update, so a command inside the floor is held.
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            1_500,
+        )
+        .unwrap();
+        assert_eq!(out.pwm.duty, 0, "floor must still apply after a withdrawal");
+
+        out.apply(
+            PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(out.pwm.duty, 500, "re-apply once the floor has elapsed");
     }
 }

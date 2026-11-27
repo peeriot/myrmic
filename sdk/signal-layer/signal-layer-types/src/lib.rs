@@ -53,6 +53,38 @@ pub enum OutletFault {
     ReadFailed,
 }
 
+/// What an output driver did with a command, returned from its `apply`.
+///
+/// Not a wire type: it never leaves the firmware. It lives here because this
+/// is the one crate every output driver already depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// The device is in the commanded state, including when it already was.
+    Applied,
+    /// A protective limit held the command back and the device did not move.
+    /// The applying loop offers the same command again on the next tick.
+    Held,
+}
+
+/// Arming state of an outlet, published on its reserved `<outlet>.arming`
+/// Retained tap (opt-in per pipeline, like `<outlet>.error`).
+///
+/// Level, not edge: the consumer of a withdrawal is typically a replacement or
+/// restarted cell that was not running when it happened, so the fact has to be
+/// readable after the fact. Carries the device-declared inactivity period too,
+/// because a cell is compiled with no knowledge of any pipeline — without it a
+/// writer cannot deliberately choose a refresh rate that holds its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutletArming {
+    /// `true` once a command reached the device; `false` before the first one
+    /// did, and again once the retained command was withdrawn because no
+    /// writer refreshed it within the inactivity period.
+    pub armed: bool,
+    /// The inactivity period (ms) the backing device declares: a writer that
+    /// refreshes faster than this holds its position.
+    pub inactivity_ms: u32,
+}
+
 /// Fired by a threshold step when the monitored value crosses its configured limit.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThresholdAlarm {

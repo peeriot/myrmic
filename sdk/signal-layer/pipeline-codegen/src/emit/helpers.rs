@@ -56,6 +56,7 @@ pub(crate) fn rust_type_tokens(type_name: &str) -> TokenStream {
         "DigitalState" => quote!(signal_layer_types::DigitalState),
         "PwmDuty" => quote!(signal_layer_types::PwmDuty),
         "OutletFault" => quote!(signal_layer_types::OutletFault),
+        "OutletArming" => quote!(signal_layer_types::OutletArming),
         other => {
             let ident = Ident::new(other, Span::call_site());
             quote!(#ident)

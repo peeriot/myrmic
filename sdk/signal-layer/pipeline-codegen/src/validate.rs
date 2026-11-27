@@ -674,6 +674,17 @@ pub fn validate_pipeline_against_manifest(
             }
             continue; // type is enforced by check_type_compatibility
         }
+        if field == OUTLET_ARMING_FIELD {
+            // Level, not edge: the consumer is a cell that was not running when
+            // the withdrawal happened, so the state must be readable later.
+            if tap.kind != TapKind::Retained {
+                errors.push(ValidationError::new(format!(
+                    "tap `{}`: outlet arming tap `{}` must be `kind: retained`",
+                    tap.name, tap.source
+                )));
+            }
+            continue; // type is enforced by check_type_compatibility
+        }
         if tap.kind != TapKind::Retained {
             errors.push(ValidationError::new(format!(
                 "tap `{}`: outlet status read-back `{}` must be `kind: retained`",
@@ -694,15 +705,18 @@ pub fn validate_pipeline_against_manifest(
         }
     }
 
-    // At most one `<outlet>.error` tap per outlet — the sink task wires exactly one.
+    // At most one `<outlet>.error` / `<outlet>.arming` tap per outlet — the
+    // sink task wires exactly one of each.
     for outlet in &pipeline.outlets {
-        let err_src = format!("{}.{OUTLET_ERROR_FIELD}", outlet.name);
-        let count = pipeline.taps.iter().filter(|t| t.source == err_src).count();
-        if count > 1 {
-            errors.push(ValidationError::new(format!(
-                "outlet `{}`: {count} `.error` taps declared; only one is supported",
-                outlet.name
-            )));
+        for reserved in [OUTLET_ERROR_FIELD, OUTLET_ARMING_FIELD] {
+            let src = format!("{}.{reserved}", outlet.name);
+            let count = pipeline.taps.iter().filter(|t| t.source == src).count();
+            if count > 1 {
+                errors.push(ValidationError::new(format!(
+                    "outlet `{}`: {count} `.{reserved}` taps declared; only one is supported",
+                    outlet.name
+                )));
+            }
         }
     }
 
@@ -782,6 +796,11 @@ fn check_step_graph_cycles(pipeline: &PipelineFile) -> Vec<ValidationError> {
 pub(crate) const OUTLET_ERROR_FIELD: &str = "error";
 pub(crate) const OUTLET_ERROR_TYPE: &str = "OutletFault";
 
+/// Reserved arming field on an outlet: its withdrawal-state Retained tap
+/// payload type (REQ-SIG-003-SEC-001).
+pub(crate) const OUTLET_ARMING_FIELD: &str = "arming";
+pub(crate) const OUTLET_ARMING_TYPE: &str = "OutletArming";
+
 /// Resolve a pipeline reference to the value type it produces:
 /// - `"<source>.<field>"` — a sensor driver output,
 /// - `"<outlet>.<field>"` — a hybrid output driver's status read-back (or the
@@ -832,6 +851,9 @@ fn producer_type_bounded(
         if let Some(outlet) = pipeline.outlets.iter().find(|o| o.name == owner_id) {
             if field == OUTLET_ERROR_FIELD {
                 return Some(OUTLET_ERROR_TYPE.to_string());
+            }
+            if field == OUTLET_ARMING_FIELD {
+                return Some(OUTLET_ARMING_TYPE.to_string());
             }
             let device = manifest.devices.iter().find(|d| d.id == outlet.device)?;
             let schema = driver_schemas.get(device.driver.as_str())?;
@@ -1331,6 +1353,7 @@ devices:
             writes: Some(DriverWrite {
                 command_type: "PwmDuty".into(),
                 mode: OutputMode::Pwm,
+                inactivity_ms: 30_000,
             }),
             ..Default::default()
         };
@@ -2427,6 +2450,7 @@ devices:
             writes: Some(DriverWrite {
                 command_type: command_type.into(),
                 mode: OutputMode::Digital,
+                inactivity_ms: 30_000,
             }),
             ..Default::default()
         }
@@ -2655,6 +2679,7 @@ devices:
             writes: Some(DriverWrite {
                 command_type: "DigitalState".into(),
                 mode: OutputMode::Digital,
+                inactivity_ms: 30_000,
             }),
             ..schema_with(fields)
         }
@@ -2830,6 +2855,7 @@ devices:
             writes: Some(DriverWrite {
                 command_type: "DigitalState".into(),
                 mode: OutputMode::Digital,
+                inactivity_ms: 30_000,
             }),
             outputs: vec![DriverOutput {
                 name: "contact".into(),
@@ -2993,6 +3019,67 @@ devices:
             errors
                 .iter()
                 .any(|e| e.message.contains("relay_fault") && e.message.contains("event")),
+            "got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn outlet_arming_tap_wrong_kind_is_rejected() {
+        let manifest = hybrid_manifest();
+        let mut pipeline =
+            pipeline_with_outlets(vec![outlet("heat_relay", "DigitalState", "relay1")]);
+        // The reserved `.arming` tap is level, not edge: it must be Retained.
+        pipeline.taps = vec![Tap {
+            name: "relay_arming".into(),
+            kind: TapKind::Event,
+            type_name: "OutletArming".into(),
+            source: "heat_relay.arming".into(),
+            stream_kind: TapStreamKind::Metric,
+        }];
+        let mut schemas = IndexMap::new();
+        schemas.insert("gpio-output-feedback".into(), hybrid_schema());
+        let errors = validate_pipeline_against_manifest(
+            &pipeline,
+            &manifest,
+            &schemas,
+            &IndexMap::new(),
+            32,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("relay_arming") && e.message.contains("retained")),
+            "got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn outlet_arming_tap_with_a_wrong_type_is_rejected() {
+        let manifest = hybrid_manifest();
+        let mut pipeline =
+            pipeline_with_outlets(vec![outlet("heat_relay", "DigitalState", "relay1")]);
+        // The reserved field resolves to OutletArming; a mistyped tap must fail
+        // type compatibility rather than decode garbage at runtime.
+        pipeline.taps = vec![Tap {
+            name: "relay_arming".into(),
+            kind: TapKind::Retained,
+            type_name: "bool".into(),
+            source: "heat_relay.arming".into(),
+            stream_kind: TapStreamKind::Metric,
+        }];
+        let mut schemas = IndexMap::new();
+        schemas.insert("gpio-output-feedback".into(), hybrid_schema());
+        let errors = validate_pipeline_against_manifest(
+            &pipeline,
+            &manifest,
+            &schemas,
+            &IndexMap::new(),
+            32,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("relay_arming") && e.message.contains("OutletArming")),
             "got: {errors:?}"
         );
     }

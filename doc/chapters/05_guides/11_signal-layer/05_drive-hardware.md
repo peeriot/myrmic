@@ -139,13 +139,15 @@ device. `ReadFailed` means the driver could not read the device's state back, wh
 to devices wired to report it.
 
 A failed apply is retried. The pipeline does not mark the value as applied unless it succeeds,
-so the next tick tries the same value again, and it keeps trying until it works or a new
-write replaces it. A cell does not need to implement its own retry.
+so the next tick tries the same value again, and it keeps trying until it works, a new write
+replaces it, or the value is withdrawn. A cell does not need to implement its own retry.
 
-One case is not a failure and so is not retried. When a driver declines a write because it
-arrived inside its minimum interval, it reports success, and the pipeline records the value as
-applied. That write is dropped: no fault, no retry, and the hardware never moved. It is the one
-way a write can be silently lost, and it only happens once the interval is configured.
+A write that arrives inside a driver's minimum interval is not a failure and raises no fault,
+but it is not lost either. The driver reports that it held the value back, and the pipeline
+offers the same value again on every tick until the interval has passed and the device takes
+it. A newer write replaces the held one, so the device ends up in the latest state asked for.
+The inactivity period described below keeps running meanwhile: a value still held when it
+expires is withdrawn, never applied late.
 
 ## Knowing what actually happened
 
@@ -169,6 +171,34 @@ populates it either: status comes only from a real read-back.
 
 If knowing the true state matters, wire the feedback and use a driver that reads it. If it does
 not, do not pretend the write is confirmation.
+
+## A command is a lease, not a setting
+
+A written command does not stand forever. Every output device declares an inactivity period
+(`writes.inactivity_ms` in its descriptor, 30 s for the shipped drivers), and once no write has
+reached the outlet for that long, the command is withdrawn: the retained value is discarded and
+the device reverts to its safe state (relay deasserted, PWM de-energized). This is what keeps an
+actuator from running forever on behalf of a cell that was undeployed, replaced or crashed.
+
+Holding a position is therefore refreshing it: rewrite the command before the period runs out,
+and writing the same value counts. A withdrawal is observable through the reserved `.arming`
+tap, retained so that a cell deployed *after* the withdrawal can still see it — the typical
+reader is the replacement of the writer that vanished:
+
+```yaml
+taps:
+  - name: relay_arming
+    kind: retained
+    type: OutletArming
+    source: relay_cmd.arming
+```
+
+The payload carries `armed` and the device's `inactivity_ms`, so a cell derives its refresh
+rate from what the device declares instead of guessing. The tap reads `armed: false` from the
+moment the pipeline starts, so the period is there to read before the first write. `armed`
+turns `true` only when a value has reached the device, so a write the driver is still holding
+back does not arm the outlet. After a withdrawal, the next write that reaches the device arms
+it again.
 
 ## One writer per device
 

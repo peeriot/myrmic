@@ -9,6 +9,11 @@ description: >
 writes:
   type: DigitalState
   mode: digital
+  # Withdrawal deadline (REQ-SIG-003-SEC-001): a retained command no writer
+  # refreshes for this long is discarded and the device reverted. Deliberately
+  # generous — a writer refreshing once a second has 30 tries — and tunable per
+  # device, but never absent.
+  inactivity_ms: 30000
 # The "produces" side: status fields read back from the device, published as
 # taps via `taps: { source: <outlet>.contact }`. The reserved `<outlet>.error`
 # tap (OutletFault) is available on any output driver.

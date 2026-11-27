@@ -197,18 +197,30 @@ impl<P: OutputPin> MyActuator<P> {
         &mut self,
         cmd: DigitalState,
         now_ms: u64,
-    ) -> Result<(), MyActuatorError<P::Error>> {
-        // Protect the hardware: ignore writes arriving faster than it can stand.
-        if now_ms.saturating_sub(self.last_switch_ms) < self.cfg.min_switch_interval_ms {
-            return Ok(());
-        }
+    ) -> Result<ApplyOutcome, MyActuatorError<P::Error>> {
         // A no-op write is not a switch; don't burn a relay cycle on it.
         if cmd.on == self.is_on {
-            return Ok(());
+            return Ok(ApplyOutcome::Applied);
+        }
+        // Protect the hardware: hold a write arriving faster than it can stand.
+        if now_ms.saturating_sub(self.last_switch_ms) < self.cfg.min_switch_interval_ms {
+            return Ok(ApplyOutcome::Held);
         }
         if cmd.on { self.pin.set_high() } else { self.pin.set_low() }
             .map_err(MyActuatorError::Pin)?;
         self.is_on = cmd.on;
+        self.last_switch_ms = now_ms;
+        Ok(ApplyOutcome::Applied)
+    }
+
+    pub fn revert(&mut self, now_ms: u64) -> Result<(), MyActuatorError<P::Error>> {
+        // Back to the safe state, and it counts as a switch: the next command
+        // still waits out the minimum interval.
+        if !self.is_on {
+            return Ok(());
+        }
+        self.pin.set_low().map_err(MyActuatorError::Pin)?;
+        self.is_on = false;
         self.last_switch_ms = now_ms;
         Ok(())
     }
@@ -223,6 +235,11 @@ it, which is the opposite of the bus case and for the same reason.
 **It is given the time.** `apply` receives `now_ms` rather than reading a clock, so the driver
 stays testable and the runtime keeps control of what time means.
 
+**It says what it did.** `apply` returns `ApplyOutcome::Applied` when the device is in the
+commanded state, and `ApplyOutcome::Held` when the driver held the command back. The pipeline
+offers a held command again on every tick, so holding is how a driver defers a write without
+losing it. Never return `Applied` for a command the device did not take.
+
 ### The actuator's descriptor
 
 The descriptor declares `writes` instead of `outputs`:
@@ -231,6 +248,7 @@ The descriptor declares `writes` instead of `outputs`:
 writes:
   type: DigitalState
   mode: digital
+  inactivity_ms: 30000
 requires:
   optional_pins: [out]
 ```
@@ -239,6 +257,23 @@ requires:
 `mode` tells the generator what kind of hardware to hand over: a plain output for `digital`, a
 configured PWM channel for `pwm` (pulse-width modulation: a fixed-frequency square wave whose
 on-fraction the value sets, which is how fan speeds and LED brightness are driven).
+`inactivity_ms` is how long the device may hold a command nobody refreshes. It is required, so
+a descriptor without it fails generation.
+
+### Give the command back: `revert`
+
+A command is a lease. Once no write has reached the outlet for `inactivity_ms`, the pipeline
+withdraws it: it calls `revert` and, when that succeeds, discards the retained command. This is
+what stops an actuator from running forever for a cell that was undeployed or crashed, and it is
+why every actuator driver must provide `revert`.
+
+`revert` puts the device into the state that is safe to be left in, normally the one `init`
+establishes. Do not implement it by calling `init`: bring-up may reset the bookkeeping that
+protects the hardware, and a withdrawal followed by a fresh write would then switch with no
+dwell at all. Treat the revert as a switch and record its time. Return an error if the hardware
+did not take it, because the pipeline keeps the command and tries the withdrawal again on the
+next tick. Choose the period for the device, not for the application: it is the longest the
+equipment may run unattended.
 
 ### Protect the hardware inside the driver
 
@@ -255,7 +290,7 @@ it. What the design does guarantee is *where* the setting lives: it is `hardware
 pipeline cannot weaken it.
 
 If your device has a physical limit, encode it the same way: as a `hardware`-scope config field
-with a sane default, enforced inside `apply`. A driver that faithfully relays every write to a
+with a sane default, enforced inside `apply` by returning `ApplyOutcome::Held`. A driver that faithfully relays every write to a
 relay rated for a few hundred thousand operations is not being neutral, it is being negligent.
 
 ### Reporting real state
