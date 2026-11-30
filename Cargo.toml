@@ -505,7 +505,7 @@ tokio-tungstenite = "0.29"
 rsa = "0.9.10"
 tower-http = "0.6"
 
-openidconnect = { version = "4.0.1" }
+openidconnect = { version = "4.1.0" }
 tower-sessions = { version = "0.14", default-features = false, features = ["axum-core", "memory-store"] }
 reqwest = { version = "0.12.24", default-features = false }
 
