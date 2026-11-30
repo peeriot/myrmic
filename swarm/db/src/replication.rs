@@ -287,11 +287,6 @@ impl<T: ReplicaTransport, M: Send + Sync + 'static> Replicator<T, M> {
         (replicator, handle)
     }
 
-    /// the slice of the scope hierarchy this replicator replicates
-    pub fn get_subject(&self) -> &Subject {
-        &self.subject
-    }
-
     /// Confirms that this replicator is stopping. All tasks watching the
     /// handle's `stopped()` future will be notified.
     pub fn confirm_shutdown(&self) {
@@ -389,7 +384,13 @@ impl<T: ReplicaTransport, M: Send + Sync + 'static> Replicator<T, M> {
         }
 
         let name = msg.name();
-        tracing::debug!("[{}] Received {} from [{}]", me, name, sender);
+        tracing::debug!(
+            subject = %self.subject,
+            "[{}] Received {} from [{}]",
+            me,
+            name,
+            sender
+        );
 
         let result = match msg {
             ReplicaMessage::Probe(probe) => self.handle_probe(probe).await,

@@ -8,14 +8,16 @@
 //! hold what a runtime logged while it was cut off or frozen.
 //!
 //! A test that waits for what the runtimes log from now on follows their logs with a [`Cursor`],
-//! which hands out each new [`Line`] once, in the order the lines were logged. A cell's lines carry
-//! the cell's SRI ([`Line::sri`]), so a test follows a cell by the lines with its SRI, in whichever
+//! which hands out each new [`Line`] once, in the order the lines were logged. Besides what every
+//! line has, a line carries the fields its log call added ([`Line::get_field`]). A cell's lines
+//! carry the cell's SRI (`sri`), so a test follows a cell by the lines with its SRI, in whichever
 //! runtime's log they are.
 //!
 //! ```ignore
 //! let mut cursor = log::Cursor::start([a.get_log(), b.get_log()]).await;
 //! cell.send("inc", None).await?;
 //! let line = cursor.get_next_timeout(Duration::from_secs(10)).await; // the next line of `a` or `b`
+//! let sri: Result<String, log::FieldError> = line.unwrap().get_field("sri");
 //! ```
 
 use std::{
@@ -62,9 +64,8 @@ where
     pending: VecDeque<Line>,
 }
 
-/// A line a runtime logged: the fields a test reads of it. A runtime's lines have more (where in
-/// the code, the thread, each log call's own fields); one of those gets a field here once a test
-/// needs it.
+/// A line a runtime logged: what every line has, and the fields its log call added
+/// ([`Self::get_field`]).
 pub struct Line {
     /// when the runtime logged it, by the runtime's clock
     pub time: SystemTime,
@@ -75,8 +76,22 @@ pub struct Line {
     pub target: String,
     /// what was logged; `None` for an event of fields only
     pub message: Option<String>,
-    /// the SRI of the cell that logged it, for a cell's line
-    pub sri: Option<String>,
+    /// the line's other fields, by name
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Why [`Line::get_field`] has no value.
+#[derive(Debug, thiserror::Error)]
+pub enum FieldError {
+    /// the line has no field of that name
+    #[error("the line has no field `{0}`")]
+    Missing(String),
+    /// the line has the field, but its value isn't of the type asked for
+    #[error("the line's field `{name}` is of another type: {source}")]
+    WrongType {
+        name: String,
+        source: serde_json::Error,
+    },
 }
 
 impl<B> Handle<B>
@@ -171,34 +186,68 @@ where
     }
 }
 
+impl Line {
+    /// The field `name` that the line's log call added, e.g. `sri` on a cell's lines, as a `T`.
+    /// A field logged with `%` or `?` is text, so it is read as a `String`.
+    pub fn get_field<T>(&self, name: &str) -> Result<T, FieldError>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        let value = self
+            .fields
+            .get(name)
+            .ok_or_else(|| FieldError::Missing(name.to_owned()))?;
+        T::deserialize(value).map_err(|source| FieldError::WrongType {
+            name: name.to_owned(),
+            source,
+        })
+    }
+}
+
 /// `line` of a runtime's log. Panics if it isn't a log line as the runtimes write them: the
 /// framework starts them logging JSON.
 fn parse_line(line: &str) -> Line {
-    let entry: serde_json::Value = serde_json::from_str(line)
-        .unwrap_or_else(|err| panic!("a runtime logged a line that isn't JSON ({err}): {line}"));
-    // a field that is text if the line has it
-    let get_text = |name: &str| match &entry[name] {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Null => None,
-        other => panic!("a log line's `{name}` is no text but {other}: {line}"),
-    };
-    // a field every line has
-    let get_given_text =
-        |name: &str| get_text(name).unwrap_or_else(|| panic!("a log line has no `{name}`: {line}"));
-    let timestamp = get_given_text("timestamp");
+    let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line)
+        .unwrap_or_else(|err| {
+            panic!("a runtime logged a line that isn't a JSON object ({err}): {line}")
+        });
+    let timestamp = take_given_text(&mut fields, "timestamp", line);
     let time = humantime::parse_rfc3339(&timestamp)
         .unwrap_or_else(|err| panic!("a log line's timestamp isn't RFC 3339 ({err}): {line}"));
-    let level = get_given_text("level");
+    let level = take_given_text(&mut fields, "level", line);
     let level = level
         .parse()
         .unwrap_or_else(|err| panic!("a log line's level `{level}` is no level ({err}): {line}"));
+    let target = take_given_text(&mut fields, "target", line);
+    // an event logged with fields only has none
+    let message = take_text(&mut fields, "message", line);
     Line {
         time,
         level,
-        target: get_given_text("target"),
-        // an event logged with fields only has none
-        message: get_text("message"),
-        // only a cell's lines have one
-        sri: get_text("sri"),
+        target,
+        message,
+        fields,
+    }
+}
+
+/// Take the field `name` that every line of the runtimes has out of `fields`, those of `line`.
+fn take_given_text(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    line: &str,
+) -> String {
+    take_text(fields, name, line).unwrap_or_else(|| panic!("a log line has no `{name}`: {line}"))
+}
+
+/// Take the field `name`, which is text if `line` has it, out of `fields`, those of `line`.
+fn take_text(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    name: &str,
+    line: &str,
+) -> Option<String> {
+    match fields.remove(name) {
+        Some(serde_json::Value::String(text)) => Some(text),
+        Some(other) => panic!("a log line's `{name}` is no text but {other}: {line}"),
+        None => None,
     }
 }

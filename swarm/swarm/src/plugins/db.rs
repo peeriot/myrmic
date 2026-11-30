@@ -876,12 +876,11 @@ impl StoreContext {
         repl: Replicator,
     ) -> impl Fn(uhlc::ID, models::ReplicaMessage, usize) + Send + Sync + 'static {
         let handle = self.handle.clone();
-        let subject = metrics::get_subject_label(repl.get_subject());
         #[cfg(feature = "test-hooks")]
         let delay = self.replication_delay;
         move |sender, msg, bytes| {
             let kind = msg.name();
-            metrics::record_msg_recv(kind, bytes, subject.clone());
+            metrics::record_msg_recv(kind, bytes);
 
             // Only what brings data in is held back. A probe or a changeset
             // request asks this node to serve others, which goes on without

@@ -156,8 +156,6 @@
 //! - [`myrmic::log`] reads what CLI runtimes logged, from files of their handles' own, also after
 //!   a runtime stopped or was killed; a [`myrmic::log::Cursor`] follows several runtimes' logs
 //!   from now on, e.g. a cell's lines wherever it runs.
-//! - [`telemetry::Files`] reads the metrics and spans runtimes export to files, e.g. how many
-//!   replication messages a runtime received for a scope.
 //!
 //! # A swarm in docker
 //!
@@ -235,7 +233,6 @@ pub mod in_process;
 pub mod myrmic;
 pub mod overlay;
 pub mod swarm;
-pub mod telemetry;
 pub mod wait;
 mod world;
 

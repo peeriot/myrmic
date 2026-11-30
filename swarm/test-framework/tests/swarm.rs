@@ -1,7 +1,10 @@
 //! Tests of [`test_framework::swarm`] with CLI runtimes on the host. They need a built `myrmic`
 //! binary (see [`test_framework::resolve_binary!`]).
 
-use std::{num::NonZeroU16, time::Duration};
+use std::{
+    num::NonZeroU16,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
 use cell_protocol::{ArtifactPlatform, ClassInfo, replication::runtime_tag};
@@ -9,7 +12,7 @@ use claims::assert_err;
 use introspection_client::v1::Client;
 use test_framework::{
     World, host, in_process,
-    myrmic::{self, Error, Myrmic, cell::CellSpec},
+    myrmic::{self, Error, Myrmic, cell::CellSpec, log},
     overlay::Overlay,
     start_runtimes,
     swarm::{
@@ -112,6 +115,56 @@ async fn a_killed_runtimes_log_stays_readable() -> anyhow::Result<()> {
     anyhow::ensure!(
         log.iter().any(|line| line.contains(STARTED)),
         "the killed runtime's log lacks `{STARTED}`: {log:?}"
+    );
+    Ok(())
+}
+
+/// A field that a runtime's log call added is read from the line by its name: here the subject of
+/// the replicator that received a replication message, for the `sys` namespace, which every
+/// runtime replicates.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_lines_field_is_read_by_its_name() -> anyhow::Result<()> {
+    /// where the replicator logs, at debug level, each message it receives
+    /// (`db/src/replication.rs`)
+    const REPLICATION: &str = "db::replication";
+    /// what that line says
+    const RECEIVED: &str = "Received";
+    /// how the line names the replicator of the `sys` namespace
+    const SYS: &str = "sys/*/*";
+
+    let telemetry = swarm_telemetry::TelemetryConfig {
+        logs: swarm_telemetry::config::logs::Config {
+            env_filter: Some(format!("info,{REPLICATION}=debug")),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let group = Overlay::new(&World::local()).new_multicast_group();
+    let swarm = Swarm::new(&group).await;
+    let a = swarm.add(swarm.get_myrmic().runtime().telemetry(telemetry));
+    let b = swarm.add(swarm.get_myrmic().runtime());
+    let mut cursor = log::Cursor::start([a.get_log()]).await;
+    start_runtimes!(swarm; a, b);
+
+    let started = Instant::now();
+    let mut subject = None;
+    while subject.as_deref() != Some(SYS) && started.elapsed() < DEFAULT_TIMEOUT {
+        let line = cursor
+            .get_next_timeout(DEFAULT_TIMEOUT)
+            .await
+            .context("`a` logged nothing more")?;
+        let received = line.target == REPLICATION
+            && line
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains(RECEIVED));
+        if received {
+            subject = Some(line.get_field::<String>("subject")?);
+        }
+    }
+    anyhow::ensure!(
+        subject.as_deref() == Some(SYS),
+        "`a` logged no message received for `{SYS}`, last for {subject:?}"
     );
     Ok(())
 }
