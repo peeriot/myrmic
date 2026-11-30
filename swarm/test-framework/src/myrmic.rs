@@ -8,7 +8,7 @@
 //!   telemetry. It works the same whether or not it ever starts a runtime itself. Many shims only
 //!   operate a swarm, e.g. [`crate::swarm::Swarm::get_myrmic`].
 //! - [`StoppedRt`] and [`RunningRt`] are the two states of one runtime started with
-//!   `myrmic runtimes start` (see [`crate::runtime`] for how a test moves it between them). A test
+//!   `myrmic runtimes start` (see [`crate::swarm::rt`] for how a test moves it between them). A test
 //!   gets one from [`Myrmic::runtime`]. The stopped state holds the runtime's options (name, tags,
 //!   `persistent`), so starting it again starts the same runtime. Which other runtimes it links
 //!   to is not one of its options: the runtime is a member of an [`crate::overlay::Overlay`], which
@@ -22,11 +22,11 @@
 //!
 //! The two jobs are separate types because a runtime a test controls need not be a CLI runtime
 //! (e.g. a node running inside the test process), while every swarm is operated through the CLI.
-//! So the runtime side is expressed as the [`crate::runtime`] traits, which [`StoppedRt`] and
+//! So the runtime side is expressed as the [`crate::swarm::rt`] traits, which [`StoppedRt`] and
 //! [`RunningRt`] implement, and [`Myrmic`] is the operator.
 //!
 //! [`MyrmicBackend`] requires `Send + Sync` because the transitions of the runtime handles return
-//! `Send` futures (see [`crate::runtime`]), and each handle holds a shim with its backend.
+//! `Send` futures (see [`crate::swarm::rt`]), and each handle holds a shim with its backend.
 
 use std::{path::Path, time::Duration};
 
@@ -39,7 +39,8 @@ use sorg_common::RestartType;
 use crate::{
     CommandOutput, host,
     myrmic::cell::{CellSpec, DeployedApp, DeployedCell, TargetTempDir},
-    overlay, runtime,
+    overlay,
+    swarm::rt,
     wait::{DEFAULT_TIMEOUT, Timeout, wait_for},
 };
 
@@ -142,7 +143,7 @@ where
     }
 
     /// A new runtime of this shim, not started yet. It is a new member of the shim's overlay and
-    /// attaches the same way as the shim. Start it with [`runtime::Stopped::start`].
+    /// attaches the same way as the shim. Start it with [`rt::Stopped::start`].
     pub fn runtime(&self) -> StoppedRt<B> {
         StoppedRt {
             myrmic: self.clone(),
@@ -448,7 +449,7 @@ fn started_runtime_zid(stderr: &str, name: &str) -> Option<zenoh::config::ZenohI
 /// and a persistent one.
 ///
 /// It isn't `Clone`: it is the one handle of its runtime (see
-/// [`crate::runtime`'s design notes](crate::runtime#one-handle-per-runtime)).
+/// [`crate::swarm::rt`'s design notes](crate::swarm::rt#one-handle-per-runtime)).
 pub struct StoppedRt<B>
 where
     B: MyrmicBackend,
@@ -564,7 +565,7 @@ where
     }
 }
 
-impl<B> runtime::Stopped for StoppedRt<B>
+impl<B> rt::Stopped for StoppedRt<B>
 where
     B: MyrmicBackend,
 {
@@ -794,13 +795,13 @@ where
 /// A running runtime, started with `myrmic runtimes start` (see [`StoppedRt`]).
 ///
 /// Dropping a `RunningRt` deletes the runtime, best effort, so cleanup also happens when the test
-/// panics. This also happens after an explicit [`runtime::Running::delete`]; a runtime that is
+/// panics. This also happens after an explicit [`rt::Running::delete`]; a runtime that is
 /// already gone counts as deleted. Delete the runtime explicitly when the test checks what happens
 /// after the delete.
 ///
 /// The delete on drop is a guard of its own (`DeleteGuard`), not a `Drop` of this type, so that a
 /// transition can hand out the stopped handle it holds instead of a copy (see
-/// [`crate::runtime`'s design notes](crate::runtime#one-handle-per-runtime)).
+/// [`crate::swarm::rt`'s design notes](crate::swarm::rt#one-handle-per-runtime)).
 pub struct RunningRt<B>
 where
     B: MyrmicBackend,
@@ -972,7 +973,7 @@ impl<S> RunningRt<Docker<S>> {
     }
 }
 
-impl<B> runtime::Running for RunningRt<B>
+impl<B> rt::Running for RunningRt<B>
 where
     B: MyrmicBackend,
 {

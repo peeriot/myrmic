@@ -11,16 +11,18 @@ use test_framework::{
     World, host, in_process,
     myrmic::{self, Error, Myrmic, cell::CellSpec},
     overlay::Overlay,
-    runtime::{Running, Stopped},
     start_runtimes,
-    swarm::{RunningRt, Swarm, cell},
+    swarm::{
+        Rt, Swarm, cell,
+        rt::{Running, Stopped},
+    },
     wait::DEFAULT_TIMEOUT,
     wait_for,
 };
 use zenoh::config::ZenohId;
 
 /// a running CLI runtime of a swarm
-type CliRt = RunningRt<myrmic::RunningRt<myrmic::Local>>;
+type CliRt = Rt<myrmic::RunningRt<myrmic::Local>>;
 
 /// a swarm of three CLI runtimes on one group, started
 async fn three_runtimes() -> anyhow::Result<(Swarm, [CliRt; 3])> {

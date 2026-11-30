@@ -16,11 +16,11 @@ use test_framework::{
     World,
     myrmic::{self, Error},
     overlay::Overlay,
-    runtime::Running,
     start_runtimes,
     swarm::{
-        RegisterError, RunningRt, Swarm,
+        RegisterError, Rt, Swarm,
         cell::{self, Deployment},
+        rt::Running,
     },
 };
 
@@ -49,7 +49,7 @@ async fn register_dummy(swarm: &Swarm) -> Result<cell::Class, RegisterError> {
 // runtimes.
 
 /// a running CLI runtime of a swarm
-type CliRt = RunningRt<myrmic::RunningRt<myrmic::Local>>;
+type CliRt = Rt<myrmic::RunningRt<myrmic::Local>>;
 
 /// A swarm of two CLI runtimes on one group, tagged `first` and `second`, started; their handles
 /// in that order.

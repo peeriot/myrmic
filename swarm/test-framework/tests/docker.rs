@@ -18,7 +18,7 @@ use test_framework::{
 };
 
 /// a CLI runtime in a container, not started
-type DockerRt = swarm::StoppedRt<myrmic::StoppedRt<myrmic::Docker>>;
+type DockerRt = swarm::Rt<myrmic::StoppedRt<myrmic::Docker>>;
 
 /// A swarm on a docker network of its own, attached through a router on a host of its own.
 struct DockerSwarm {

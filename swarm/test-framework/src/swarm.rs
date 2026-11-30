@@ -7,9 +7,11 @@
 //! use test_framework::{
 //!     World, in_process,
 //!     overlay::Overlay,
-//!     runtime::{Running, Stopped},
 //!     start_runtimes,
-//!     swarm::Swarm,
+//!     swarm::{
+//!         Swarm,
+//!         rt::{Running, Stopped},
+//!     },
 //! };
 //!
 //! let group = Overlay::new(&World::local()).new_multicast_group();
@@ -23,7 +25,7 @@
 //!
 //! - A test creates the runtimes itself. They can be of any kind, but must be members of the same
 //!   overlay. The test hands each one to [`Swarm::add`], which returns the swarm's handle for it
-//!   ([`StoppedRt`]). The swarm knows exactly the runtimes added to it.
+//!   ([`Rt`], see [`rt`]). The swarm knows exactly the runtimes added to it.
 //! - [`Swarm::new`] takes the way the test attaches to the overlay
 //!   ([`crate::overlay::Attachment`]): on a group, or by a connect, e.g. to a router. The test's
 //!   zenoh session, its CLI ([`Swarm::get_myrmic`]) and its sorg client ([`Swarm::get_sorg`])
@@ -34,15 +36,15 @@
 //!   the overlay links it to. A running runtime that the session doesn't reach (e.g. one moved to
 //!   a group of its own with [`crate::overlay::Overlay::set_group`]) is expected not to answer.
 //!   [`crate::start_runtimes!`] starts several runtimes side by side and checks once.
-//!   [`StoppedRt::start_without_check`] starts one without the check.
+//!   [`Rt::start_without_check`] starts one without the check.
 //! - A running handle dereferences to the handle of the runtime's own kind, for what only that
 //!   kind can do (`a.pause()`). To stop a runtime in a way only its kind supports, a test uses
-//!   [`RunningRt::stop_with`].
+//!   [`Rt::stop_with`].
 //! - A test usually deploys cells through the CLI ([`Swarm::get_myrmic`]). For many cells of one
 //!   class, for several cells in one request, or for AOT compilations the test built itself, it
 //!   registers a class and deploys from it instead ([`cell`], [`Swarm::register`]).
 //! - The runtime a cell runs on is reported as a zid ([`Swarm::get_host_of`]). A test compares it
-//!   with the zids of its handles ([`crate::runtime::Running::get_zid`]).
+//!   with the zids of its handles ([`rt::Running::get_zid`]).
 //!
 //! # Design notes
 //!
@@ -74,19 +76,18 @@ use zenoh::config::ZenohId;
 /// the scope a [`DbHandle`] reads and writes in
 pub use db_client::v1::models::Scope;
 pub use db_handle::{DbError, DbHandle};
-pub use rt::{RunningRt, StoppedRt};
+pub use rt::Rt;
 
 use crate::{
     myrmic::{self, Myrmic, cell::DeployedCell},
     overlay::{self, Overlay},
-    runtime::Stopped,
     wait::{Timeout, wait_for},
 };
 
 pub mod cell;
 mod check;
 mod db_handle;
-mod rt;
+pub mod rt;
 
 /// A swarm: the runtimes a test added to it, and what the test operates them with. See
 /// [the module docs](self).
@@ -161,7 +162,7 @@ impl Swarm {
 
     /// Add the stopped runtime `rt` to the swarm. `rt` must be a member of the swarm's overlay.
     /// From now on, the test starts and stops the runtime with the returned handle.
-    pub fn add<S: Stopped>(&self, rt: S) -> StoppedRt<S> {
+    pub fn add<S: rt::Stopped>(&self, rt: S) -> Rt<S> {
         let member = rt.get_overlay_member().clone();
         assert!(
             self.shared.overlay.has_member(&member),
@@ -179,7 +180,7 @@ impl Swarm {
             zid: OnceLock::new(),
         });
         entries.push(entry.clone());
-        StoppedRt::new(rt, entry, self.shared.clone())
+        Rt::new(rt, entry, self.shared.clone())
     }
 
     /// Wait until exactly the runtimes the test has running answer the status query, and each of

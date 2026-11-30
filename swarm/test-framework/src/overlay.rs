@@ -61,7 +61,7 @@ use std::{
 
 use zenoh::config::{EndPoint, WhatAmI};
 
-use crate::{World, host, runtime::Stopped};
+use crate::{World, host, swarm::rt};
 
 /// The zenoh links among a test's runtimes; see [the module docs](self). Clones are the same
 /// overlay.
@@ -129,7 +129,7 @@ pub enum Attachment {
 }
 
 /// A member of an [`Overlay`]: a runtime, as the overlay sees it (see
-/// [`crate::runtime::Stopped::get_overlay_member`]). Clones are the same member.
+/// [`crate::swarm::rt::Stopped::get_overlay_member`]). Clones are the same member.
 #[derive(Clone)]
 pub struct Member {
     overlay: Overlay,
@@ -499,7 +499,7 @@ impl PartialEq for Member {
 impl Eq for Member {}
 
 /// a runtime's member, e.g. `overlay.connect_to(&rt)`
-impl<S: Stopped> From<&S> for Member {
+impl<S: rt::Stopped> From<&S> for Member {
     fn from(rt: &S) -> Self {
         rt.get_overlay_member().clone()
     }

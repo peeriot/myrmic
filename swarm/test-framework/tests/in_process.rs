@@ -6,9 +6,11 @@ use test_framework::{
     World, assert_eventually,
     in_process::StoppedRt,
     overlay::Overlay,
-    runtime::{Running, Stopped},
     start_runtimes,
-    swarm::Swarm,
+    swarm::{
+        Swarm,
+        rt::{Running, Stopped},
+    },
 };
 use zenoh::config::ZenohId;
 

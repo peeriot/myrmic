@@ -3,7 +3,7 @@ use sorg_tests::enable_test_logging;
 use test_framework::{
     World, in_process,
     overlay::Overlay,
-    runtime::{Running, Stopped},
+    swarm::rt::{Running, Stopped},
 };
 
 use crate::integration::{assert_plugin_configured, wait_for_swarm_status};

@@ -5,7 +5,12 @@
 //! # A first test
 //!
 //! ```ignore
-//! use test_framework::{World, overlay::Overlay, runtime::Stopped, start_runtimes, swarm::Swarm};
+//! use test_framework::{
+//!     World,
+//!     overlay::Overlay,
+//!     start_runtimes,
+//!     swarm::{Swarm, rt::Stopped},
+//! };
 //!
 //! #[tokio::test(flavor = "multi_thread")]
 //! async fn a_killed_runtime_comes_back() -> anyhow::Result<()> {
@@ -71,15 +76,16 @@
 //! A shim's type says where its CLI runs, by its backend: [`myrmic::Local`], [`myrmic::Docker`]
 //! or [`myrmic::Ssh`], one for each kind of host. The backend is part of the type of every runtime
 //! the shim starts. A running CLI runtime in a container, as a runtime of a swarm, is a
-//! `swarm::RunningRt<myrmic::RunningRt<myrmic::Docker>>`. So three types are named `Docker`: the
+//! `swarm::Rt<myrmic::RunningRt<myrmic::Docker>>`. So three types are named `Docker`: the
 //! container ([`host::Docker`]), the network ([`host_set::Docker`]) and the backend
 //! ([`myrmic::Docker`]), and likewise for `Local`. The module path tells them apart.
 //!
 //! A runtime has two states, stopped and running, and each state is a type of its own
-//! ([`runtime`]). Starting a runtime consumes the stopped value and returns a running one; stopping
-//! it does the opposite. A call in the wrong state therefore doesn't compile.
+//! ([`swarm::rt`] tells the whole story). Starting a runtime consumes the stopped value and
+//! returns a running one; stopping it does the opposite. A call in the wrong state therefore
+//! doesn't compile.
 //!
-//! The traits [`runtime::Stopped`] and [`runtime::Running`] hold the transitions that every kind
+//! The traits [`swarm::rt::Stopped`] and [`swarm::rt::Running`] hold the transitions that every kind
 //! of runtime has. A test imports them to call those methods. What only some kinds of runtimes can
 //! do is a method of that kind, e.g. [`myrmic::RunningRt::kill`] (see [Faults](#faults)).
 //!
@@ -105,7 +111,7 @@
 //!
 //! A running runtime of the swarm dereferences to the handle of its own kind, so a test calls that
 //! kind's methods directly (`a.pause()`). To stop the runtime in a way only its kind supports, a
-//! test uses [`swarm::RunningRt::stop_with`].
+//! test uses [`swarm::Rt::stop_with`].
 //!
 //! A cell is addressed by its SRI (stable resource identifier), which is derived from the cell's
 //! name, its SRN. A test usually deploys a cell through the CLI ([`myrmic::Myrmic::cell`]). In
@@ -227,7 +233,6 @@ pub mod host;
 pub mod in_process;
 pub mod myrmic;
 pub mod overlay;
-pub mod runtime;
 pub mod swarm;
 pub mod telemetry;
 pub mod wait;

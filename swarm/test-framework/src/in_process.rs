@@ -13,7 +13,7 @@
 //! use test_framework::{
 //!     World, in_process,
 //!     overlay::Overlay,
-//!     runtime::{Running, Stopped},
+//!     swarm::rt::{Running, Stopped},
 //! };
 //!
 //! let group = Overlay::new(&World::local()).new_multicast_group();
@@ -24,7 +24,7 @@
 //! ```
 //!
 //! - [`StoppedRt`] is a builder that describes the whole node: its plugins, its zid and its mode.
-//!   [`runtime::Stopped::start`] builds the node's config from it, with the zenoh settings the
+//!   [`rt::Stopped::start`] builds the node's config from it, with the zenoh settings the
 //!   overlay gives the node.
 //! - A new [`StoppedRt`] runs no plugin. Each plugin method adds one plugin with its default
 //!   config.
@@ -48,7 +48,7 @@
 //! ([`swarm::spawn::Spawned`]) stops the plugins. But two other tasks that the node library
 //! starts keep holding the zenoh session, and so keep the node on the network. Only closing the
 //! session and the zenoh runtime explicitly takes the node off the network. So
-//! [`runtime::Running::delete`] closes them first and then drops the handle. Dropping a
+//! [`rt::Running::delete`] closes them first and then drops the handle. Dropping a
 //! [`RunningRt`] does the same, synchronously.
 //!
 //! Unless the process already has a global tracing subscriber, the node library installs the
@@ -57,13 +57,13 @@
 //! subscriber before the first start is how the node library is meant to be used, and it keeps
 //! every node out of that place.
 //!
-//! [`runtime::Running::delete`] returns once the node has left the network, not once all its
+//! [`rt::Running::delete`] returns once the node has left the network, not once all its
 //! plugin tasks have ended, because their handles are private to the node library. With an
 //! in-memory database, nothing depends on them having ended.
 
 use zenoh::config::{WhatAmI, ZenohId};
 
-use crate::{host, overlay, runtime};
+use crate::{host, overlay, swarm::rt};
 
 /// An in-process node that is not running: never started yet, or deleted. A builder for the node;
 /// see [the module docs](self).
@@ -149,7 +149,7 @@ impl StoppedRt {
     }
 }
 
-impl runtime::Stopped for StoppedRt {
+impl rt::Stopped for StoppedRt {
     type Error = anyhow::Error;
 
     type Running = RunningRt;
@@ -184,7 +184,7 @@ impl runtime::Stopped for StoppedRt {
 /// A running in-process node; see [the module docs](self). Dropping it takes the node off the
 /// network.
 pub struct RunningRt {
-    /// what it was started from, handed back by [`runtime::Running::delete`]
+    /// what it was started from, handed back by [`rt::Running::delete`]
     stopped: StoppedRt,
     node: swarm::spawn::Spawned,
     /// records the node as running in its overlay while it exists
@@ -199,7 +199,7 @@ impl RunningRt {
     }
 }
 
-impl runtime::Running for RunningRt {
+impl rt::Running for RunningRt {
     type Error = anyhow::Error;
 
     type Stopped = StoppedRt;
