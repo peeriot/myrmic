@@ -70,7 +70,7 @@
 //! A [`myrmic::Myrmic`] wraps the `myrmic` CLI on one host; these docs call it the shim. A test
 //! gets one from the host: [`host::Local::myrmic_isolated`], [`host::Docker::myrmic`] or
 //! [`host::Ssh::myrmic_isolated`]. The CLI operates a swarm: it deploys cells and apps, sends
-//! commands, and reads status and telemetry. It also starts runtimes: [`myrmic::Myrmic::runtime`]
+//! commands, and reads status. It also starts runtimes: [`myrmic::Myrmic::runtime`]
 //! returns a runtime that is not started yet, and starting it runs `myrmic runtimes start`.
 //!
 //! A shim's type says where its CLI runs, by its backend: [`myrmic::Local`], [`myrmic::Docker`]
@@ -218,9 +218,6 @@
 //!
 //! # Smaller pieces
 //!
-//! - [`myrmic::Myrmic::debug_listener`] streams what `myrmic telemetry debug` shows: the commands
-//!   and events in cells' mailboxes (the queues that hold them until the cell handles them), and
-//!   the runtimes' log records.
 //! - [`myrmic::mqtt`] runs an MQTT broker in the test process, for cells that talk MQTT through a
 //!   bridge.
 //! - [`docker`] holds the docker images, containers and networks behind [`host::Docker`] and

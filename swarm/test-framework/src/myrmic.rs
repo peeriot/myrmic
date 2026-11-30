@@ -1,11 +1,10 @@
 //! A wrapper around the `myrmic` CLI, also called the shim. It runs the CLI on the test's machine,
-//! on a remote machine over SSH, or inside a docker container, for runtimes, deploys and
-//! telemetry.
+//! on a remote machine over SSH, or inside a docker container, for runtimes and deploys.
 //!
 //! The CLI does two different jobs for a test, and this module has a type for each:
 //!
-//! - [`Myrmic`] operates a swarm: it deploys cells and apps, sends commands, and reads status and
-//!   telemetry. It works the same whether or not it ever starts a runtime itself. Many shims only
+//! - [`Myrmic`] operates a swarm: it deploys cells and apps, sends commands, and reads status. It
+//!   works the same whether or not it ever starts a runtime itself. Many shims only
 //!   operate a swarm, e.g. [`crate::swarm::Swarm::get_myrmic`].
 //! - [`StoppedRt`] and [`RunningRt`] are the two states of one runtime started with
 //!   `myrmic runtimes start` (see [`crate::swarm::rt`] for how a test moves it between them). A test
@@ -32,7 +31,6 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 pub use backend::{Docker, Local, MyrmicBackend, Ssh};
 use cell_protocol::Sri;
-pub use debug::{DebugEntry, DebugListener, DebugLog};
 use myrmic_build::PlatformFamily;
 use sorg_common::RestartType;
 
@@ -46,7 +44,6 @@ use crate::{
 
 pub mod backend;
 pub mod cell;
-mod debug;
 pub mod log;
 pub mod mqtt;
 
@@ -122,8 +119,7 @@ where
 
     /// The shim with every call waiting up to `timeout` for the runtimes to answer. This is the
     /// CLI's `--timeout`, which limits both finding the runtimes and each request the call makes,
-    /// e.g. a deploy. [`DEFAULT_CLI_TIMEOUT`] by default. A [`DebugListener`] doesn't get it:
-    /// `telemetry debug` would end its stream after it.
+    /// e.g. a deploy. [`DEFAULT_CLI_TIMEOUT`] by default.
     ///
     /// A deploy is answered once the runtime that runs the cell has confirmed it, and the swarm's
     /// orchestration waits for that up to its own timeout (see [`StoppedRt::orchestration`]). A
@@ -234,27 +230,6 @@ where
     pub async fn is_sri_deployed(&self, sri: &str) -> Result<bool, Error> {
         let output = self.run(&["cells", "status"]).await?;
         Ok(output.stdout.lines().any(|line| line.contains(sri)))
-    }
-
-    /// run: myrmic telemetry set-db-retention `retention`
-    ///
-    /// Log records only reach a [`DebugListener`] while they are persisted.
-    pub async fn set_db_retention(&self, retention: &str) -> Result<(), Error> {
-        self.run(&["telemetry", "set-db-retention", retention])
-            .await?;
-        Ok(())
-    }
-
-    /// Describe a `myrmic telemetry debug --json`; finish with [`DebugListenerBuilder::start`].
-    ///
-    /// The listener only gets the runtimes' log records while they are persisted, which takes a
-    /// retention set with [`Self::set_db_retention`] first.
-    pub fn debug_listener(&self) -> DebugListenerBuilder<'_, B> {
-        DebugListenerBuilder {
-            myrmic: self,
-            id: None,
-            level: None,
-        }
     }
 
     /// Run `myrmic <args>` for a command that looks for the runtimes over zenoh, which it finds
@@ -718,56 +693,6 @@ where
             sri,
             Some(output.stderr),
         ))
-    }
-}
-
-/// How long [`DebugListenerBuilder::start`] waits before it returns. The CLI doesn't report when
-/// its subscriptions are in place (it prints `starting debug stream` before it even opens its
-/// session), so the wait is a guess. Measured with [`crate::host::Local::myrmic_isolated`]: without
-/// the wait, most runs missed a command sent right after the start; with 5 s, none did.
-pub const DEBUG_LISTENER_SETTLE: Duration = Duration::from_secs(5);
-
-/// Options for one `myrmic telemetry debug --json`, created by [`Myrmic::debug_listener`].
-pub struct DebugListenerBuilder<'a, B> {
-    myrmic: &'a Myrmic<B>,
-    id: Option<String>,
-    level: Option<String>,
-}
-
-impl<B> DebugListenerBuilder<'_, B>
-where
-    B: MyrmicBackend,
-{
-    /// `--id`: only entries of this cell (SRI or SRN); defaults to every cell
-    pub fn id(mut self, id: &str) -> Self {
-        self.id = Some(id.to_owned());
-        self
-    }
-
-    /// `--level`: raise the cell log level on all connected nodes for as long as the listener
-    /// lives. When the listener is dropped, the CLI restores the previous filter. By default the
-    /// level isn't changed.
-    pub fn level(mut self, level: &str) -> Self {
-        self.level = Some(level.to_owned());
-        self
-    }
-
-    /// run: myrmic telemetry debug --json [--id `id`] [--level `level`]
-    ///
-    /// Returns after [`DEBUG_LISTENER_SETTLE`], so the listener sees what happens after the return.
-    /// Start it before whatever it should observe. The CLI keeps running for as long as the
-    /// returned listener lives.
-    pub async fn start(self) -> DebugListener {
-        let mut args = vec!["telemetry", "debug", "--json"];
-        if let Some(id) = &self.id {
-            args.extend(["--id", id]);
-        }
-        if let Some(level) = &self.level {
-            args.extend(["--level", level]);
-        }
-        let listener = DebugListener::spawn(self.myrmic, &args).await;
-        tokio::time::sleep(DEBUG_LISTENER_SETTLE).await;
-        listener
     }
 }
 
