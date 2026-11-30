@@ -28,7 +28,7 @@
 //! [`MyrmicBackend`] requires `Send + Sync` because the transitions of the runtime handles return
 //! `Send` futures (see [`crate::swarm::rt`]), and each handle holds a shim with its backend.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 pub use backend::{Docker, Local, MyrmicBackend, Ssh};
 use cell_protocol::Sri;
@@ -47,6 +47,7 @@ use crate::{
 pub mod backend;
 pub mod cell;
 mod debug;
+pub mod log;
 pub mod mqtt;
 
 /// Prefix of the CLI's info lines on stderr (the label is padded to the width of `ERROR`).
@@ -59,10 +60,6 @@ const RUNTIME_GONE: [&str; 2] = ["no runtime \"", "no runtimes at "];
 /// The key in the db plugin's config of [`StoppedRt::replication_delay`], a test hook: only a
 /// `myrmic` built with the `test-hooks` feature knows it, and any other rejects the config.
 const REPLICATION_DELAY_KEY: &str = "replication_delay";
-
-/// The file a runtime logs into in its log directory ([`StoppedRt::get_log`]): the CLI's log
-/// appender names it `runtime.log` when it never rotates it.
-const LOG_FILE: &str = "runtime.log";
 
 /// What `myrmic delete` prints when nothing by that name is deployed (any more).
 const DEPLOYMENT_GONE: [&str; 2] = ["nothing named '", "no deployed cell '"];
@@ -155,7 +152,7 @@ where
             execution: sorg_common::ExecConfig::default(),
             orchestration: swarm::OrchestrationConfig::default(),
             replication_delay: None,
-            log_dir: tokio::sync::OnceCell::new(),
+            log_dir: Arc::default(),
         }
     }
 
@@ -466,9 +463,9 @@ where
     /// `None`: the config doesn't name it, so `myrmic` needs no `test-hooks` feature
     replication_delay: Option<Duration>,
     /// The directory the runtime logs into ([`Self::get_log`]), created at its first start. The
-    /// handle passes from state to state, so every run logs into the same file. It goes with the
-    /// handle.
-    log_dir: tokio::sync::OnceCell<TargetTempDir<B>>,
+    /// handle passes from state to state, so every run logs into the same file. It goes once the
+    /// handle and every [`log::Handle`] of it are gone.
+    log_dir: Arc<tokio::sync::OnceCell<TargetTempDir<B>>>,
 }
 
 impl<B> StoppedRt<B>
@@ -499,8 +496,9 @@ where
     }
 
     /// How the runtime exports its telemetry (logs, metrics, traces): where to, how often, how
-    /// much; defaults to the runtime's own defaults. Its log directory and rotation are replaced
-    /// at the start: the runtime logs into a file of this handle's ([`Self::get_log`]).
+    /// much; defaults to the runtime's own defaults. Its log directory, rotation and format are
+    /// replaced at the start: the runtime logs JSON into a file of this handle's
+    /// ([`Self::get_log`]).
     pub fn telemetry(mut self, telemetry: swarm_telemetry::TelemetryConfig) -> Self {
         self.telemetry = telemetry;
         self
@@ -537,31 +535,10 @@ where
         self
     }
 
-    /// What the runtime logged so far, line by line: everything every run of it from this handle
-    /// wrote into its log file, at the level its telemetry config sets. The file outlives the
-    /// runtime, so after a kill it holds everything up to the kill. Reads the whole file on each
-    /// call.
-    pub async fn get_log(&self) -> Vec<String> {
-        // a runtime that never started logged nothing
-        let Some(log_dir) = self.log_dir.get() else {
-            return vec![];
-        };
-        let path = log_dir.get_path().join(LOG_FILE);
-        let path = path
-            .to_str()
-            .expect("the directory came from `mktemp` output, which is UTF-8");
-        // `$1`: the file, missing until the runtime first logs something
-        let read = r#"[ ! -e "$1" ] || cat "$1""#;
-        let output = self
-            .myrmic
-            .run_program("sh", &["-c", read, "sh", path])
-            .await;
-        assert!(
-            output.success,
-            "failed to read the log of `{}`: {}",
-            self.name, output.stderr
-        );
-        output.stdout.lines().map(str::to_owned).collect()
+    /// The runtime's log: the file every run of it from this handle logs into, which outlives
+    /// the runtime and this handle (see [`log`]).
+    pub fn get_log(&self) -> log::Handle<B> {
+        log::Handle::new(self.myrmic.clone(), self.log_dir.clone(), self.name.clone())
     }
 }
 
@@ -585,10 +562,12 @@ where
             .log_dir
             .get_or_init(|| TargetTempDir::create(&self.myrmic, "myrmic-runtime-logs"))
             .await;
-        // one file, so that every run logs into it and it has a name known in advance
+        // one file, so that every run logs into it and it has a name known in advance, with one
+        // JSON object per line, so that a test reads the fields without parsing text
         let mut telemetry = self.telemetry.clone();
         telemetry.logs.directory = Some(log_dir.get_path().to_owned());
         telemetry.logs.rotation = swarm_telemetry::config::logs::Rotation::Never;
+        telemetry.logs.format = swarm_telemetry::config::logs::Format::Json;
         // JSON is YAML, which `runtimes start` parses
         let mut config = serde_json::json!({
             "zenoh": self.ovl_member.get_zenoh_settings(),
@@ -838,9 +817,9 @@ where
         &self.stopped.name
     }
 
-    /// What the runtime logged so far, line by line (see [`StoppedRt::get_log`])
-    pub async fn get_log(&self) -> Vec<String> {
-        self.stopped.get_log().await
+    /// the runtime's log (see [`StoppedRt::get_log`])
+    pub fn get_log(&self) -> log::Handle<B> {
+        self.stopped.get_log()
     }
 
     /// End the runtime as a crash or a power loss would: it neither says goodbye to the swarm nor

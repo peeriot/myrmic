@@ -153,8 +153,9 @@
 //!
 //! - [`host::Docker::count_traffic`] counts the bytes between two docker hosts.
 //! - [`myrmic::RunningRt::get_peak_memory`] reads the most memory a CLI runtime has held.
-//! - [`myrmic::StoppedRt::get_log`] (and the same on the running handle) reads what a CLI runtime
-//!   logged, from a file of the handle's own, also after the runtime stopped or was killed.
+//! - [`myrmic::log`] reads what CLI runtimes logged, from files of their handles' own, also after
+//!   a runtime stopped or was killed; a [`myrmic::log::Cursor`] follows several runtimes' logs
+//!   from now on, e.g. a cell's lines wherever it runs.
 //! - [`telemetry::Files`] reads the metrics and spans runtimes export to files, e.g. how many
 //!   replication messages a runtime received for a scope.
 //!

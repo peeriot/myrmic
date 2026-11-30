@@ -108,7 +108,7 @@ async fn a_killed_runtimes_log_stays_readable() -> anyhow::Result<()> {
     start_runtimes!(swarm; runtime);
 
     let runtime = runtime.stop_with(|rt| rt.kill()).await?;
-    let log = runtime.get_log().await;
+    let log = runtime.get_log().get_lines().await;
     anyhow::ensure!(
         log.iter().any(|line| line.contains(STARTED)),
         "the killed runtime's log lacks `{STARTED}`: {log:?}"
