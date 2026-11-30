@@ -10,7 +10,7 @@
 //!
 //! Return-code semantics (matching WAMR / myrmic-sdk):
 //!   `outlet_resolve`        → handle ≥ 0, or -1 (not found / too long / IPC down)
-//!   `outlet_write_retained` → 0 success, `EINVAL` payload refused (OUT-08),
+//!   `outlet_write_retained` -> 0 success, `EINVAL` payload refused,
 //!                             `ESTALE` stale/never-issued handle or IPC down
 //!                             (`ApiError::Unavailable`), -1 OOB arguments
 //!   `outlet_list_len`       → count ≥ 0, or `ESTALE` (server unreachable or
@@ -76,7 +76,7 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
 
     // ── outlet_write_retained(handle: i32, buf_ptr: i32, buf_len: i32) -> i32 ─
     // Returns 0 on success, EINVAL if the server refuses the payload (it does
-    // not decode into the outlet's declared type, OUT-08), ESTALE if the handle
+    // not decode into the outlet's declared type), ESTALE if the handle
     // is stale/never-issued or IPC is down, -1 for OOB arguments.
     {
         let client = Arc::clone(&tap_client);

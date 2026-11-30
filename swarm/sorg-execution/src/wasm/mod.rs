@@ -40,11 +40,11 @@ impl WasmEnvironment {
         let engine = Engine::new(&config)
             .map_err(|err| custom_err!("error creating wasmtime engine: {err}"))?;
 
-        // D9: one shared TapClient per environment, captured in the linker closures.
-        // S4/D3: resolve the tap socket path (explicit override, else
+        // One shared TapClient per environment, captured in the linker closures.
+        // Resolve the tap socket path (explicit override, else
         // default_socket_path). If it cannot be determined — neither /run/peeriot
         // writable nor XDG_RUNTIME_DIR set — do NOT fail runtime setup: construct a
-        // fail-closed client so cells that read taps see "unavailable" (D3) while
+        // fail-closed client so cells that read taps see "unavailable" while
         // cells that never touch a tap still deploy and run. A missing tap socket
         // must not take down the whole cell host.
         let socket_path = signal_layer_socket.or_else(signal_layer_ipc::default_socket_path);

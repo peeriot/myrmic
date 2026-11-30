@@ -111,7 +111,7 @@ struct Runtime {
     /// out of step with its peers'.
     skew: sorg_common::supervision::ClockSkewWatch,
     /// Registry cleanup owed for cells this exec killed; drained each
-    /// verification pass, kept across db outages (spec §3 retry queue).
+    /// verification pass, kept across db outages (retry queue).
     cleanup: Vec<CleanupAction>,
     /// Whether the previous-incarnation sweep has completed cleanly.
     sweep_done: bool,

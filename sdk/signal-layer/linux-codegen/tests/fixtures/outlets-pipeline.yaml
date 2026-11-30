@@ -1,4 +1,4 @@
-# Pipeline with outlets — used to test SR-19 rejection.
+# Pipeline with outlets - used to test outlet handling in validation.
 pipeline:
   id: outlets-test
 

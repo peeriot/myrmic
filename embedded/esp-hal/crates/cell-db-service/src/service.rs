@@ -47,7 +47,7 @@ const EVENTS_CATCH_UP_PERIOD: Duration = Duration::from_millis(100);
 /// Retry delay for a command deferred by a full cell message channel. No poke announces free space,
 /// so without it the command would wait out the full mailbox fallback period.
 const COMMAND_DEFERRED_RETRY: Duration = Duration::from_millis(100);
-/// Fencing verification cadence (spec §3). Slower than the Linux exec's 10s
+/// Fencing verification cadence. Slower than the Linux exec's 10s
 /// to respect the radio budget: three point reads per pass while hosting a
 /// cell (own row, parent row, parent node's lease; none while idle), giving
 /// parent-death detection within roughly a minute of the edge's grace.
@@ -123,7 +123,7 @@ pub async fn service(
     let mut command_in_flight = false;
     let mut last_delivered: Option<Id> = None;
 
-    // Child-side fencing (spec §3): the decision core is shared with the
+    // Child-side fencing: the decision core is shared with the
     // Linux exec via `cell_protocol::supervision`; evidence is gathered on
     // the verify tick below.
     let mut watched: Option<WatchedCell> = None;
@@ -343,12 +343,12 @@ pub async fn service(
                         .collect();
                     registered(myrmic::register_exec_runtime(&client, runtime_info).await);
 
-                    // If this boot followed a watchdog reset, report it to the swarm
-                    // (SDS-FEAT-2026-HWD-001 Area D). The report is held until the
-                    // swarm accepted it, so a write that could not reach a database
-                    // is reattempted on every following registration round - that
-                    // round is already the node's "is the data layer usable" probe,
-                    // so the retry rides on it instead of on a timer of its own.
+                    // If this boot followed a watchdog reset, report it to the swarm.
+                    // The report is held until the swarm accepted it, so a write that
+                    // could not reach a database is reattempted on every following
+                    // registration round - that round is already the node's "is the
+                    // data layer usable" probe, so the retry rides on it instead of on
+                    // a timer of its own.
                     if let Some(boot) = esp_watchdog::watchdog::peek_boot_report() {
                         let report = WatchdogResetReport {
                             device_id: myrmic::device_id(),

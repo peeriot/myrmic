@@ -156,7 +156,7 @@ volatile organic compounds (TVOC).
 Hybrid digital output with intrinsic feedback: drives a relay/output on the `out` pin
 (consuming a DigitalState Outlet) AND reads the device's real state from a separate `feedback`
 input pin (e.g. a relay's auxiliary contact). The status comes only from the real pin read —
-never inferred from the command write (SDS A1 / OUT-09).
+never inferred from the command write.
 
 
 **Requires** - pins: `out`, `feedback`

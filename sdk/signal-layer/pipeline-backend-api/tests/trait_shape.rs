@@ -1,6 +1,6 @@
-//! Trait-shape conformance test (SR-5).
+//! Trait-shape conformance test.
 //!
-//! A test backend overrides exactly the thirteen runtime hooks with the D5 v8
+//! A test backend overrides exactly the thirteen runtime hooks with the expected
 //! signatures; compilation is the assertion. Adding, removing, or renaming a
 //! hook must fail to compile.
 
@@ -47,7 +47,7 @@ impl ChipBackend for ConformanceBackend {
         quote! {}
     }
 
-    // ── Thirteen runtime hooks — overriding every hook pins the exact D5 v8 signatures ──
+    // Thirteen runtime hooks: overriding every hook pins the exact signatures.
 
     fn emit_runtime_imports(&self) -> TokenStream {
         quote! {}

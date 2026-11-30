@@ -157,7 +157,7 @@ pub(crate) fn emit_sink_task(
     });
 
     // Read the device's real status back and publish it. Status comes ONLY from
-    // this read — never inferred from the command write (SDS A1 / OUT-09). Poll
+    // this read - never inferred from the command write. Poll
     // when the driver can read (has outputs) and something consumes it: status
     // taps, or an error tap that must surface read failures as ReadFailed.
     let poll_status =

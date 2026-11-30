@@ -432,7 +432,7 @@ async fn test_drain_batch_always_zero() {
     let (engine, linker, mut store) = build_env(client);
     let instance = make_instance(&linker, &mut store, &engine).await;
 
-    // D1: drain_batch is always 0 regardless of handle
+    // drain_batch is always 0 regardless of handle
     let n: i32 = call_tap!(&mut store, &instance, "tap_drain_batch", (1i32, 256i32, 64i32) -> i32);
     assert_eq!(n, 0);
 }
@@ -499,7 +499,7 @@ async fn test_list_entry_out_of_range_returns_minus_one() {
 
 #[tokio::test]
 async fn test_stale_handle_after_server_restart_never_returns_other_tap_data() {
-    // SR-12: a virtual handle from one server generation must never return data
+    // A virtual handle from one server generation must never return data
     // from a different tap on a new server.
     //
     // This tests the host-function layer's delegation to TapClient.  The
@@ -580,7 +580,7 @@ async fn test_stale_handle_after_server_restart_never_returns_other_tap_data() {
 
 #[tokio::test]
 async fn test_server_down_resolve_returns_minus_one() {
-    // D3: IPC down → tap_resolve returns -1
+    // IPC down: tap_resolve returns -1
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("no_server.sock");
 

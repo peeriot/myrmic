@@ -373,8 +373,8 @@ async fn stats() {
 pub fn __boot_early() {
     esp_common::esp_watchdog::report::snapshot("post-init");
 
-    // If this boot follows a watchdog reset, log it and queue the swarm report
-    // (SDS Area D). Must run before `watchdog::arm`.
+    // If this boot follows a watchdog reset, log it and queue the swarm report.
+    // Must run before `watchdog::arm`.
     watchdog::report_boot();
 }
 

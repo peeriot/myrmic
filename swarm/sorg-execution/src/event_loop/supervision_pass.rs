@@ -1,5 +1,5 @@
-//! The event loop's supervision arms: crash observation (spec §5) and the
-//! child-side fencing verification pass (spec §3).
+//! The event loop's supervision arms: crash observation and the
+//! child-side fencing verification pass.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;

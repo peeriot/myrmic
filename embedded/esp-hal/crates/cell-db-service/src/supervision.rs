@@ -1,4 +1,4 @@
-//! The child-side fencing verification pass (spec §3) for the hosted cell.
+//! The child-side fencing verification pass for the hosted cell.
 //! The decision core is `cell_protocol::supervision` — the exact logic the
 //! Linux exec runs — driven here from evidence gathered over the db RPC.
 //! One evidence rule throughout: only an affirmative, successful read counts;
