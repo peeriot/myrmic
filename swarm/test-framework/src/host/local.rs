@@ -1,7 +1,14 @@
 use std::{
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     sync::{Arc, LazyLock},
 };
+
+use netlink_packet_core::{NLM_F_REQUEST, NetlinkHeader, NetlinkMessage, NetlinkPayload};
+use netlink_packet_route::{
+    AddressFamily, RouteNetlinkMessage,
+    route::{RouteAddress, RouteAttribute, RouteMessage},
+};
+use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
 
 use super::{Id, Shared};
 use crate::{
@@ -70,4 +77,68 @@ fn local_binary() -> String {
         .to_str()
         .unwrap_or_else(|| panic!("myrmic binary path {} is not UTF-8", binary.display()))
         .to_owned()
+}
+
+/// The address this machine sends from to `destination`: the kernel's routing table answers it,
+/// as `ip route get` asks it.
+pub(crate) fn get_source_address(destination: Ipv4Addr) -> Ipv4Addr {
+    let mut socket = Socket::new(NETLINK_ROUTE).expect("failed to open a netlink socket");
+    socket.bind_auto().expect("failed to bind a netlink socket");
+    socket
+        .connect(&SocketAddr::new(0, 0))
+        .expect("failed to connect a netlink socket to the kernel");
+
+    // a destination and no dump flag: the route to that one address
+    let mut query = RouteMessage::default();
+    query.header.address_family = AddressFamily::Inet;
+    query.header.destination_prefix_length = 32;
+    query
+        .attributes
+        .push(RouteAttribute::Destination(RouteAddress::Inet(destination)));
+    let mut header = NetlinkHeader::default();
+    header.flags = NLM_F_REQUEST;
+    let mut request = NetlinkMessage::new(
+        header,
+        NetlinkPayload::from(RouteNetlinkMessage::GetRoute(query)),
+    );
+    request.finalize();
+    let mut buffer = vec![0; request.buffer_len()];
+    request.serialize(&mut buffer);
+    socket
+        .send(&buffer, 0)
+        .expect("failed to send a route query to the kernel");
+
+    let mut reply = vec![0; 8192];
+    let size = socket
+        .recv(&mut &mut reply[..], 0)
+        .expect("failed to receive the kernel's route");
+    let reply = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&reply[..size])
+        .expect("the kernel answers with a netlink message");
+    match reply.payload {
+        NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(route)) => route
+            .attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                RouteAttribute::PrefSource(RouteAddress::Inet(source)) => Some(*source),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the kernel's route to {destination} has no source address")),
+        NetlinkPayload::Error(err) => panic!("the kernel has no route to {destination}: {err:?}"),
+        other => panic!("the kernel answered a route query with {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    /// The kernel's route to the loopback leaves from the loopback, as `ip route get 127.0.0.1`
+    /// shows: the query and its answer get through the netlink encoding.
+    #[test]
+    fn the_route_to_the_loopback_leaves_from_it() {
+        assert_eq!(
+            super::get_source_address(Ipv4Addr::LOCALHOST),
+            Ipv4Addr::LOCALHOST
+        );
+    }
 }

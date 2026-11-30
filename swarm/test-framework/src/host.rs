@@ -40,7 +40,7 @@ use std::{
 
 pub(crate) use self::{
     docker::Storage,
-    local::{get_local_id, remove_local_address, set_local_address},
+    local::{get_local_id, get_source_address, remove_local_address, set_local_address},
 };
 pub use self::{
     docker::{Block, Degraded, Docker, Tmpfs, TrafficCounter, Volume},

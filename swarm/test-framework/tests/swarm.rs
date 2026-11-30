@@ -2,6 +2,7 @@
 //! binary (see [`test_framework::resolve_binary!`]).
 
 use std::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     num::NonZeroU16,
     time::{Duration, Instant},
 };
@@ -257,46 +258,17 @@ async fn a_connected_runtime_links_to_its_targets_whole_group() -> anyhow::Resul
     Ok(())
 }
 
-/// A runtime set to listen on a port is reachable there from outside the overlay, the way an
-/// embedded runtime with the address built into its firmware dials it.
+/// A device reaches a runtime at the loopback address set for it, from outside the overlay.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_runtime_listens_on_the_port_set_for_it() -> anyhow::Result<()> {
-    let overlay = Overlay::new(&World::local());
-    let runtime = in_process::StoppedRt::new(&overlay.new_multicast_group());
-    let port = free_port()?;
-    overlay.set_listen_port(&runtime, port);
-    let runtime = runtime.start().await?;
+async fn a_device_reaches_a_runtime_at_its_loopback_address() -> anyhow::Result<()> {
+    device_reaches_runtime_at(Ipv4Addr::LOCALHOST).await
+}
 
-    let mut config = zenoh::Config::default();
-    for (key, value) in [
-        ("mode", r#""client""#.to_owned()),
-        ("connect/endpoints", format!(r#"["tcp/127.0.0.1:{port}"]"#)),
-        ("scouting/multicast/enabled", "false".to_owned()),
-    ] {
-        config
-            .insert_json5(key, &value)
-            .map_err(|err| anyhow::anyhow!("invalid zenoh config {key}: {err}"))?;
-    }
-    let outside = zenoh::open(config)
-        .await
-        .map_err(|err| anyhow::anyhow!("failed to dial port {port}: {err}"))?;
-    let client = Client::new(outside).await;
-    wait_for(
-        DEFAULT_TIMEOUT,
-        "the runtime to answer on its port",
-        || async {
-            let statuses = client
-                .swarm_status()
-                .await
-                .expect("failed to query the swarm's status");
-            statuses
-                .iter()
-                .any(|status| status.id == runtime.get_zid())
-                .then_some(())
-        },
-    )
-    .await?;
-    Ok(())
+/// A device reaches a runtime at the test machine's LAN address set for it, the way a board with
+/// that address built into its firmware dials it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_reaches_a_runtime_at_its_lan_address() -> anyhow::Result<()> {
+    device_reaches_runtime_at(get_lan_address()?).await
 }
 
 /// A class registered with an AOT carries it: the class registry lists the AOT under its
@@ -362,10 +334,68 @@ async fn waiting_for_a_runtime_none_matches_times_out() -> anyhow::Result<()> {
 
 /// a TCP port free on the test's machine right now
 fn free_port() -> std::io::Result<NonZeroU16> {
-    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?
+    let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .port();
     Ok(NonZeroU16::new(port).expect("the system picks no port 0"))
+}
+
+/// The test machine's address on its network: the one it sends from towards an address beyond
+/// it. Connecting a UDP socket sends nothing; it only asks the system for the route, here to an
+/// address of TEST-NET-1, which no network uses.
+fn get_lan_address() -> anyhow::Result<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket
+        .connect((Ipv4Addr::new(192, 0, 2, 1), 9))
+        .context("the test's machine has no route beyond it")?;
+    let SocketAddr::V4(local) = socket.local_addr()? else {
+        panic!("a socket bound to an IPv4 address has an IPv6 one");
+    };
+    Ok(*local.ip())
+}
+
+/// Start a runtime on the test's machine that a device reaches at `ip` and a free port, and wait
+/// until it answers a device that dials it there.
+async fn device_reaches_runtime_at(ip: Ipv4Addr) -> anyhow::Result<()> {
+    let overlay = Overlay::new(&World::local());
+    let runtime = in_process::StoppedRt::new(&overlay.new_multicast_group());
+    let address = SocketAddrV4::new(ip, free_port()?.get());
+    overlay.set_device_address(&runtime, address);
+    let runtime = runtime.start().await?;
+
+    wait_until_answers_at(address, runtime.get_zid()).await
+}
+
+/// Wait until the runtime `zid` answers a zenoh client that dials `address` from outside the
+/// overlay, as a device would; fails if it doesn't within [`DEFAULT_TIMEOUT`].
+async fn wait_until_answers_at(address: SocketAddrV4, zid: ZenohId) -> anyhow::Result<()> {
+    let mut config = zenoh::Config::default();
+    for (key, value) in [
+        ("mode", r#""client""#.to_owned()),
+        ("connect/endpoints", format!(r#"["tcp/{address}"]"#)),
+        ("scouting/multicast/enabled", "false".to_owned()),
+    ] {
+        config
+            .insert_json5(key, &value)
+            .map_err(|err| anyhow::anyhow!("invalid zenoh config {key}: {err}"))?;
+    }
+    let outside = zenoh::open(config)
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to dial {address}: {err}"))?;
+    let client = Client::new(outside).await;
+    wait_for(
+        DEFAULT_TIMEOUT,
+        "the runtime to answer at its address",
+        || async {
+            let statuses = client
+                .swarm_status()
+                .await
+                .expect("failed to query the swarm's status");
+            statuses.iter().any(|status| status.id == zid).then_some(())
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 /// a fresh cell from `myrmic new`, against the SDK in this checkout: the git default pins the

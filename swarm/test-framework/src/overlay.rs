@@ -27,9 +27,13 @@
 //!   different overlays, e.g. of tests that run in parallel, never see each other.
 //! - [`Overlay::set_group`] moves a member to another group, e.g. so that a runtime comes back
 //!   cut off from the others. The move takes effect when the member starts the next time.
-//! - [`Overlay::set_listen_port`] sets the port a member listens on. This is for something
-//!   outside the overlay that dials a fixed address, e.g. an embedded runtime whose firmware has
-//!   the address built in.
+//! - [`Overlay::set_device_address`] sets the address at which a device outside the framework
+//!   dials a member on the test's machine, e.g. an embedded runtime whose firmware has the address
+//!   built in.
+//! - A member on the test's machine, and a test's session on a group, listen only on the
+//!   machine's loopback, on its addresses on the world's host sets, and where a device dials the
+//!   member, not on every address of the machine: zenoh tells peers every address something
+//!   listens on, and a link over another test's docker network dies with that network.
 //! - Groups and members keep their overlay alive, so a test that only needs a group or a member
 //!   doesn't have to keep the overlay.
 //!
@@ -51,7 +55,7 @@
 
 use std::{
     collections::HashSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -93,8 +97,12 @@ struct MemberState {
     group: Option<GroupId>,
     /// the members it connects to, by index
     connects: Vec<usize>,
-    /// the port it listens on: set by the test, or a free one once a connect targets it
+    /// the port it listens on: set by the test with the address a device dials, or a free one
+    /// once a connect targets it
     listen_port: Option<NonZeroU16>,
+    /// the IP address a device outside the framework dials to reach it, on `listen_port` (see
+    /// [`Overlay::set_device_address`]); only for a member on the test's machine
+    reached_at: Option<Ipv4Addr>,
     /// The mode the member is up in, or `None` while it isn't up: what its last start reported,
     /// until its running handle went away (see [`Member::come_up`]). A router passes traffic on
     /// between the members linked to it. The mode itself is a setting of the runtime.
@@ -187,13 +195,25 @@ impl Overlay {
         self.lock().members[index].group = Some(group.id);
     }
 
-    /// Make the member `member` listen on `port`. From its next start on it listens there, and the
-    /// members that connect to it dial that port from their own next start on. This is for
-    /// something outside the overlay that dials a fixed address, e.g. an embedded runtime whose
-    /// firmware has the address built in; the overlay's own connects work with any port.
-    pub fn set_listen_port(&self, member: impl Into<Member>, port: NonZeroU16) {
+    /// A device outside the framework reaches the member `member` by dialling `reached_at`, e.g. an
+    /// embedded runtime whose firmware has the address built in. `member` must run on the test's
+    /// machine. From its next start on, it listens on `reached_at`'s port at the machine's address
+    /// towards `reached_at`'s IP, besides its other addresses (see [the module docs](self)): that
+    /// IP itself if it is one of the machine's own, or, in a container whose port the machine
+    /// forwards from that IP, the container's address. The members that connect to it dial that
+    /// port from their own next start on; the overlay's own connects work with any port.
+    pub fn set_device_address(&self, member: impl Into<Member>, reached_at: SocketAddrV4) {
+        let port = NonZeroU16::new(reached_at.port()).expect("a device dials no port 0");
         let index = self.index_of(&member.into());
-        self.lock().members[index].listen_port = Some(port);
+        let mut state = self.lock();
+        let member = &mut state.members[index];
+        assert!(
+            member.host == host::get_local_id(),
+            "only a member on the test's machine listens for devices, not one on {:?}",
+            member.host
+        );
+        member.listen_port = Some(port);
+        member.reached_at = Some(*reached_at.ip());
     }
 
     /// Whether the members `a` and `b` are linked: directly, by a shared group or a connect, or by
@@ -386,6 +406,7 @@ impl Overlay {
             group,
             connects,
             listen_port: None,
+            reached_at: None,
             up: None,
         });
         Member {
@@ -469,10 +490,14 @@ impl Member {
             .collect();
         // 0: any free port
         let listen_port = member.listen_port.map_or(0, NonZeroU16::get);
+        // The test's machine is shared with other tests, whose docker networks come and go on it,
+        // so it listens only on its own test's addresses. A docker or SSH host carries this test's
+        // networks only, and a moved container must keep listening at its new address
+        // (`host::Docker::readdress`).
         let listens = if member.host == host::get_local_id() {
-            get_local_listen_endpoints(listen_port)
+            let device_address = member.reached_at.map(host::get_source_address);
+            get_local_listen_endpoints(listen_port, device_address)
         } else {
-            // a docker or SSH host is on the networks of the test only
             vec![format!("tcp/[::]:{listen_port}")]
         };
         serde_json::json!({
@@ -553,7 +578,7 @@ impl MulticastGroup {
         config
             .insert_json5(
                 "listen/endpoints",
-                &serde_json::json!(get_local_listen_endpoints(0)).to_string(),
+                &serde_json::json!(get_local_listen_endpoints(0, None)).to_string(),
             )
             .expect("a listen endpoint is valid");
         config
@@ -636,13 +661,20 @@ fn get_listen_port(member: &MemberState) -> NonZeroU16 {
 }
 
 /// What something on the test's machine listens on at `port` (0: any free port): its loopback,
-/// for what runs on the machine, and its address on each network of the test, for the other hosts
-/// there. Not every address of the machine: other tests' docker networks come and go on it, and a
-/// link over one of their addresses dies with their network.
-fn get_local_listen_endpoints(port: u16) -> Vec<String> {
-    let addresses = host::get_local_id().get_addresses();
-    std::iter::once(IpAddr::V4(Ipv4Addr::LOCALHOST))
-        .chain(addresses)
+/// for what runs on the machine, its address on each network a host set of this process put it
+/// on, for what reaches it there, and `device_address`, where a device dials it. Not every address
+/// of the machine: other test processes' docker networks come and go on it, and a link over one of
+/// their addresses dies with their network.
+fn get_local_listen_endpoints(port: u16, device_address: Option<Ipv4Addr>) -> Vec<String> {
+    let mut addresses = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    addresses.extend(host::get_local_id().get_addresses());
+    addresses.extend(device_address.map(IpAddr::V4));
+    // The device's address may be one of the others, e.g. the loopback, and listening twice on
+    // one address fails.
+    addresses.sort_unstable();
+    addresses.dedup();
+    addresses
+        .into_iter()
         .map(|address| format!("tcp/{}", SocketAddr::new(address, port)))
         .collect()
 }
