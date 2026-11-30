@@ -114,6 +114,11 @@ impl Id {
         self.upgrade().lock_addresses().contains_key(network)
     }
 
+    /// the addresses the host has now, one on each network it is on; the host must still exist
+    pub(crate) fn get_addresses(&self) -> Vec<IpAddr> {
+        self.upgrade().lock_addresses().values().copied().collect()
+    }
+
     fn upgrade(&self) -> Arc<Shared> {
         self.shared
             .upgrade()

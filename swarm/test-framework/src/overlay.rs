@@ -51,7 +51,7 @@
 
 use std::{
     collections::HashSet,
-    net::{Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -469,10 +469,16 @@ impl Member {
             .collect();
         // 0: any free port
         let listen_port = member.listen_port.map_or(0, NonZeroU16::get);
+        let listens = if member.host == host::get_local_id() {
+            get_local_listen_endpoints(listen_port)
+        } else {
+            // a docker or SSH host is on the networks of the test only
+            vec![format!("tcp/[::]:{listen_port}")]
+        };
         serde_json::json!({
             "scouting": { "multicast": scouting },
             "connect": { "endpoints": connects },
-            "listen": { "endpoints": [format!("tcp/[::]:{listen_port}")] },
+            "listen": { "endpoints": listens },
         })
     }
 }
@@ -530,8 +536,9 @@ impl MulticastGroup {
     }
 
     /// A zenoh peer config that scouts on this group, for a test's own session: it finds every
-    /// runtime on the group the way they find each other. The session is no member of the
-    /// overlay, so no swarm expects links to it.
+    /// runtime on the group the way they find each other, and listens where a member on the
+    /// test's machine does. The session is no member of the overlay, so no swarm expects links to
+    /// it.
     pub fn get_zenoh_config(&self) -> zenoh::Config {
         let mut config = zenoh::Config::default();
         config
@@ -543,6 +550,12 @@ impl MulticastGroup {
                 &serde_json::json!(self.get_address()).to_string(),
             )
             .expect("a multicast group is a valid scouting address");
+        config
+            .insert_json5(
+                "listen/endpoints",
+                &serde_json::json!(get_local_listen_endpoints(0)).to_string(),
+            )
+            .expect("a listen endpoint is valid");
         config
     }
 }
@@ -620,6 +633,18 @@ fn get_listen_port(member: &MemberState) -> NonZeroU16 {
     member
         .listen_port
         .expect("a connect's target has a listen port from the connect on")
+}
+
+/// What something on the test's machine listens on at `port` (0: any free port): its loopback,
+/// for what runs on the machine, and its address on each network of the test, for the other hosts
+/// there. Not every address of the machine: other tests' docker networks come and go on it, and a
+/// link over one of their addresses dies with their network.
+fn get_local_listen_endpoints(port: u16) -> Vec<String> {
+    let addresses = host::get_local_id().get_addresses();
+    std::iter::once(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .chain(addresses)
+        .map(|address| format!("tcp/{}", SocketAddr::new(address, port)))
+        .collect()
 }
 
 /// A TCP port that is free on the test's machine right now. Another process may take it before the
