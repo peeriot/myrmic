@@ -59,6 +59,10 @@ const RUNTIME_GONE: [&str; 2] = ["no runtime \"", "no runtimes at "];
 /// `myrmic` built with the `test-hooks` feature knows it, and any other rejects the config.
 const REPLICATION_DELAY_KEY: &str = "replication_delay";
 
+/// The file a runtime logs into in its log directory ([`StoppedRt::get_log`]): the CLI's log
+/// appender names it `runtime.log` when it never rotates it.
+const LOG_FILE: &str = "runtime.log";
+
 /// What `myrmic delete` prints when nothing by that name is deployed (any more).
 const DEPLOYMENT_GONE: [&str; 2] = ["nothing named '", "no deployed cell '"];
 
@@ -150,6 +154,7 @@ where
             execution: sorg_common::ExecConfig::default(),
             orchestration: swarm::OrchestrationConfig::default(),
             replication_delay: None,
+            log_dir: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -441,8 +446,13 @@ fn started_runtime_zid(stderr: &str, name: &str) -> Option<zenoh::config::ZenohI
 ///
 /// The options belong to the runtime, not to the [`Myrmic`]: one shim can start a temporary runtime
 /// and a persistent one.
-#[derive(Clone)]
-pub struct StoppedRt<B> {
+///
+/// It isn't `Clone`: it is the one handle of its runtime (see
+/// [`crate::runtime`'s design notes](crate::runtime#one-handle-per-runtime)).
+pub struct StoppedRt<B>
+where
+    B: MyrmicBackend,
+{
     myrmic: Myrmic<B>,
     /// the runtime as a member of its overlay, which tells it its links at start
     ovl_member: overlay::Member,
@@ -454,6 +464,10 @@ pub struct StoppedRt<B> {
     orchestration: swarm::OrchestrationConfig,
     /// `None`: the config doesn't name it, so `myrmic` needs no `test-hooks` feature
     replication_delay: Option<Duration>,
+    /// The directory the runtime logs into ([`Self::get_log`]), created at its first start. The
+    /// handle passes from state to state, so every run logs into the same file. It goes with the
+    /// handle.
+    log_dir: tokio::sync::OnceCell<TargetTempDir<B>>,
 }
 
 impl<B> StoppedRt<B>
@@ -484,7 +498,8 @@ where
     }
 
     /// How the runtime exports its telemetry (logs, metrics, traces): where to, how often, how
-    /// much; defaults to the runtime's own defaults.
+    /// much; defaults to the runtime's own defaults. Its log directory and rotation are replaced
+    /// at the start: the runtime logs into a file of this handle's ([`Self::get_log`]).
     pub fn telemetry(mut self, telemetry: swarm_telemetry::TelemetryConfig) -> Self {
         self.telemetry = telemetry;
         self
@@ -520,6 +535,33 @@ where
         self.replication_delay = Some(delay);
         self
     }
+
+    /// What the runtime logged so far, line by line: everything every run of it from this handle
+    /// wrote into its log file, at the level its telemetry config sets. The file outlives the
+    /// runtime, so after a kill it holds everything up to the kill. Reads the whole file on each
+    /// call.
+    pub async fn get_log(&self) -> Vec<String> {
+        // a runtime that never started logged nothing
+        let Some(log_dir) = self.log_dir.get() else {
+            return vec![];
+        };
+        let path = log_dir.get_path().join(LOG_FILE);
+        let path = path
+            .to_str()
+            .expect("the directory came from `mktemp` output, which is UTF-8");
+        // `$1`: the file, missing until the runtime first logs something
+        let read = r#"[ ! -e "$1" ] || cat "$1""#;
+        let output = self
+            .myrmic
+            .run_program("sh", &["-c", read, "sh", path])
+            .await;
+        assert!(
+            output.success,
+            "failed to read the log of `{}`: {}",
+            self.name, output.stderr
+        );
+        output.stdout.lines().map(str::to_owned).collect()
+    }
 }
 
 impl<B> runtime::Stopped for StoppedRt<B>
@@ -538,10 +580,18 @@ where
     /// Returns once the runtime is ready: `runtimes start -d` only returns once cells can be placed
     /// on the runtime. Panics if the runtime has test hooks, but `myrmic` was built without them.
     async fn start(self) -> Result<RunningRt<B>, Error> {
+        let log_dir = self
+            .log_dir
+            .get_or_init(|| TargetTempDir::create(&self.myrmic, "myrmic-runtime-logs"))
+            .await;
+        // one file, so that every run logs into it and it has a name known in advance
+        let mut telemetry = self.telemetry.clone();
+        telemetry.logs.directory = Some(log_dir.get_path().to_owned());
+        telemetry.logs.rotation = swarm_telemetry::config::logs::Rotation::Never;
         // JSON is YAML, which `runtimes start` parses
         let mut config = serde_json::json!({
             "zenoh": self.ovl_member.get_zenoh_settings(),
-            "telemetry": self.telemetry,
+            "telemetry": telemetry,
             "execution": self.execution,
             "orchestration": self.orchestration,
         });
@@ -587,9 +637,13 @@ where
         // a CLI runtime is a zenoh peer
         let ovl_up = self.ovl_member.come_up(zenoh::config::WhatAmI::Peer);
         Ok(RunningRt {
+            delete_guard: DeleteGuard {
+                myrmic: self.myrmic.clone(),
+                name: self.name.clone(),
+            },
+            _ovl_up: ovl_up,
             stopped: self,
             zid,
-            _ovl_up: ovl_up,
         })
     }
 
@@ -743,17 +797,35 @@ where
 /// panics. This also happens after an explicit [`runtime::Running::delete`]; a runtime that is
 /// already gone counts as deleted. Delete the runtime explicitly when the test checks what happens
 /// after the delete.
+///
+/// The delete on drop is a guard of its own (`DeleteGuard`), not a `Drop` of this type, so that a
+/// transition can hand out the stopped handle it holds instead of a copy (see
+/// [`crate::runtime`'s design notes](crate::runtime#one-handle-per-runtime)).
 pub struct RunningRt<B>
 where
     B: MyrmicBackend,
 {
+    /// deletes the runtime when dropped; first, so the delete comes before the other fields go
+    delete_guard: DeleteGuard<B>,
     /// records the runtime as running in its overlay while it exists; dropped after the
-    /// runtime's delete in [`Drop::drop`], and before `stopped`, whose backend may hold the last
-    /// handle to the runtime's host, which the overlay reads while it counts the runtime running
+    /// runtime's delete, and before `stopped`, whose backend may hold the last handle to the
+    /// runtime's host, which the overlay reads while it counts the runtime running
     _ovl_up: overlay::UpGuard,
     /// what it was started from, handed back when it stops
     stopped: StoppedRt<B>,
     zid: zenoh::config::ZenohId,
+}
+
+/// Deletes a running runtime when dropped, best effort (see [`RunningRt`]). A field of its own
+/// rather than a `Drop` of [`RunningRt`]: that would keep a transition from moving the stopped
+/// handle out of the running one.
+struct DeleteGuard<B>
+where
+    B: MyrmicBackend,
+{
+    myrmic: Myrmic<B>,
+    /// the runtime's name, as its stopped handle has it
+    name: String,
 }
 
 impl<B> RunningRt<B>
@@ -765,6 +837,11 @@ where
         &self.stopped.name
     }
 
+    /// What the runtime logged so far, line by line (see [`StoppedRt::get_log`])
+    pub async fn get_log(&self) -> Vec<String> {
+        self.stopped.get_log().await
+    }
+
     /// End the runtime as a crash or a power loss would: it neither says goodbye to the swarm nor
     /// cleans up. Returns once the runtime is gone.
     ///
@@ -774,7 +851,7 @@ where
             .myrmic
             .run_local(&["runtimes", "delete", "--signal", "kill", self.get_name()])
             .await?;
-        Ok(self.stopped.clone())
+        Ok(self.into_stopped())
     }
 
     /// Turn the handle of a runtime that is already gone, e.g. because its host lost power, into a
@@ -783,7 +860,22 @@ where
     /// Call it once the target is reachable again: it drops the running handle, and the drop runs
     /// `myrmic runtimes delete` on the target, which then finds nothing left to delete.
     pub fn mark_lost(self) -> StoppedRt<B> {
-        self.stopped.clone()
+        self.into_stopped()
+    }
+
+    /// The stopped handle this one was started from, once the runtime is gone. Drops the rest in
+    /// the order of a drop of the whole handle: the delete first, which finds nothing left to
+    /// delete, then the overlay's record of the runtime as running.
+    fn into_stopped(self) -> StoppedRt<B> {
+        let RunningRt {
+            delete_guard,
+            _ovl_up: ovl_up,
+            stopped,
+            zid: _,
+        } = self;
+        drop(delete_guard);
+        drop(ovl_up);
+        stopped
     }
 
     /// Freeze the runtime, as a stalled machine would: it keeps its state and connections, but does
@@ -896,18 +988,17 @@ where
     /// run: myrmic runtimes delete; returns once the runtime has exited
     async fn delete(self) -> Result<StoppedRt<B>, Error> {
         self.stopped.myrmic.delete_runtime(self.get_name()).await?;
-        Ok(self.stopped.clone())
+        Ok(self.into_stopped())
     }
 }
 
-impl<B> Drop for RunningRt<B>
+impl<B> Drop for DeleteGuard<B>
 where
     B: MyrmicBackend,
 {
     fn drop(&mut self) {
-        let name = self.get_name();
+        let name = &self.name;
         match self
-            .stopped
             .myrmic
             .run_local_blocking(&["runtimes", "delete", name])
         {

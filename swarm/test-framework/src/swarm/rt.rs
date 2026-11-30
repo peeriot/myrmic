@@ -26,9 +26,11 @@
 //! [`RunningRt::stop_with`] covers all of them, whatever the kind can do, and the swarm needs to
 //! know nothing about the kinds beyond the [`crate::runtime`] traits. `stop_with` lends out the
 //! kind's handle only for the length of the transition and wraps the stopped handle it gets back,
-//! so the runtime stays the swarm's. A method that doesn't consume the handle (e.g. `resume`) is
-//! reached through `Deref`, so it doesn't wait for the swarm. A test that needs the swarm
-//! connected again afterwards calls [`Swarm::wait_until_connected`].
+//! so the runtime stays the swarm's. A method that doesn't consume the handle (e.g. `resume`, or
+//! reading a stopped runtime's log) is reached through `Deref`, so it doesn't wait for the swarm. A
+//! test that needs the swarm connected again afterwards calls [`Swarm::wait_until_connected`]. No
+//! kind's stopped handle is `Clone` ([`crate::runtime::Stopped`]), so `Deref` hands out no second
+//! handle of a swarm's runtime.
 
 use std::{future::Future, ops::Deref, sync::Arc};
 
@@ -44,7 +46,7 @@ use crate::{
 };
 
 /// A runtime of a [`Swarm`] that is not running: never started yet, or stopped. It holds the
-/// stopped handle of the runtime's own kind `S`.
+/// stopped handle of the runtime's own kind `S`, and dereferences to it.
 pub struct StoppedRt<S> {
     inner: S,
     entry: Arc<RuntimeEntry>,
@@ -106,6 +108,14 @@ where
 
     fn get_overlay_member(&self) -> &overlay::Member {
         self.inner.get_overlay_member()
+    }
+}
+
+impl<S> Deref for StoppedRt<S> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        &self.inner
     }
 }
 

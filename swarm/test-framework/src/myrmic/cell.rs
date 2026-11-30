@@ -70,6 +70,11 @@ where
         }
     }
 
+    /// the directory's path on the target
+    pub(super) fn get_path(&self) -> &Path {
+        &self.path
+    }
+
     /// Write `content` to the file `name` in this directory and return its path. A failure is
     /// broken test infrastructure and panics.
     pub(super) async fn write(&self, name: &str, content: &str) -> PathBuf {

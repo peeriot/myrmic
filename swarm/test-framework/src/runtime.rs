@@ -37,8 +37,8 @@
 //!   the same zid, and with `persistent` also the same database. A test can still change a kind's
 //!   stopped value before starting it again (e.g. switch it to `persistent`), but giving it
 //!   another name makes it a different runtime. A swarm's stopped handle can't be changed: it
-//!   doesn't hand out the kind's value, and the kinds' setters need to consume the value they
-//!   change.
+//!   hands out the kind's value only to read (through `Deref`), and the kinds' setters need to
+//!   consume the value they change.
 //! - Dropping a running runtime deletes it, best effort, so a failing test leaves nothing running.
 //!   Dropping a stopped runtime does nothing. A test only deletes a runtime explicitly when it
 //!   checks what happens after the delete.
@@ -77,6 +77,31 @@
 //! `runtimes start` options ([`crate::myrmic::StoppedRt`]), and the running type keeps those
 //! options next to the zid ([`crate::myrmic::RunningRt`]).
 //!
+//! ## One handle per runtime
+//!
+//! A runtime has exactly one handle at any time, which passes from state to state: a transition
+//! consumes it and returns it in the other state. So neither state's type is `Clone`, and the
+//! [`Stopped`] trait says so for every kind (Rust can't forbid a trait's types to be `Clone`).
+//! A second handle of the same runtime could start it behind the back of whatever holds the first.
+//! A swarm, for example, checks every start of its runtimes (it records the zid and waits until it
+//! is connected again); a start through a copy would skip both, and the swarm would take a running
+//! runtime for a stopped one.
+//!
+//! That rule is also what lets the swarm's handles dereference to the kind's handles
+//! ([`crate::swarm::StoppedRt`], [`crate::swarm::RunningRt`]), so that a test calls the kind's
+//! own methods directly (`rt.pause()`, `rt.get_log()`). Through the reference a test can read and
+//! call everything that doesn't consume the handle, but can't take the handle out of the swarm: it
+//! can't move out of a reference, and it can't copy what isn't `Clone`.
+//!
+//! Handing the stopped value out of the running one, when the runtime stops, needs the running
+//! type to have no `Drop` of its own: Rust doesn't let a value with a `Drop` be taken apart. So a
+//! kind that deletes its runtime when the running handle is dropped keeps that in a field of its
+//! own, a guard (the CLI runtime's is in [`crate::myrmic::RunningRt`]). A transition then takes the
+//! running value apart: it drops the guard and the rest in the order a drop of the whole value
+//! would, and returns the stopped value.
+//!
+//! ## Send and Sync
+//!
 //! Handles are `Send + Sync`: tests hold them across awaits on a multi-threaded runtime, and the
 //! handles of a swarm share its state with the swarm (see [`crate::swarm`]).
 //!
@@ -91,6 +116,10 @@ use zenoh::config::ZenohId;
 use crate::overlay;
 
 /// A runtime that is not running: never started yet, or stopped.
+///
+/// A stopped handle must not be `Clone`: it is the one handle of its runtime, and a clone would be
+/// a second one, which could start the runtime behind the back of whatever holds the first (e.g. a
+/// swarm, whose handles dereference to the kind's).
 pub trait Stopped: Sized + Send + Sync {
     /// what a failed transition of this kind of runtime reports, in either state
     type Error;

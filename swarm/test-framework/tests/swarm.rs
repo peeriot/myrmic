@@ -94,6 +94,26 @@ async fn a_killed_runtime_restarts_under_the_same_zid() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A runtime's log outlives it: after a kill, its stopped handle still reads what it logged.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_runtimes_log_stays_readable() -> anyhow::Result<()> {
+    /// what every runtime logs at info level when it starts (`swarm/src/lib.rs`)
+    const STARTED: &str = "Session created";
+
+    let group = Overlay::new(&World::local()).new_multicast_group();
+    let swarm = Swarm::new(&group).await;
+    let runtime = swarm.add(swarm.get_myrmic().runtime());
+    start_runtimes!(swarm; runtime);
+
+    let runtime = runtime.stop_with(|rt| rt.kill()).await?;
+    let log = runtime.get_log().await;
+    anyhow::ensure!(
+        log.iter().any(|line| line.contains(STARTED)),
+        "the killed runtime's log lacks `{STARTED}`: {log:?}"
+    );
+    Ok(())
+}
+
 /// A runtime moved to a group of its own comes back cut off: the swarm's runtimes no longer
 /// reach it, and it reaches none of them.
 #[tokio::test(flavor = "multi_thread")]
