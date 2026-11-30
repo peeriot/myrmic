@@ -1,17 +1,18 @@
 //! What CLI runtimes log, read from the files they log into.
 //!
-//! Every runtime the framework starts logs into a file of its own on its host, one JSON object per
-//! line: a [`Handle`] says where, and the runtime's handle hands one out
+//! Every CLI runtime the framework starts logs into a file of its own on its host, one JSON object
+//! per line: a [`Handle`] says where, and the runtime's handle hands one out
 //! ([`crate::myrmic::StoppedRt::get_log`], in either state). Every run of the runtime from one
 //! handle logs into the same file, and the file outlives the runtime: after a kill, it holds
 //! everything up to the kill. The files depend neither on the network nor on the db, so they also
 //! hold what a runtime logged while it was cut off or frozen.
 //!
 //! A test that waits for what the runtimes log from now on follows their logs with a [`Cursor`],
-//! which hands out each new [`Line`] once, in the order the lines were logged. Besides what every
-//! line has, a line carries the fields its log call added ([`Line::get_field`]). A cell's lines
-//! carry the cell's SRI (`sri`), so a test follows a cell by the lines with its SRI, in whichever
-//! runtime's log they are.
+//! which hands out each new [`Line`] once, ordered by the time each runtime's clock gave it: the
+//! order the lines were logged, unless the hosts' clocks differ (e.g. after
+//! [`crate::host::Docker::skew_clock`]). Besides what every line has, a line carries the fields its
+//! log call added ([`Line::get_field`]). A cell's lines carry the cell's SRI (`sri`), so a test
+//! follows a cell by the lines with its SRI, in whichever runtime's log they are.
 //!
 //! ```ignore
 //! let mut cursor = log::Cursor::start([a.get_log(), b.get_log()]).await;
@@ -52,8 +53,8 @@ where
     runtime: String,
 }
 
-/// A position in the lines of one or more runtimes' logs, merged in the order the lines were
-/// logged: it hands out every line logged after it started, once. See [the module docs](self).
+/// A position in the lines of one or more runtimes' logs, merged by the time each runtime's clock
+/// gave them: it hands out every line logged after it started, once. See [the module docs](self).
 pub struct Cursor<B>
 where
     B: MyrmicBackend,

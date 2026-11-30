@@ -453,8 +453,9 @@ where
         self
     }
 
-    /// `--name`; defaults to a random UUID. Set a fixed name for a runtime that is started again
-    /// under the same identity (restarts, rack hosts).
+    /// `--name`; defaults to a random UUID. The handle keeps its name, so starting it again brings
+    /// back the same runtime either way. Set a fixed name where something else names the runtime,
+    /// e.g. a rack host's runtime named after its node.
     pub fn name(mut self, name: &str) -> Self {
         name.clone_into(&mut self.name);
         self

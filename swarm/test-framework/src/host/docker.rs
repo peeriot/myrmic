@@ -81,7 +81,7 @@ struct PeerRules {
     counting: HashSet<Id>,
 }
 
-/// Where a runtime in a container keeps its data, i.e. its database and logs: the CLI's data
+/// Where a runtime in a container keeps its data, i.e. its database: the CLI's data
 /// directory when it runs as root (`$HOME/.local/share/myrmic`).
 const DOCKER_DATA_DIR: &str = "/root/.local/share/myrmic";
 

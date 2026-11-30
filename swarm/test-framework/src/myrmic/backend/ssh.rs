@@ -25,7 +25,7 @@ pub struct Ssh {
 /// directories there.
 struct Isolation {
     host: host::Ssh,
-    /// `XDG_DATA_HOME` on the host (runtime identities, databases, logs), on its disk, so a
+    /// `XDG_DATA_HOME` on the host (runtime identities, databases), on its disk, so a
     /// runtime keeps its data across a reboot of the host
     data_dir: String,
     /// `XDG_RUNTIME_DIR` on the host, holding the pid files that `runtimes list` and `delete` read.

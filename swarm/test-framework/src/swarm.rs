@@ -169,8 +169,8 @@ impl Swarm {
             "the runtime is not a member of the swarm's overlay"
         );
         let mut entries = self.shared.entries.lock().expect("not poisoned");
-        // one runtime, one entry: a second handle of the same runtime (e.g. a clone of a CLI
-        // runtime's stopped handle) would make the swarm expect the runtime twice in the status
+        // one runtime, one entry: adding the same member twice would make the swarm expect the
+        // runtime twice in the status
         assert!(
             entries.iter().all(|entry| entry.member != member),
             "{member:?} was added twice"

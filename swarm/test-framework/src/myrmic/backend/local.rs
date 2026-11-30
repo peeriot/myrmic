@@ -7,7 +7,7 @@ use crate::host;
 /// of their own (see [`crate::host::Local::myrmic_isolated`]).
 #[derive(Clone)]
 pub struct Local {
-    /// Holds `data/` (`XDG_DATA_HOME`: runtime identities, databases, logs) and `run/`
+    /// Holds `data/` (`XDG_DATA_HOME`: runtime identities, databases) and `run/`
     /// (`XDG_RUNTIME_DIR`: the pid files that `runtimes list` and `delete` read). The clones share
     /// it, so it lives as long as any runtime or cell handle that may still need it for cleanup.
     dir: Arc<tempfile::TempDir>,

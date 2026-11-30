@@ -8,9 +8,10 @@
 //! ```ignore
 //! let binaries = cell::Binaries::build("cells/counter").await;
 //! let class = swarm.register(&binaries).await?;
+//! let mut cells = vec![]; // dropping a deployed cell's handle deletes the cell
 //! for i in 0..100 {
 //!     let sri = cell_protocol::Sri::of_path(&format!("counter/{i}"))?;
-//!     swarm.deploy(&class, sri, &["gpu"], None).await?;
+//!     cells.push(swarm.deploy(&class, sri, &["gpu"], None).await?);
 //! }
 //! ```
 //!

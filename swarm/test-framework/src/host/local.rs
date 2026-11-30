@@ -51,7 +51,7 @@ pub struct Local;
 impl Local {
     /// The CLI on this machine, attached by `attachment`, running the locally built `myrmic` binary
     /// (see [`crate::resolve_binary!`]). The CLI keeps its state in directories of its own (runtime
-    /// identities, databases, pid files, logs), which are removed with the last clone of the shim.
+    /// identities, databases, pid files), which are removed with the last clone of the shim.
     /// A runtime's identity is its name within those directories. So tests that give their runtimes
     /// the same names can run in parallel, and nothing piles up in the machine's own directories.
     pub fn myrmic_isolated(

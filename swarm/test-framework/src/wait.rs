@@ -86,7 +86,10 @@ pub async fn check_throughout<E>(
 /// Assert that an async condition becomes true within a timeout.
 ///
 /// ```ignore
-/// assert_eventually!(Duration::from_secs(10), myrmic.is_sri_deployed(&sri).await);
+/// assert_eventually!(
+///     Duration::from_secs(10),
+///     matches!(myrmic.is_sri_deployed(&sri).await, Ok(true))
+/// );
 /// ```
 #[macro_export]
 macro_rules! assert_eventually {
