@@ -359,11 +359,11 @@ fn get_lan_address() -> anyhow::Result<Ipv4Addr> {
 async fn device_reaches_runtime_at(ip: Ipv4Addr) -> anyhow::Result<()> {
     let overlay = Overlay::new(&World::local());
     let runtime = in_process::StoppedRt::new(&overlay.new_multicast_group());
-    let address = SocketAddrV4::new(ip, free_port()?.get());
-    overlay.set_device_address(&runtime, address);
+    let port = free_port()?;
+    overlay.set_device_address(&runtime, ip, port);
     let runtime = runtime.start().await?;
 
-    wait_until_answers_at(address, runtime.get_zid()).await
+    wait_until_answers_at(SocketAddrV4::new(ip, port.get()), runtime.get_zid()).await
 }
 
 /// Wait until the runtime `zid` answers a zenoh client that dials `address` from outside the

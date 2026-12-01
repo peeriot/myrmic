@@ -25,8 +25,8 @@
 //!   session, its CLI and a swarm attach in the same two ways.
 //! - [`Overlay::new_multicast_group`] returns a group that no other overlay uses. So runtimes of
 //!   different overlays, e.g. of tests that run in parallel, never see each other.
-//! - [`Overlay::set_group`] moves a member to another group, e.g. so that a runtime comes back
-//!   cut off from the others. The move takes effect when the member starts the next time.
+//! - [`Overlay::set_group`] moves a stopped runtime to another group, e.g. so that it comes back
+//!   cut off from the others. The move takes effect when the runtime starts the next time.
 //! - [`Overlay::set_device_address`] sets the address at which a device outside the framework
 //!   dials a member on the test's machine, e.g. an embedded runtime whose firmware has the address
 //!   built in.
@@ -55,7 +55,7 @@
 
 use std::{
     collections::HashSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -182,38 +182,32 @@ impl Overlay {
         Attachment::ConnectTo(target)
     }
 
-    /// Move the member `member` to `group`, a group of this overlay. From its next start on, the
-    /// member scouts on `group`, e.g. on a group nobody else is on, so that it comes back cut off
-    /// from the others. A member that is up only moves when it starts again.
-    pub fn set_group(&self, member: impl Into<Member>, group: &MulticastGroup) {
-        let member = member.into();
+    /// Move the stopped runtime `rt` to `group`, a group of this overlay. From its next start on,
+    /// the runtime scouts on `group`, e.g. on a group nobody else is on, so that it comes back cut
+    /// off from the others. Only a stopped runtime moves: the overlay would otherwise expect the
+    /// links of a group the running runtime isn't on.
+    pub fn set_group(&self, rt: &impl rt::Stopped, group: &MulticastGroup) {
         assert!(
             Arc::ptr_eq(&group.overlay.shared, &self.shared),
             "the group belongs to another overlay"
         );
-        let index = self.index_of(&member);
+        let index = self.index_of(rt.get_overlay_member());
         self.lock().members[index].group = Some(group.id);
     }
 
-    /// A device outside the framework reaches the member `member` by dialling `reached_at`, e.g. an
-    /// embedded runtime whose firmware has the address built in. `member` must run on the test's
-    /// machine. From its next start on, it listens on `reached_at`'s port at the machine's address
-    /// towards `reached_at`'s IP, besides its other addresses (see [the module docs](self)): that
-    /// IP itself if it is one of the machine's own, or, in a container whose port the machine
-    /// forwards from that IP, the container's address. The members that connect to it dial that
-    /// port from their own next start on; the overlay's own connects work with any port.
-    pub fn set_device_address(&self, member: impl Into<Member>, reached_at: SocketAddrV4) {
-        let port = NonZeroU16::new(reached_at.port()).expect("a device dials no port 0");
-        let index = self.index_of(&member.into());
+    /// A device outside the framework reaches the stopped runtime `rt` by dialling `ip` at `port`,
+    /// e.g. an embedded runtime whose firmware has the address built in. Only a runtime on the
+    /// test's machine can be reached this way. From its next start on, it listens on `port` at
+    /// the machine's address towards `ip`, besides its other addresses (see [the module
+    /// docs](self)): `ip` itself if it is one of the machine's own, or, in a container whose port
+    /// the machine forwards from `ip`, the container's address. The members that connect to it
+    /// dial `port` from their own next start on; the overlay's own connects work with any port.
+    pub fn set_device_address(&self, rt: &impl rt::OnTestMachine, ip: Ipv4Addr, port: NonZeroU16) {
+        let index = self.index_of(rt.get_overlay_member());
         let mut state = self.lock();
         let member = &mut state.members[index];
-        assert!(
-            member.host == host::get_local_id(),
-            "only a member on the test's machine listens for devices, not one on {:?}",
-            member.host
-        );
         member.listen_port = Some(port);
-        member.reached_at = Some(*reached_at.ip());
+        member.reached_at = Some(ip);
     }
 
     /// Whether the members `a` and `b` are linked: directly, by a shared group or a connect, or by

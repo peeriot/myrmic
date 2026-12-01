@@ -878,6 +878,8 @@ impl<S> RunningRt<Docker<S>> {
     }
 }
 
+impl rt::OnTestMachine for StoppedRt<Local> {}
+
 impl<B> rt::Running for RunningRt<B>
 where
     B: MyrmicBackend,

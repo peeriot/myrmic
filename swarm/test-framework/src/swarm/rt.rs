@@ -203,6 +203,10 @@ pub trait Running: Sized + Send + Sync {
     fn delete(self) -> impl Future<Output = Result<Self::Stopped, Self::Error>> + Send;
 }
 
+/// A stopped runtime whose kind always runs it on the test's machine: a node in the test process,
+/// or a runtime of `myrmic runtimes start` there ([`crate::myrmic::Local`]).
+pub trait OnTestMachine: Stopped {}
+
 /// A runtime of a [`Swarm`]: the swarm's handle around the handle `R` of the runtime's own kind,
 /// in either state. It is stopped when `R` is a [`Stopped`] handle and running when `R` is a
 /// [`Running`] one, and dereferences to `R`. Dropping a running one drops `R`, which deletes the
@@ -270,6 +274,8 @@ where
         self.inner.get_overlay_member()
     }
 }
+
+impl<S> OnTestMachine for Rt<S> where S: OnTestMachine<Error: From<Timeout>> {}
 
 impl<R> Rt<R>
 where
