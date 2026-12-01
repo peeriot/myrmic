@@ -309,15 +309,18 @@ async fn a_volume_hosts_data_does_not_count_as_its_memory() -> anyhow::Result<()
     let host = host_set.new_volume_host().await;
 
     host.set_memory_limit(64 * MIB).await;
+    // Written data counts as the host's memory while it waits in the page cache to be written
+    // out, so each block goes to disk before the next: on a slow disk, a plain write piles up
+    // more than the limit and is killed.
     let written = run_sh(
         &host,
-        r#"head -c 200000000 /dev/zero > "$1/data" && sync"#,
+        r#"dd if=/dev/zero of="$1/data" bs=8M count=25 oflag=dsync"#,
         &[DATA_DIR],
     )
     .await?;
     anyhow::ensure!(
         written.status.success(),
-        "writing 200 MB on a volume host limited to 64 MiB failed: {written:?}"
+        "writing 200 MiB on a volume host limited to 64 MiB failed: {written:?}"
     );
     Ok(())
 }
