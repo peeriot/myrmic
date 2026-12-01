@@ -199,6 +199,8 @@ impl RunningRt {
     }
 }
 
+impl rt::OnTestMachine for StoppedRt {}
+
 impl rt::Running for RunningRt {
     type Error = anyhow::Error;
 
