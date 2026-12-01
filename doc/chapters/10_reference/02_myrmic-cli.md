@@ -50,6 +50,7 @@ Below is the full list of `myrmic` commands, each with a dedicated reference pag
 - [`deploy`](02_myrmic-cli/05_deploy.md) - Deploy cells, application suites, or bridges.
 - [`cells status`](02_myrmic-cli/06_cells/01_status.md) - List or inspect deployed cells. Aliases: `cell`
 - [`cells teardown`](02_myrmic-cli/06_cells/02_teardown.md) - Tear down a deployed cell.
+- [`cells dead-letters`](02_myrmic-cli/06_cells/04_dead-letters.md) - List or inspect the messages a cell could not process.
 - [`cells classes list`](02_myrmic-cli/06_cells/03_classes/01_list.md) - List registered cell classes. Aliases: `class`
 - [`cells classes add`](02_myrmic-cli/06_cells/03_classes/02_add.md) - Register a cell class.
 - [`cells classes delete`](02_myrmic-cli/06_cells/03_classes/03_delete.md) - Remove a cell class. Aliases: `remove`, `rm`
