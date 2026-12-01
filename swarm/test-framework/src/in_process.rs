@@ -34,6 +34,7 @@
 //!   execution methods take the plugin's config, the type the node library reads that plugin's
 //!   section of a config file into. The db plugin has no such method: its config can put the
 //!   database in a directory, which an in-process node doesn't support (see the design notes).
+//!   [`StoppedRt::db_gc_interval`] sets the one db setting a test needs, its GC interval.
 //! - [`StoppedRt::new`] picks a random zid, and the node keeps it, so starting it again brings
 //!   back the same node. [`StoppedRt::zid`] sets a zid of the test's choice, for tests where the
 //!   zid itself matters (an orchestrator's zid is its priority for leadership).
@@ -68,6 +69,8 @@
 //! plugin tasks have ended, because their handles are private to the node library. With an
 //! in-memory database, nothing depends on them having ended.
 
+use std::time::Duration;
+
 use zenoh::config::{WhatAmI, ZenohId};
 
 use crate::{host, overlay, swarm::rt};
@@ -81,6 +84,8 @@ pub struct StoppedRt {
     /// the orchestration plugin's config, if the node runs it
     orchestration: Option<swarm::OrchestrationConfig>,
     db: bool,
+    /// the db's GC interval, if not the db's default
+    db_gc_interval: Option<Duration>,
     /// the execution plugin's config, if the node runs it
     execution: Option<sorg_common::ExecConfig>,
     /// a peer, unless [`Self::router_mode`] made it a router
@@ -98,6 +103,7 @@ impl StoppedRt {
             ovl_member: attachment.add_member(host::get_local_id()),
             orchestration: None,
             db: false,
+            db_gc_interval: None,
             execution: None,
             mode: WhatAmI::Peer,
         }
@@ -129,6 +135,14 @@ impl StoppedRt {
         self
     }
 
+    /// Run the db's GC every `interval`, e.g. to see data expire within a test; implies
+    /// [`Self::db`].
+    pub fn db_gc_interval(mut self, interval: Duration) -> Self {
+        self.db = true;
+        self.db_gc_interval = Some(interval);
+        self
+    }
+
     /// run the execution plugin with `execution`
     pub fn execution(mut self, execution: sorg_common::ExecConfig) -> Self {
         self.execution = Some(execution);
@@ -148,7 +162,11 @@ impl StoppedRt {
             .set_id(Some(self.zid))
             .expect("setting a zenoh id cannot fail");
         config.plugins.orchestration.clone_from(&self.orchestration);
-        config.plugins.db = self.db.then(Default::default);
+        config.plugins.db = self.db.then(|| {
+            let mut db = swarm::DbConfig::default();
+            db.store.gc_interval = self.db_gc_interval;
+            db
+        });
         config.plugins.execution.clone_from(&self.execution);
         config
             .zenoh
