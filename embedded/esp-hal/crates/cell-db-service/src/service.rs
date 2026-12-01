@@ -260,7 +260,22 @@ pub async fn service(
             }
             Either6::First(Either::Second(())) => {
                 if let Some(pending) = pending_deploy.take() {
-                    deploy::run_pending(&client, pending, wasm_transfer, &mut watched).await;
+                    let mut lease = deploy::LeaseRenewal {
+                        zid,
+                        ttl: node_lease_ttl,
+                        interval: node_lease_renewal_interval,
+                        wall_time,
+                        next: &mut next_lease_renewal,
+                    };
+                    deploy::run_pending(
+                        &client,
+                        pending,
+                        wasm_transfer,
+                        &mut watched,
+                        &mut awaiting_deletion_confirmation,
+                        &mut lease,
+                    )
+                    .await;
                 }
             }
             Either6::Second(db_client_req) => {

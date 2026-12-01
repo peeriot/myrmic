@@ -2,6 +2,7 @@ use alloc::borrow::ToOwned;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
+use core::pin::pin;
 
 use cell_protocol::{
     BlobHash, DEPLOYMENT_RESPONSES_TABLE, DEPLOYMENT_TABLE, DeploymentCommand,
@@ -13,7 +14,7 @@ use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use myrmic_common::cells::Command;
 use portable_atomic_util::Arc;
 use wasm_storage::__reexports::postcard;
@@ -23,6 +24,8 @@ use zenoh_result::zerror;
 
 use wasm_runtime::{TransferReply, WasmTransfer};
 
+use crate::myrmic;
+
 /// Error encountered during deployment
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DeployError {
@@ -30,6 +33,8 @@ pub(crate) enum DeployError {
     ModuleNotFound,
     #[error("AOT module is too large to store ({0} bytes)")]
     ModuleTooLarge(u64),
+    #[error("Received an invalid or unexpected module chunk")]
+    InvalidChunk,
     #[error("Db operation timed out")]
     DbTimedOut,
     #[error("Db unreachable: {0}")]
@@ -43,6 +48,31 @@ pub(crate) struct PendingDeploy {
     payload: Option<Vec<u8>>,
     gen_id: cell_protocol::Gen,
     lineage: cell_protocol::SpawnLineage,
+}
+
+/// Keeps this node's lease alive while the service loop is busy with a deployment.
+///
+/// Shares the loop's renewal schedule, so the loop picks up where the deployment left off.
+pub(crate) struct LeaseRenewal<'a> {
+    pub(crate) zid: ZenohIdProto,
+    pub(crate) ttl: core::time::Duration,
+    pub(crate) interval: Duration,
+    pub(crate) wall_time: fn() -> Option<core::time::Duration>,
+    pub(crate) next: &'a mut Instant,
+}
+
+impl LeaseRenewal<'_> {
+    /// Renews the lease and schedules the next renewal. Runs to completion, as a renewal
+    /// dropped mid-write leaves its transaction open.
+    async fn renew(&mut self, client: &Client) {
+        let renewed = myrmic::renew_node_lease(client, self.zid, self.ttl, self.wall_time).await;
+        *self.next = Instant::now()
+            + if renewed {
+                self.interval
+            } else {
+                myrmic::LEASE_RETRY_PERIOD
+            };
+    }
 }
 
 /// Resolves once the runtime can take a module; re-asserts the stop, as loading a cell clears it.
@@ -59,6 +89,8 @@ pub(crate) async fn run_pending(
     pending: PendingDeploy,
     wasm_transfer: Sender<'static, CriticalSectionRawMutex, WasmTransfer, 1>,
     watched: &mut Option<cell_protocol::supervision::WatchedCell>,
+    awaiting_deletion_confirmation: &mut bool,
+    lease: &mut LeaseRenewal<'_>,
 ) {
     let PendingDeploy {
         sri,
@@ -74,8 +106,31 @@ pub(crate) async fn run_pending(
         gen_id,
         lineage: lineage.clone(),
     });
-    if let Err(e) = deploy(client, sri, module, payload, gen_id, lineage, wasm_transfer).await {
+    // The runtime is idle, so the previous cell's deletion was handled; a flag still set is stale
+    // and would terminate this deploy. A `Delete` read from here on is the initialisation window.
+    *awaiting_deletion_confirmation = false;
+    let zid = lease.zid;
+    confirm_deployment(client, zid, DeploymentConfirmation::Downloading { sri }).await;
+    if let Err(e) = deploy(
+        client,
+        sri,
+        module,
+        payload,
+        gen_id,
+        lineage,
+        wasm_transfer,
+        lease,
+    )
+    .await
+    {
         log::error!("[db-client] Failed to deploy; {e}");
+        // Nothing is running; there is nothing to fence.
+        *watched = None;
+        let confirmation = DeploymentConfirmation::Deployed {
+            failure: Some(e.to_string()),
+            sri,
+        };
+        confirm_deployment(client, zid, confirmation).await;
     }
 }
 
@@ -161,8 +216,13 @@ pub(crate) async fn handle(
             DeploymentCommand::Delete { sri: requested_sri } => {
                 // A deploy that never ran is deleted by dropping it.
                 let cancelled = pending.take_if(|p| p.sri == requested_sri).is_some();
+                let initialising = watched.is_some_and(|w| w.sri == requested_sri)
+                    && cell.is_none_or(|(current_sri, _)| current_sri != &requested_sri);
 
-                if let Some((current_sri, _)) = cell
+                if initialising {
+                    // Downloading or initialising: answered once the cell reports back
+                    *awaiting_deletion_confirmation = true;
+                } else if let Some((current_sri, _)) = cell
                     && (current_sri == &requested_sri || !cancelled)
                 {
                     // We have a running cell
@@ -208,6 +268,10 @@ pub(crate) struct Module {
 /// even though the size read moments earlier succeeded. A fresh attempt then finds the db, so
 /// retry a few times inside the orchestrator's deploy window instead of failing the deployment on
 /// the first transient miss. Only transient errors are retried; a bad/absent module fails fast.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the whole deployment context, threaded from the one service loop that owns it"
+)]
 pub(crate) async fn deploy(
     client: &Client,
     sri: Sri,
@@ -216,6 +280,7 @@ pub(crate) async fn deploy(
     gen_id: cell_protocol::Gen,
     lineage: cell_protocol::SpawnLineage,
     wasm_transfer: Sender<'static, CriticalSectionRawMutex, WasmTransfer, 1>,
+    lease: &mut LeaseRenewal<'_>,
 ) -> Result<(), DeployError> {
     const MAX_ATTEMPTS: u32 = 3;
     let mut attempt = 1;
@@ -228,6 +293,7 @@ pub(crate) async fn deploy(
             gen_id,
             lineage.clone(),
             wasm_transfer,
+            lease,
         )
         .await
         {
@@ -248,6 +314,10 @@ pub(crate) async fn deploy(
 }
 
 /// A single deploy attempt: size the module, then stream it into flash.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the whole deployment context, threaded from the one service loop that owns it"
+)]
 async fn deploy_once(
     client: &Client,
     sri: Sri,
@@ -256,6 +326,7 @@ async fn deploy_once(
     gen_id: cell_protocol::Gen,
     lineage: cell_protocol::SpawnLineage,
     wasm_transfer: Sender<'static, CriticalSectionRawMutex, WasmTransfer, 1>,
+    lease: &mut LeaseRenewal<'_>,
 ) -> Result<(), DeployError> {
     log::info!("[db] Requesting AOT module size...");
     let len_to_transfer = start_transfer(
@@ -319,11 +390,11 @@ async fn deploy_once(
             .await
             .is_err()
             {
-                break;
+                return Ok(false);
             }
         }
 
-        Ok(())
+        Ok(true)
     });
 
     let stall = async {
@@ -333,8 +404,27 @@ async fn deploy_once(
         {}
     };
 
-    match select(fetch, stall).await {
-        Either::First(Ok(())) => Ok(()),
+    // Renewals run beside the transfer so a slow renewal never stalls its polling
+    let renewed = Signal::<CriticalSectionRawMutex, ()>::new();
+    renewed.signal(());
+    let mut renewals = pin!(async {
+        loop {
+            Timer::at(*lease.next).await;
+            renewed.reset();
+            lease.renew(client).await;
+            renewed.signal(());
+        }
+    });
+    let transfer = pin!(select(fetch, stall));
+    let Either::First(outcome) = select(transfer, renewals.as_mut()).await;
+    if !renewed.signaled() {
+        // A renewal dropped mid-write leaves its transaction open
+        select(renewals, renewed.wait()).await;
+    }
+    match outcome {
+        Either::First(Ok(true)) => Ok(()),
+        // The invalid chunk already aborted the transfer
+        Either::First(Ok(false)) => Err(DeployError::InvalidChunk),
         Either::First(Err(err)) => {
             wasm_transfer.send(WasmTransfer::Abort).await;
 

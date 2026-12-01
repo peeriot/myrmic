@@ -107,6 +107,9 @@ pub enum TransferReply {
 static WAMR_DONE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// The item shape carried (as a raw `Box` pointer) on the module queue.
+///
+/// A null data pointer means the stored module could not be loaded; it reaches the runtime as an
+/// empty slice.
 type ModuleItem = (
     *const u8,
     usize,
@@ -259,9 +262,14 @@ impl WamrContext {
         let ptr = unsafe { ptr_out.assume_init() };
         // safety: We own the Box now and there's no other pathway that takes ownership of this object
         let (data, len, sri, class, gen_id, lineage, payload) = unsafe { *Box::from_raw(ptr) };
-        // safety: This matches the signature of the Box that was sent
         (
-            unsafe { core::slice::from_raw_parts(data, len) },
+            if data.is_null() {
+                &[]
+            } else {
+                // safety: `data` is non-null (checked) and points to `len` bytes of `loaded`,
+                // which the runtime handler keeps alive until `WAMR_DONE` is signalled
+                unsafe { core::slice::from_raw_parts(data, len) }
+            },
             sri,
             class,
             gen_id,
@@ -401,35 +409,31 @@ pub async fn runtime_handler(
         }
 
         log::info!("Loading WASM module from storage");
-        if let Some((loaded_metadata, loaded_module)) = wasm_storage.load() {
-            log::info!("WASM module found. Loading into WAMR...");
-            metadata_on_device = Some(loaded_metadata);
-            let module_slice = loaded_module.slice();
-            let module = Box::into_raw(Box::new((
-                module_slice.as_ptr(),
-                module_slice.len(),
-                sri,
-                class,
-                gen_id,
-                lineage,
-                payload,
-            )));
-            // Send module to WAMR runtime (which will start it)
-            // safety: `module_queue` was created in `new()` with size_of::<*mut ModuleItem>(),
-            // so it stores only the raw pointer (pointer size is independent of the ModuleItem
-            // layout). We copy exactly that pointer here; `wait_for_module` reads it back as
-            // `*mut ModuleItem` and reconstructs the Box.
-            unsafe {
-                module_queue.send_to_back(core::ptr::addr_of!(module).cast(), None);
-            }
+        let loaded = wasm_storage.load();
+        metadata_on_device = loaded.as_ref().map(|(metadata, _)| metadata.clone());
+        let (module_ptr, module_len) =
+            loaded
+                .as_ref()
+                .map_or((core::ptr::null(), 0), |(_, module)| {
+                    let module_slice = module.slice();
 
-            // Wait for completion of WAMR before we can do anything else (e.g. load a new module)
-            WAMR_DONE.wait().await;
-            log::info!("WAMR runtime finished");
-        } else {
-            log::warn!("No WASM module found!");
-            metadata_on_device = None;
+                    (module_slice.as_ptr(), module_slice.len())
+                });
+        let module = Box::into_raw(Box::new((
+            module_ptr, module_len, sri, class, gen_id, lineage, payload,
+        )));
+        // Send module to WAMR runtime (which will start it)
+        // safety: `module_queue` was created in `new()` with size_of::<*mut ModuleItem>(),
+        // so it stores only the raw pointer (pointer size is independent of the ModuleItem
+        // layout). We copy exactly that pointer here; `wait_for_module` reads it back as
+        // `*mut ModuleItem` and reconstructs the Box.
+        unsafe {
+            module_queue.send_to_back(core::ptr::addr_of!(module).cast(), None);
         }
+
+        // Wait for completion of WAMR before we can do anything else (e.g. load a new module)
+        WAMR_DONE.wait().await;
+        log::info!("WAMR runtime finished");
     }
 }
 
@@ -501,7 +505,18 @@ extern "C" fn wamr_runtime(wamr_context_box: *mut c_void) {
     loop {
         log::info!("[WAMR] Waiting for WASM module");
         let (module_bytes, sri, class, gen_id, lineage, payload) = ctx.wait_for_module();
+        if module_bytes.is_empty() {
+            log::error!("[WAMR] No valid WASM module in storage");
+            send_request_and_wait(DbClient::ConfirmDeployment {
+                sri,
+                available_commands: vec![],
+                failure: Some("stored WASM module is missing or corrupt".to_string()),
+            });
+            WAMR_DONE.signal(());
+            continue;
+        }
         log::info!("[WAMR] Initializing runtime");
+        send_request_and_wait(DbClient::ConfirmInitializing { sri });
         let runtime = match WamrRuntime::init_with_module(
             module_bytes,
             &sri,
