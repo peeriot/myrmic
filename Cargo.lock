@@ -1215,6 +1215,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cell-dead-letter-logic"
+version = "0.7.1"
+dependencies = [
+ "myrmic-sdk",
+]
+
+[[package]]
 name = "cell-docs-counter"
 version = "0.7.1"
 dependencies = [

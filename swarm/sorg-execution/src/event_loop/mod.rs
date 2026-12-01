@@ -25,7 +25,9 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info};
 use zenoh::{Session, query::Query};
 
-use crate::{Result, wasm::WasmEnvironment};
+use crate::Result;
+use crate::wasm::WasmEnvironment;
+use crate::wasm::cell::state::Attempts;
 
 mod cells;
 mod events;
@@ -100,6 +102,9 @@ struct Runtime {
     wasm_environment: WasmEnvironment,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
+    max_delivery_attempts: u32,
+    /// Delivery attempts per cell, kept across incarnations and dropped on undeploy.
+    attempts: HashMap<Sri, Attempts>,
     cells: HashMap<Sri, CellHandle>,
     events: Client<Event>,
     timing: sorg_common::supervision::SupervisionTiming,
@@ -150,6 +155,8 @@ impl Runtime {
             wasm_environment,
             mailbox_poll_interval: config.mailbox_poll_interval(),
             mailbox_batch_size: config.mailbox_batch_size(),
+            max_delivery_attempts: config.max_delivery_attempts(),
+            attempts: HashMap::new(),
             cells: HashMap::new(),
             events,
             timing,

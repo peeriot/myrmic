@@ -7,7 +7,7 @@ pub(crate) mod cell_task;
 mod observability;
 pub(crate) mod state;
 
-use cell_protocol::{BlobHash, Gen, Sri};
+use cell_protocol::{BlobHash, CellAttachment, Gen, Sri};
 use db_client::Session;
 use opentelemetry::trace::SpanContext;
 use sorg_common::{PoisonSnd, SpawnLineage, bail, custom_err};
@@ -28,7 +28,10 @@ use crate::{
     Result,
     wasm::{
         WasmEnvironment,
-        cell::{cell_task::CellRuntime, state::CellState},
+        cell::{
+            cell_task::{CellRuntime, Outcome},
+            state::{Attempts, CellState},
+        },
         module_load::{load_module_cell, load_wasm_binary_from_class},
     },
 };
@@ -93,7 +96,7 @@ pub(crate) struct CellCommand {
     pub cmd: Command,
     pub payload: Option<Vec<u8>>,
     pub origin: CommandOrigin,
-    pub ready: Option<tokio::sync::oneshot::Sender<()>>,
+    pub ready: Option<tokio::sync::oneshot::Sender<Outcome>>,
     /// Identity of the cell that issued this command, if it came from one.
     pub sender: Option<Uuid>,
 }
@@ -112,11 +115,13 @@ pub(crate) enum CommandOrigin {
     Local,
 }
 
+#[derive(Clone)]
 pub(crate) struct CellEvent {
     pub event: Event,
     pub payload: Vec<u8>,
-    /// Identity of the cell that published this event, if it came from one.
-    pub sender: Option<Uuid>,
+    /// Who published the event and how it is traced. Kept whole so a letter
+    /// built from a failed event carries what the mailbox delivered.
+    pub attachment: CellAttachment,
 }
 
 pub(crate) struct CellTimerTick {
@@ -140,6 +145,8 @@ pub(crate) async fn run_cell(
     arguments: Option<Vec<u8>>,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
+    max_delivery_attempts: u32,
+    attempts: Attempts,
 ) -> Result<(PoisonSnd, tokio::task::JoinHandle<Result<()>>)> {
     let event_handlers = event_handlers_from_cell_binary(&wasm_env.engine, session, class).await?;
 
@@ -151,6 +158,8 @@ pub(crate) async fn run_cell(
         event_handlers.clone(),
         mailbox_poll_interval,
         mailbox_batch_size,
+        max_delivery_attempts,
+        attempts,
     );
 
     // Every event handler the runtime discovered in the binary is subscribed
@@ -181,7 +190,16 @@ pub(crate) async fn run_cell(
 
     let (poison_snd, poison_rcv) = channel();
     let handle = tokio::spawn(
-        CellRuntime::new(instance, store, msg_rcv, sri, wasm_env.runner_fuel).run(poison_rcv),
+        CellRuntime::new(
+            instance,
+            store,
+            msg_rcv,
+            sri,
+            wasm_env.runner_fuel,
+            max_delivery_attempts,
+            mailbox_poll_interval,
+        )
+        .run(poison_rcv),
     );
 
     // Wait until the command queryable is live before reporting the cell as loaded.

@@ -19,7 +19,7 @@ use crate::{
     wasm::cell::{CellMessage, IncomingMessage},
 };
 
-pub(crate) use commands::DropHandle;
+pub(crate) use commands::{Attempts, DropHandle};
 pub(crate) use message_handler::CellMessageHandler;
 
 #[cfg(feature = "ble-linux")]
@@ -73,6 +73,10 @@ pub(crate) struct CellState {
 }
 
 impl CellState {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a cell's runtime settings are threaded through as is"
+    )]
     pub(crate) fn state_and_msg_rcv(
         sri: Sri,
         gen_id: Gen,
@@ -81,6 +85,8 @@ impl CellState {
         event_handlers: HashSet<String>,
         mailbox_poll_interval: std::time::Duration,
         mailbox_batch_size: usize,
+        max_delivery_attempts: u32,
+        attempts: Attempts,
     ) -> (Self, mpsc::Receiver<IncomingMessage>, oneshot::Receiver<()>) {
         let (msg_handler, msg_rcv, ready_rcv) = CellMessageHandler::new(
             session.clone(),
@@ -89,6 +95,8 @@ impl CellState {
             event_handlers,
             mailbox_poll_interval,
             mailbox_batch_size,
+            max_delivery_attempts,
+            attempts,
         );
         #[cfg(feature = "ble-linux")]
         let ble = CellBle::new(msg_handler.ble_sink());
