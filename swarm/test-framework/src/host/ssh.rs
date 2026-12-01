@@ -23,6 +23,13 @@ use crate::{
 /// doesn't answer at all, and a drop guard that tries to clean up on it shouldn't hang on it.
 const CONNECT_TIMEOUT_SECS: &str = "5";
 
+/// How often an SSH connection checks that the machine still answers, and after how many
+/// unanswered checks in a row it gives up: a machine that goes down during a command, e.g. one
+/// whose power was cut, would otherwise hang the command, and a drop guard with it, for as long
+/// as TCP takes to notice.
+const SERVER_ALIVE_INTERVAL_SECS: &str = "2";
+const SERVER_ALIVE_COUNT_MAX: &str = "3";
+
 /// How long a wait for a machine pauses between two attempts.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -39,7 +46,9 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 ///   container knows no hosts yet.
 ///
 /// It also fails instead of asking for a password (`BatchMode`), and gives up after a few seconds
-/// on a machine that doesn't answer (`ConnectTimeout`), e.g. one whose power was cut.
+/// on a machine that doesn't answer, e.g. one whose power was cut: before the connection is up
+/// (`ConnectTimeout`), and while a command runs on it (`ServerAliveInterval`,
+/// `ServerAliveCountMax`).
 #[derive(Clone)]
 pub struct Ssh {
     /// the SSH destination, e.g. `user@rack-node-1.example`: anything `ssh` accepts, including host
@@ -277,7 +286,11 @@ fn command_with_ssh_config(program: &str) -> std::process::Command {
     // fail instead of asking for a password, and instead of waiting for an unreachable machine
     command
         .args(["-o", "BatchMode=yes", "-o"])
-        .arg(format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"));
+        .arg(format!("ConnectTimeout={CONNECT_TIMEOUT_SECS}"))
+        .arg("-o")
+        .arg(format!("ServerAliveInterval={SERVER_ALIVE_INTERVAL_SECS}"))
+        .arg("-o")
+        .arg(format!("ServerAliveCountMax={SERVER_ALIVE_COUNT_MAX}"));
     if let Some(identity_file) = get_env("SSH_IDENTITY_FILE") {
         command.arg("-i").arg(identity_file);
     }
