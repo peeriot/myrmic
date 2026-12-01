@@ -1,6 +1,6 @@
 # Linux sensors-only pipeline fixture.
 # BME280 + VEML7700 sources + moving-average step + retained taps.
-# Used by linux-codegen snapshot test (SR-7).
+# Used by linux-codegen snapshot test.
 pipeline:
   id: linux-sensors
 

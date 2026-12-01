@@ -292,11 +292,11 @@ mod tests {
         );
     }
 
-    // ── Truncated / older-version frame (spec §4, workflow G4 "older inputs fail closed") ──
+    // --- Truncated / older-version frame ---
     //
     // A frame whose length prefix claims N bytes but the stream ends with fewer
-    // bytes is a truncated (older/partial) input.  The spec requires "fail closed":
-    // the framer must return an error, not silently decode a shorter value.
+    // bytes is a truncated (older/partial) input.  The framer must fail closed:
+    // it must return an error, not silently decode a shorter value.
 
     #[tokio::test]
     async fn truncated_frame_payload_fails_closed() {

@@ -3,7 +3,7 @@
 //! Drives a relay/output on the `out` pin (delegating to [`gpio_output_driver`]
 //! for the command path and its protective limits) and reads the device's real
 //! state from a separate `feedback` input pin. The status is a genuine read of
-//! an independent line — never inferred from the command write (SDS A1 / OUT-09):
+//! an independent line - never inferred from the command write:
 //! `apply` touches only the output; `read_status` touches only the input.
 
 #![cfg_attr(not(test), no_std)]

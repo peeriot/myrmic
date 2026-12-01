@@ -2,7 +2,7 @@
 # BME280 temperature drives a hysteresis-controlled relay (digital) and a
 # fan-curve-controlled fan (PWM). Both outlets are pipeline-driven (`input:`),
 # the only outlet kind supported on Linux until the outlet IPC path exists.
-# Used by linux-codegen snapshot test (SR-7).
+# Used by linux-codegen snapshot test.
 pipeline:
   id: linux-actuators
 

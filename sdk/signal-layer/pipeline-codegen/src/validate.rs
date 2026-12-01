@@ -443,7 +443,12 @@ pub fn validate_pipeline_against_manifest(
                 if bus_is_spi && pin_name == "cs" {
                     continue;
                 }
-                if !schema.requires.optional_pins.iter().any(|n| n == pin_name) {
+                if !schema
+                    .requires
+                    .optional_pins
+                    .iter()
+                    .any(|p| p.name == *pin_name)
+                {
                     errors.push(ValidationError::new(format!(
                         "device `{}`: pin `{pin_name}` is not declared in driver `{}`'s \
                          `optional_pins`",
@@ -538,7 +543,7 @@ pub fn validate_pipeline_against_manifest(
                 outlet.name
             )));
         }
-        // Single-writer (F1): at most one outlet may drive a given device.
+        // Single writer: at most one outlet may drive a given device.
         if !driven_devices.insert(outlet.device.as_str()) {
             errors.push(ValidationError::new(format!(
                 "outlet `{}`: device `{}` is already driven by another outlet \
@@ -1545,11 +1550,11 @@ devices:
     }
 
     fn driver_schema_with_optional_pins(pins: &[&str]) -> DriverSchema {
-        use crate::descriptor::Requires;
+        use crate::descriptor::{OptionalPin, Requires};
         DriverSchema {
             requires: Requires {
                 buses: vec![],
-                optional_pins: pins.iter().map(std::string::ToString::to_string).collect(),
+                optional_pins: pins.iter().map(|name| OptionalPin::input(*name)).collect(),
             },
             ..Default::default()
         }
@@ -2022,7 +2027,7 @@ devices:
         );
     }
 
-    // ── config value validation tests (F2, F3, F4, F5) ──────────────────────
+    // --- config value validation tests ---
 
     fn schema_with_hardware_field(rust_type: &str) -> DriverSchema {
         schema_with_hardware_field_and_default(rust_type, serde_yaml::Value::Number(0.into()))
@@ -2820,7 +2825,7 @@ devices:
     }
 
     fn hybrid_schema() -> DriverSchema {
-        use crate::descriptor::{DriverOutput, DriverWrite, OutputMode, Requires};
+        use crate::descriptor::{DriverOutput, DriverWrite, OptionalPin, OutputMode, Requires};
         DriverSchema {
             writes: Some(DriverWrite {
                 command_type: "DigitalState".into(),
@@ -2833,7 +2838,7 @@ devices:
             }],
             requires: Requires {
                 buses: vec![],
-                optional_pins: vec!["out".into(), "feedback".into()],
+                optional_pins: ["out", "feedback"].map(OptionalPin::input).to_vec(),
             },
             ..Default::default()
         }

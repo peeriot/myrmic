@@ -90,6 +90,12 @@ ignore = [
     # for zenoh-nano's own tests (its `tls` feature): enabling that feature anywhere else makes
     # this advisory real.
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via p256 0.13 (openidconnect, embedded-tls); only public data in shipped builds, see comment." },
+    # curve25519-dalek 4.1.3 miscomputes scalar multiplication only on its AVX-512 backend, which
+    # 4.x selects at runtime only when built with nightly on an avx512ifma/avx512vl CPU; the host
+    # workspace is pinned to stable. It is pulled only by ed25519-dalek 2 via embedded-tls 0.18,
+    # which is built only for zenoh-nano's own tests (its `tls` feature). embedded-tls 0.19 makes
+    # ed25519-dalek optional, but moves CA verification into the crypto provider.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via embedded-tls 0.18 (zenoh-nano tests only); AVX-512 backend needs nightly, host is pinned to stable." },
     # object 0.37/0.39 pin ruzstd ^0.8 (via espflash and backtrace); the fix is only in 0.9.1.
     { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.8 pinned by object via espflash/backtrace; host-only ELF/debuginfo decoding of our own binaries." },
     # Uncritical

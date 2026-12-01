@@ -1,23 +1,23 @@
-//! Socket-path resolution rule (spec §4):
+//! Socket-path resolution rule:
 //! Use `/run/peeriot/signal-layer.sock` if `/run/peeriot/` exists and is
 //! accessible and writable (via `libc::access`), else
 //! `$XDG_RUNTIME_DIR/peeriot-signal-layer.sock`.
 //!
-//! Fail-closed (S4): if neither `/run/peeriot` is usable nor `XDG_RUNTIME_DIR`
+//! Fails closed: if neither `/run/peeriot` is usable nor `XDG_RUNTIME_DIR`
 //! is set, return `None` rather than falling back to a world-writable `/tmp`
 //! path — `/tmp` as a socket location undermines filesystem-permission access
 //! control (the ONLY access control for this socket).
 
 use std::path::PathBuf;
 
-/// Resolve the default socket path per the spec §4 rule.
+/// Resolve the default socket path per the socket-path rule.
 ///
 /// Returns:
 /// - `Some("/run/peeriot/signal-layer.sock")` when `/run/peeriot/` exists
 ///   and is writable by the effective user.
 /// - `Some("$XDG_RUNTIME_DIR/peeriot-signal-layer.sock")` when
 ///   `XDG_RUNTIME_DIR` is set.
-/// - `None` when neither location is usable (S4: fail-closed; no /tmp
+/// - `None` when neither location is usable (fail closed; no /tmp
 ///   fallback that would be world-writable).
 pub fn default_socket_path() -> Option<PathBuf> {
     let primary = PathBuf::from("/run/peeriot");
@@ -45,12 +45,12 @@ fn is_accessible_and_writable(path: &std::path::Path) -> bool {
     rc == 0
 }
 
-// ── Unit tests for the socket-path resolution rule (SR-16) ───────────────────
+// --- Unit tests for the socket-path resolution rule ---
 //
-// Spec §4: "use /run/peeriot/signal-layer.sock if /run/peeriot/ exists and is
+// Rule: "use /run/peeriot/signal-layer.sock if /run/peeriot/ exists and is
 // writable, else $XDG_RUNTIME_DIR/peeriot-signal-layer.sock".
 //
-// S4: fail-closed — no /tmp fallback when XDG_RUNTIME_DIR is unset.
+// Fail closed: no /tmp fallback when XDG_RUNTIME_DIR is unset.
 //
 // We cannot assume /run/peeriot exists in CI, so we test the rule indirectly
 // using a function that accepts the existence/writable predicate as a parameter
@@ -69,11 +69,11 @@ mod tests {
         if primary_exists_and_writable {
             return Some(PathBuf::from("/run/peeriot/signal-layer.sock"));
         }
-        let base = xdg?; // S4: fail-closed — no /tmp fallback
+        let base = xdg?; // fail closed: no /tmp fallback
         Some(PathBuf::from(base).join("peeriot-signal-layer.sock"))
     }
 
-    /// SR-16 primary rule: when the primary dir exists and is writable, the path
+    /// Primary rule: when the primary dir exists and is writable, the path
     /// is `/run/peeriot/signal-layer.sock`.
     #[test]
     fn resolution_primary_path_when_run_peeriot_writable() {
@@ -90,7 +90,7 @@ mod tests {
         );
     }
 
-    /// SR-16 fallback rule: when primary dir is not writable, fall back to
+    /// Fallback rule: when primary dir is not writable, fall back to
     /// `$XDG_RUNTIME_DIR/peeriot-signal-layer.sock`.
     #[test]
     fn resolution_xdg_fallback_when_run_peeriot_not_available() {
@@ -108,14 +108,14 @@ mod tests {
         );
     }
 
-    /// S4: When `XDG_RUNTIME_DIR` is absent and /run/peeriot is not usable, the
+    /// When `XDG_RUNTIME_DIR` is absent and /run/peeriot is not usable, the
     /// function must return `None` — no fallback to /tmp.
     #[test]
     fn resolution_fails_closed_when_xdg_absent_and_no_primary() {
         let result = resolve_socket_path_for_test(false, None);
         assert!(
             result.is_none(),
-            "S4: when XDG_RUNTIME_DIR is absent and /run/peeriot is not usable, \
+            "when XDG_RUNTIME_DIR is absent and /run/peeriot is not usable, \
              must return None (fail-closed), not fall back to /tmp; got {result:?}"
         );
     }
@@ -137,7 +137,7 @@ mod tests {
 
     /// `default_socket_path()` returns `Some` with a path ending in either
     /// "signal-layer.sock" (primary) or "peeriot-signal-layer.sock" (fallback),
-    /// or `None` when neither location is usable (S4: fail-closed).
+    /// or `None` when neither location is usable (fail closed).
     /// This is a live call — result depends on /run/peeriot and `XDG_RUNTIME_DIR`.
     #[test]
     fn default_socket_path_returns_a_sock_file_or_none() {
@@ -153,7 +153,7 @@ mod tests {
                 );
             }
             None => {
-                // S4: fail-closed — acceptable when neither location is usable.
+                // Fail closed: acceptable when neither location is usable.
             }
         }
     }

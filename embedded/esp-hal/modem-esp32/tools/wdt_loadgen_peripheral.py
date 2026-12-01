@@ -5,7 +5,7 @@ Advertises a GATT server with a deliberately large service/characteristic table
 plus a few notifying characteristics. The ESP32 firmware (the `wdt-loadgen`
 cell) connects to it as central, discovers the whole table, and subscribes —
 driving the "active connection + heavy GATT discovery" worst case the watchdog
-timeouts must survive (SDS-FEAT-2026-HWD-001 constraint 6).
+timeouts must survive.
 
 Why a fat table: the firmware builds the discovery blob on the guest's WASM
 stack, so a bigger table squeezes the host heap available for the connection —

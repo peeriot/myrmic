@@ -1,5 +1,5 @@
 //! Orchestrator-side supervision: watches node leases and, as leader, runs
-//! row hygiene for dead nodes (spec §7). Level-triggered — every pass
+//! row hygiene for dead nodes. Level-triggered - every pass
 //! recomputes from db state, so an orchestrator that was down during a death
 //! acts on its next scan. Cells die individually: each is declared dead once
 //! its node has been silent past the cell's own deadline (default: the

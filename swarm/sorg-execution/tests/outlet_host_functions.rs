@@ -45,7 +45,7 @@ impl TapStore for EmptyTapStore {
 }
 
 /// One outlet `relay_cmd` (server handle 1, kind 0); the only payload it
-/// decodes is `OK_PAYLOAD` (stand-in for the OUT-08 typed-decode check).
+/// decodes is `OK_PAYLOAD` (stand-in for the typed-decode check).
 struct StubOutletStore;
 
 const OUTLET_NAME: &str = "relay_cmd";
@@ -223,7 +223,7 @@ async fn write_accepted_rejected_and_stale_handle() {
     let rejected = write_retained(&mut store, &instance, vh, &[0xFF, 0xFF]).await;
     assert_eq!(
         rejected, EINVAL,
-        "a refused payload must return EINVAL (OUT-08), matching the WAMR host"
+        "a refused payload must return EINVAL, matching the WAMR host"
     );
 
     let stale = write_retained(&mut store, &instance, 9999, OK_PAYLOAD).await;

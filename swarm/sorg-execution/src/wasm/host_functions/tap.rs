@@ -4,7 +4,7 @@
 //!
 //! All parameters are `i32` on the WASM side; pointer parameters are guest
 //! linear-memory offsets interpreted by the host.  A single `Arc<TapClient>` is
-//! captured per-linker at build time (D9) — there is no per-cell state.
+//! captured per-linker at build time - there is no per-cell state.
 //!
 //! Return-code semantics (matching WAMR / wasm-sdk):
 //!   ≥ 1     success (bytes written, or handle)
@@ -169,7 +169,7 @@ pub fn link_tap_functions<S: Send + 'static>(
     }
 
     // ── tap_drain_batch(handle: i32, buf_ptr: i32, buf_len: i32) -> i32 ──────
-    // Batch taps are a stub in v1 (D1): 0 for any well-formed call, -1 for a
+    // Batch taps are a stub in v1: 0 for any well-formed call, -1 for a
     // negative buf_len so length rejection is uniform across the tap ABI.
     {
         linker.func_wrap_async(
@@ -247,7 +247,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                                 {
                                     return EINVAL;
                                 }
-                                // Widen u8 → i32 deliberately (SR-10 / plan spec).
+                                // Widen u8 -> i32 deliberately.
                                 if write_guest_i32(
                                     &mut caller,
                                     out_kind_ptr as usize,

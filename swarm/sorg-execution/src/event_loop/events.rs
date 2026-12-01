@@ -17,6 +17,6 @@ pub enum Event {
     /// still-hosted sri replaces it with the successor's.
     CellExited(cell_protocol::Sri, cell_protocol::Gen),
     /// Periodic supervision tick: drain pending registry cleanup and run the
-    /// fencing verification pass (spec §3).
+    /// fencing verification pass.
     VerifyPass,
 }

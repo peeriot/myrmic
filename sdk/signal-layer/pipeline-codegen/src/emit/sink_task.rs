@@ -94,7 +94,8 @@ pub(crate) fn emit_sink_task(
     // `emit_board_peripherals`.
     let mut pin_params = TokenStream::new();
     let mut pin_args = TokenStream::new();
-    for pin_name in &driver_schema.requires.optional_pins {
+    for pin in &driver_schema.requires.optional_pins {
+        let pin_name = &pin.name;
         if !device.pins.contains_key(pin_name.as_str()) {
             bail!(
                 "outlet `{}`: device `{}` must wire the `{pin_name}` pin required by driver `{}`",
@@ -156,7 +157,7 @@ pub(crate) fn emit_sink_task(
     });
 
     // Read the device's real status back and publish it. Status comes ONLY from
-    // this read — never inferred from the command write (SDS A1 / OUT-09). Poll
+    // this read - never inferred from the command write. Poll
     // when the driver can read (has outputs) and something consumes it: status
     // taps, or an error tap that must surface read failures as ReadFailed.
     let poll_status =

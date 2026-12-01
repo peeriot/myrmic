@@ -1,13 +1,12 @@
-//! Validation tests for linux-codegen (SR-3a, SR-3b, SR-4, SR-19).
+//! Validation tests for linux-codegen.
 
 #![allow(clippy::doc_markdown)]
 //!
-//! SR-3a: ESP32 example pipeline YAML passes with no `--manifest` (structural
-//!        validation only).
-//! SR-3b: Same YAML + reference Linux manifest generates successfully.
-//! SR-4:  Manifest with a malformed `/dev/i2c-*` path fails with a named error.
-//! SR-19: Pipeline with a non-empty `outlets:` list fails with
-//!        "outlets are not yet supported on Linux".
+//! - The ESP32 example pipeline YAML passes with no `--manifest` (structural
+//!   validation only).
+//! - The same YAML plus the reference Linux manifest generates successfully.
+//! - A manifest with a malformed `/dev/i2c-*` path fails with a named error.
+//! - Outlet pipelines pass validation and generate.
 
 use std::path::PathBuf;
 
@@ -39,12 +38,12 @@ fn steps_root() -> PathBuf {
     repo_root().join("signal-modules/steps")
 }
 
-// ── SR-3a: structural validation only (no --manifest) ───────────────────────
+// --- structural validation only (no --manifest) ---
 
-/// SR-3a: The ESP32 sensors-only fixture YAML is a structurally valid pipeline
+/// The ESP32 sensors-only fixture YAML is a structurally valid pipeline
 /// (it parses and passes structural validation when no manifest is provided).
 #[test]
-fn sr3a_esp32_sensors_only_passes_structural_validation() {
+fn esp32_sensors_only_passes_structural_validation() {
     let pipeline_path =
         repo_root().join("sdk/signal-layer/esp-codegen/tests/fixtures/sensors-only.yaml");
     let yaml = std::fs::read_to_string(&pipeline_path)
@@ -52,29 +51,29 @@ fn sr3a_esp32_sensors_only_passes_structural_validation() {
     let result = validate_pipeline_only(&yaml);
     assert!(
         result.is_ok(),
-        "SR-3a: sensors-only YAML should pass structural validation, got: {:?}",
+        "sensors-only YAML should pass structural validation, got: {:?}",
         result.unwrap_err()
     );
 }
 
-/// SR-3a: The Linux sensors-only fixture YAML also passes structural validation.
+/// The Linux sensors-only fixture YAML also passes structural validation.
 #[test]
-fn sr3a_linux_sensors_only_passes_structural_validation() {
+fn linux_sensors_only_passes_structural_validation() {
     let pipeline_path = fixtures_dir().join("linux-sensors-only.yaml");
     let yaml = std::fs::read_to_string(&pipeline_path).expect("reading linux-sensors-only.yaml");
     let result = validate_pipeline_only(&yaml);
     assert!(
         result.is_ok(),
-        "SR-3a: linux-sensors-only.yaml should pass structural validation, got: {:?}",
+        "linux-sensors-only.yaml should pass structural validation, got: {:?}",
         result.unwrap_err()
     );
 }
 
-// ── SR-3b: full generation with manifest ────────────────────────────────────
+// --- full generation with manifest ---
 
-/// SR-3b: The Linux sensors-only fixture + reference manifest generates a crate.
+/// The Linux sensors-only fixture + reference manifest generates a crate.
 #[test]
-fn sr3b_linux_sensors_only_with_manifest_generates() {
+fn linux_sensors_only_with_manifest_generates() {
     let pipeline_path = fixtures_dir().join("linux-sensors-only.yaml");
     let manifest_path = fixtures_dir().join("linux-manifest.yaml");
 
@@ -86,7 +85,7 @@ fn sr3b_linux_sensors_only_with_manifest_generates() {
     );
     assert!(
         result.is_ok(),
-        "SR-3b: generation should succeed, got: {:#}",
+        "generation should succeed, got: {:#}",
         result.unwrap_err()
     );
     let crate_output = result.unwrap();
@@ -96,19 +95,19 @@ fn sr3b_linux_sensors_only_with_manifest_generates() {
     assert!(!crate_output.tap_contract_rs.is_empty());
 }
 
-// ── SR-4: malformed /dev/i2c-* path validation ──────────────────────────────
+// --- malformed /dev/i2c-* path validation ---
 
-/// SR-4a: A well-formed `/dev/i2c-1` path passes path validation.
+/// A well-formed `/dev/i2c-1` path passes path validation.
 #[test]
-fn sr4a_valid_i2c_dev_path_passes() {
+fn valid_i2c_dev_path_passes() {
     assert!(validate_i2c_dev_path("/dev/i2c-0").is_ok());
     assert!(validate_i2c_dev_path("/dev/i2c-1").is_ok());
     assert!(validate_i2c_dev_path("/dev/i2c-99").is_ok());
 }
 
-/// SR-4b: A malformed path fails with a named error.
+/// A malformed path fails with a named error.
 #[test]
-fn sr4b_malformed_i2c_dev_path_fails() {
+fn malformed_i2c_dev_path_fails() {
     let result = validate_i2c_dev_path("/dev/i2c-BAD");
     assert!(result.is_err(), "expected error for malformed path, got Ok");
     let msg = result.unwrap_err();
@@ -118,18 +117,18 @@ fn sr4b_malformed_i2c_dev_path_fails() {
     );
 }
 
-/// SR-4c: A path missing the `/dev/i2c-` prefix fails.
+/// A path missing the `/dev/i2c-` prefix fails.
 #[test]
-fn sr4c_wrong_prefix_fails() {
+fn i2c_dev_path_wrong_prefix_fails() {
     let result = validate_i2c_dev_path("/dev/spi-0");
     assert!(result.is_err());
     let msg = result.unwrap_err();
     assert!(msg.contains("expected `/dev/i2c-N`"), "got: {msg}");
 }
 
-/// SR-4d: A manifest with a missing/malformed /dev path fails generation.
+/// A manifest with a missing/malformed /dev path fails generation.
 #[test]
-fn sr4d_manifest_with_bad_dev_path_fails_generation() {
+fn manifest_with_bad_dev_path_fails_generation() {
     let pipeline_path = fixtures_dir().join("linux-sensors-only.yaml");
     let bad_manifest_path = fixtures_dir().join("bad-devpath-manifest.yaml");
 
@@ -150,10 +149,10 @@ fn sr4d_manifest_with_bad_dev_path_fails_generation() {
     );
 }
 
-/// SR-4e: validate_manifest rejects a manifest with a missing dev_path when
+/// validate_manifest rejects a manifest with a missing dev_path when
 /// raw YAML is provided.
 #[test]
-fn sr4e_manifest_missing_dev_path_field_is_rejected() {
+fn manifest_missing_dev_path_field_is_rejected() {
     let yaml = r"
 id: rpi-no-path
 chip: linux
@@ -276,9 +275,9 @@ taps: []
     );
 }
 
-// ── SR-19 lifted: all outlet kinds accepted ──────────────────────────────────
+// --- all outlet kinds accepted ---
 
-/// SR-19 lifted: a pipeline with a cell-driven outlet (no `input:`) passes the
+/// A pipeline with a cell-driven outlet (no `input:`) passes the
 /// structural validation that used to reject it.
 #[test]
 fn cell_driven_outlet_is_accepted() {
@@ -428,4 +427,104 @@ fn malformed_pwm_chip_is_rejected() {
             .any(|e| e.to_string().contains("invalid PWM chip name")),
         "expected a PWM chip name error, got: {errors:?}"
     );
+}
+
+// ── Sensor extra pins ────────────────────────────────────────────────────────
+
+/// A driver's `input` pin is generated as a `LinuxInputPin` field and handed
+/// to the driver (ccs811's `nint`).
+#[test]
+fn ccs811_nint_is_generated_as_linux_input_pin() {
+    let output = generate_linux(
+        &fixtures_dir().join("linux-ccs811-manifest.yaml"),
+        &fixtures_dir().join("linux-ccs811.yaml"),
+        &drivers_root(),
+        &steps_root(),
+    )
+    .unwrap_or_else(|e| panic!("generation failed: {e:#}"));
+
+    assert!(
+        output
+            .main_rs
+            .contains("pub air_nint: linux_gpio_shim::LinuxInputPin"),
+        "missing nint input pin field in:\n{}",
+        output.main_rs
+    );
+    assert!(
+        output.main_rs.contains("nint: Some(nint)"),
+        "nint must reach the driver in:\n{}",
+        output.main_rs
+    );
+    assert!(
+        output.cargo_toml.contains("linux-gpio-shim"),
+        "pin types need the gpio shim dependency in:\n{}",
+        output.cargo_toml
+    );
+}
+
+/// A pin the driver does not declare is still rejected on Linux.
+#[test]
+fn undeclared_sensor_pin_is_rejected() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let manifest_path = scratch.path().join("manifest.yaml");
+    let manifest = std::fs::read_to_string(fixtures_dir().join("linux-ccs811-manifest.yaml"))
+        .expect("reading linux-ccs811-manifest.yaml")
+        .replace("nint: 17", "nint: 17\n      reset: 18");
+    std::fs::write(&manifest_path, manifest).expect("writing manifest");
+
+    let err = generate_linux(
+        &manifest_path,
+        &fixtures_dir().join("linux-ccs811.yaml"),
+        &drivers_root(),
+        &steps_root(),
+    )
+    .expect_err("undeclared pin must be rejected");
+
+    assert!(
+        format!("{err:#}").contains("pin `reset` is not declared"),
+        "unexpected error: {err:#}"
+    );
+}
+
+/// The `gpio_chip` check covers a sensor's extra pins, not just actuator pins.
+#[test]
+fn malformed_gpio_chip_on_sensor_with_pins_is_rejected() {
+    let yaml = std::fs::read_to_string(fixtures_dir().join("linux-spi-pins-manifest.yaml"))
+        .expect("reading linux-spi-pins-manifest.yaml")
+        .replace("/dev/gpiochip1", "/dev/gpio1");
+
+    let (manifest, errors) = linux_codegen::backend::validate_linux_manifest_from_yaml(&yaml);
+    manifest.expect("manifest should still parse");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.to_string().contains("invalid GPIO chip path")),
+        "expected a GPIO chip path error, got: {errors:?}"
+    );
+}
+
+/// An output pin boots low and the driver gets the typed pins; the generated
+/// crate depends on the gpio shim.
+#[test]
+fn output_sensor_pin_opens_low_and_shim_is_a_dependency() {
+    let output = generate_linux(
+        &fixtures_dir().join("linux-spi-pins-manifest.yaml"),
+        &fixtures_dir().join("linux-spi-pins.yaml"),
+        &fixtures_dir().join("drivers"),
+        &steps_root(),
+    )
+    .unwrap_or_else(|e| panic!("generation failed: {e:#}"));
+    let main_rs: String = output.main_rs.split_whitespace().collect();
+
+    assert!(
+        main_rs.contains("LinuxOutputPin::open(\"/dev/gpiochip1\",24u32,false,)"),
+        "reset must open low in:\n{}",
+        output.main_rs
+    );
+    assert!(
+        main_rs.contains("pubprobe1_irq:linux_gpio_shim::LinuxInputPin"),
+        "irq must be an input pin in:\n{}",
+        output.main_rs
+    );
+    assert!(output.cargo_toml.contains("linux-gpio-shim"));
 }

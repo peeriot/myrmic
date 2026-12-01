@@ -2,7 +2,7 @@
 //!
 //! Deployed to firmware built with the `wdt-selftest` feature, this cell lets a
 //! HIL test deliberately trigger a liveness stall so the on-die watchdog can be
-//! exercised end-to-end (SDS-FEAT-2026-HWD-001). Each command calls the host
+//! exercised end-to-end. Each command calls the host
 //! `selftest` import, which records the request; the firmware's prio-1 stats
 //! task then performs the actual wedge (a cell at WAMR prio-0 cannot starve the
 //! prio-1 executor the watchdog protects, so the host side does the wedging).

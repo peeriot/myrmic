@@ -171,6 +171,8 @@ default-members = [
     "tests/fixtures/cell-cb-sender-logic",
     "tests/fixtures/cell-counter-delay-logic",
     "tests/fixtures/cell-counter-logic",
+    "tests/fixtures/cell-crash-logic",
+    "tests/fixtures/cell-crash-parent",
     "tests/fixtures/cell-docs-counter",
     "tests/fixtures/cell-event-pub-logic",
     "tests/fixtures/cell-failing-init-logic",
@@ -503,7 +505,7 @@ tokio-tungstenite = "0.29"
 rsa = "0.9.10"
 tower-http = "0.6"
 
-openidconnect = { version = "4.0.1" }
+openidconnect = { version = "4.1.0" }
 tower-sessions = { version = "0.14", default-features = false, features = ["axum-core", "memory-store"] }
 reqwest = { version = "0.12.24", default-features = false }
 
@@ -606,7 +608,7 @@ pipeline-backend-api = { path = "sdk/signal-layer/pipeline-backend-api" }
 esp-codegen = { path = "sdk/signal-layer/esp-codegen" }
 include_dir = "0.7"
 
-# Linux Signal Layer (FEAT-2026-SIG-002)
+# Linux Signal Layer
 i2cdev = "0.6"
 spidev = "0.7"
 linux-embedded-hal = { version = "0.5", default-features = false }
