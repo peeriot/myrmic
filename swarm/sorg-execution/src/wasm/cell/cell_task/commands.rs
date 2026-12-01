@@ -22,9 +22,10 @@ enum CommandFailure {
     Trapped(wasmtime::Error),
 }
 
-/// Runs a command's handler. A failed or trapped run rolls the command's
-/// transaction back, leaving it in the mailbox; a trapped one also ends the
-/// incarnation.
+/// Runs a command's handler. On success the command is consumed inside the
+/// handler's transaction; otherwise the transaction is rolled back and the
+/// command stays in the mailbox, for the producer to retry or dead-letter. A
+/// trapped run also ends the incarnation.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) async fn handle_command(
     instance: &Instance,
@@ -47,27 +48,27 @@ pub(super) async fn handle_command(
     // Commands are fire-and-forget: there is nobody to hand the error back to,
     // so log it and let the rolled-back transaction be the real consequence.
     match execute_command_export(payload, store, instance, sri, &cmd, sender).await {
-        Ok(()) => Outcome::of(consume(store, origin)),
-        // A command this cell does not serve can never succeed, so consume it
-        // rather than leave it redelivering forever. Anything else is rolled
-        // back and comes round again.
+        Ok(()) if consume(store, origin) => Outcome::Succeeded,
+        Ok(()) => Outcome::Failed("unable to consume the command".to_owned()),
+        // A command this cell does not serve can never succeed, so it is not
+        // retried: the producer moves it to the dead letters.
         Err(CommandFailure::NotPresent) => {
             tracing::warn!(
-                "cell '{sri}' does not serve cmd '{c}'; discarding it",
+                "cell '{sri}' does not serve cmd '{c}'; moving to dead letters",
                 c = cmd.as_ref()
             );
-            Outcome::of(consume(store, origin))
+            Outcome::NoHandler
         }
         Err(CommandFailure::Failed(reason)) => {
             tracing::error!(
                 "cell '{sri}' error processing cmd '{c}': {reason}",
                 c = cmd.as_ref()
             );
-            Outcome::Failed
+            Outcome::Failed(reason)
         }
         Err(CommandFailure::Trapped(trap)) => {
             log_crash(sri, "command", cmd.as_ref(), &trap);
-            Outcome::Trapped
+            Outcome::Trapped(format!("trap: {trap:#}"))
         }
     }
 }

@@ -8,16 +8,16 @@
 //! bridges, gateway sessions — remove it immediately instead.
 //!
 //! Nothing is skipped: the stream always reads from the head of the table, so a
-//! command that keeps failing keeps coming back. Only an *undecodable* message
-//! is removed without being handled, into the dead-letter table.
+//! command that keeps failing keeps coming back until the caller gives up on it
+//! with [`CommandStream::dead_letter`]. An *undecodable* message is moved into
+//! the dead-letter table by the stream itself.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cell_protocol::{
-    DEADLETTER_TABLE, DeadLetter, DeadLetterType, MESSAGES_TABLE, MailboxCommand, Sri,
-    scope_of_cell,
+    DeadLetter, DeadLetterType, MESSAGES_TABLE, MailboxCommand, Sri, scope_of_cell,
 };
 use db_client::application::Application;
 use db_client::v1::{Client, models};
@@ -26,7 +26,8 @@ use opentelemetry::metrics::{Counter, Gauge};
 use tokio::sync::mpsc;
 use tokio::time::{Interval, MissedTickBehavior, interval};
 
-use crate::error::{Error, Result, from_bytes, to_bytes};
+use crate::commit_dead_letter;
+use crate::error::{Error, Result, from_bytes};
 use db_client::{PolledTable, Woke};
 
 /// A stream of commands for a single cell. Pull one at a time with
@@ -378,16 +379,14 @@ impl CommandStream {
                     tracing::error!(
                         "unable to deserialise command, moving to deadletter queue: {err}"
                     );
+                    let letter = DeadLetter {
+                        reason: err.to_string(),
+                        ty: DeadLetterType::Payload(value),
+                    };
                     // Removing it is what stops it coming back; if that fails we
                     // simply see it again on the next read.
-                    match self
-                        .dead_letter(msg_id.clone(), value, err.to_string())
-                        .await
-                    {
-                        Ok(()) => self.dispatched.settle(&msg_id, Settlement::Consumed, now),
-                        Err(err) => {
-                            tracing::error!("unable to add message to dead letter queue: {err}");
-                        }
+                    if let Err(err) = self.dead_letter(msg_id, &letter).await {
+                        tracing::error!("unable to add message to dead letter queue: {err}");
                     }
                 }
             }
@@ -442,37 +441,17 @@ impl CommandStream {
         Ok((response.entities, response.count))
     }
 
-    /// Moves an undecodable message out of the mailbox and into the dead-letter
-    /// table, atomically, in one routed round trip.
-    async fn dead_letter(&self, msg_id: models::Id, value: Vec<u8>, reason: String) -> Result<()> {
-        let letter = DeadLetter {
-            reason,
-            ty: DeadLetterType::Payload(value),
-        };
-        let encoded = to_bytes(&letter, "serialise dead letter")?;
-
-        self.db
-            .send(models::tx_apply::Request::commit_new(
-                models::tx_begin::Constraint::Routed(self.scope.clone()),
-                vec![
-                    models::tb_append::Op {
-                        scope: self.scope.clone(),
-                        table: String::from(DEADLETTER_TABLE),
-                        eid: Some(msg_id.clone()),
-                        value: encoded,
-                    }
-                    .into(),
-                    models::tb_delete::Op {
-                        scope: self.scope.clone(),
-                        table: String::from(MESSAGES_TABLE),
-                        eid: msg_id,
-                    }
-                    .into(),
-                ],
-            ))
-            .await
-            .map_err(|err| Error::comm("dead-letter", err))?
-            .map_err(|err| Error::db("dead-letter", err.message))?;
+    /// Moves a message out of the mailbox and into the dead-letter table,
+    /// atomically, in one routed round trip. On success the id is settled as
+    /// consumed, so the stream does not hand it out again.
+    ///
+    /// # Errors
+    /// The letter could not be serialised or the db refused the move; the
+    /// message then stays in the mailbox.
+    pub async fn dead_letter(&mut self, msg_id: models::Id, letter: &DeadLetter) -> Result<()> {
+        commit_dead_letter(&self.db, &self.scope, Some(msg_id.clone()), letter).await?;
+        self.dispatched
+            .settle(&msg_id, Settlement::Consumed, Instant::now());
 
         Ok(())
     }
@@ -487,6 +466,11 @@ pub struct IncomingCommand {
 }
 
 impl IncomingCommand {
+    /// The id of the command's row in the mailbox.
+    pub fn id(&self) -> &models::Id {
+        &self.receipt.msg_id
+    }
+
     /// The command and its attachment metadata.
     pub fn command(&self) -> &MailboxCommand {
         &self.command
