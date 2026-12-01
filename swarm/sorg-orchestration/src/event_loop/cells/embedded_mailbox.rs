@@ -34,20 +34,26 @@ impl Runtime {
     /// Polls the embedded runtime's responses mailbox until a confirmation
     /// matching `predicate` arrives, consumes the entry, and returns the
     /// extracted value. Returns [`Error::DeploymentTimeout`] if no match
-    /// arrives within `bound`.
+    /// arrives within `bound` or before the requester's `request_deadline`.
     pub(crate) async fn await_confirmation<T>(
         &self,
         target: RuntimeId,
         bound: ConfirmationBound,
+        request_deadline: Option<Instant>,
         timeout_msg: String,
         predicate: impl Fn(DeploymentConfirmation) -> Option<T>,
     ) -> Result<T> {
         let deadline = Instant::now() + self.init_timeout;
         loop {
-            // Poll before judging the deadline, so a confirmation that
+            // Poll before judging the deadlines, so a confirmation that
             // arrived just in time is taken.
             if let Some(value) = self.poll_once(target, &predicate).await? {
                 return Ok(value);
+            }
+            if request_deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(Error::DeploymentTimeout(format!(
+                    "requester's deadline reached: {timeout_msg}"
+                )));
             }
             let lapsed = match bound {
                 ConfirmationBound::InitTimeout => None,

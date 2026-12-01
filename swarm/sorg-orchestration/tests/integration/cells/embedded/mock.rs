@@ -41,6 +41,25 @@ pub enum DeployResponseMode {
     /// board that confirms progress while it downloads and initializes. The
     /// mock handles no further command while the steps run, as a real board.
     Staged(Vec<(Duration, StagedStep)>),
+    /// Like [`Self::ConfirmSuccess`] for a deploy, but a `Delete` is consumed
+    /// without a confirmation, so a rollback of the cell waits for its timeout.
+    ConfirmSuccessSilentDelete,
+    /// Picks the mode by the SRI of the command; an SRI not listed is confirmed
+    /// as in [`Self::ConfirmSuccess`].
+    PerSri(Vec<(Sri, DeployResponseMode)>),
+}
+
+impl DeployResponseMode {
+    /// The mode that applies to `sri`, resolving [`Self::PerSri`] recursively.
+    fn for_sri(&self, sri: Sri) -> &Self {
+        match self {
+            Self::PerSri(modes) => modes
+                .iter()
+                .find(|(s, _)| *s == sri)
+                .map_or(&Self::ConfirmSuccess, |(_, mode)| mode.for_sri(sri)),
+            mode => mode,
+        }
+    }
 }
 
 /// One confirmation of a [`DeployResponseMode::Staged`] reply.
@@ -274,6 +293,12 @@ async fn run_poll_loop(
                         respond(&db, &scope, &mode, sri).await;
                     }
                     DeploymentCommand::Delete { sri } => {
+                        if matches!(
+                            mode.for_sri(sri),
+                            DeployResponseMode::ConfirmSuccessSilentDelete
+                        ) {
+                            continue;
+                        }
                         write_confirmation(&db, &scope, &DeploymentConfirmation::Deleted { sri })
                             .await;
                     }
@@ -286,8 +311,8 @@ async fn run_poll_loop(
 
 /// Writes the confirmation dictated by `mode`, or nothing in [`DeployResponseMode::Silent`].
 async fn respond(db: &DbClient, scope: &Scope, mode: &DeployResponseMode, sri: Sri) {
-    let confirmation = match mode {
-        DeployResponseMode::ConfirmSuccess => {
+    let confirmation = match mode.for_sri(sri) {
+        DeployResponseMode::ConfirmSuccess | DeployResponseMode::ConfirmSuccessSilentDelete => {
             DeploymentConfirmation::Deployed { failure: None, sri }
         }
         DeployResponseMode::ConfirmFailure(msg) => DeploymentConfirmation::Deployed {
@@ -295,6 +320,7 @@ async fn respond(db: &DbClient, scope: &Scope, mode: &DeployResponseMode, sri: S
             sri,
         },
         DeployResponseMode::Silent => return,
+        DeployResponseMode::PerSri(_) => unreachable!("for_sri resolves PerSri"),
         DeployResponseMode::Staged(steps) => {
             for (delay, step) in steps {
                 tokio::time::sleep(*delay).await;

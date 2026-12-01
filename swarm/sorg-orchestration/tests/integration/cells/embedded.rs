@@ -881,6 +881,44 @@ async fn deploy_board_dies_while_downloading_times_out() -> anyhow::Result<()> {
     Ok(())
 }
 
+// The requester's query timeout (5 s) is shorter than any lease bound; the
+// board confirms Downloading, keeps its lease alive and never finishes -> the
+// orchestrator ends the deploy itself before the client gives up: a Timeout
+// failure (not a client QueryTimeout), and the board is told to delete.
+#[test_framework::test(worker_threads = 1)]
+async fn deploy_ends_at_requester_deadline_with_live_lease() -> anyhow::Result<()> {
+    // Arrange
+    let t = start_with_lease_mock(
+        DeployResponseMode::Staged(vec![(Duration::from_millis(200), StagedStep::Downloading)]),
+        Duration::from_secs(2),
+    )
+    .await?;
+    let swarm = t.swarm.sorg_query_timeout(Duration::from_secs(5));
+    let sorg = swarm.get_sorg();
+    let class = sorg.add_class_aot(CELL_CLASS, TARGET, vec![0xA0]).await?;
+
+    // Act
+    let started = Instant::now();
+    let result = sorg
+        .deploy_cells(deploy_request(vec![embedded_cell(CELL_SRI, class)]))
+        .await;
+    let elapsed = started.elapsed();
+
+    // Assert
+    let err = assert_err!(result, "a never-finishing deploy should fail");
+    assert_matches!(failure_kind!(err, t.mock.id()), CellFailureKind::Timeout);
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "the orchestrator should answer within the client timeout, took {elapsed:?}"
+    );
+    assert_delete_written!(t.mock);
+    assert!(
+        sorg.get_placement(&to_sri(CELL_SRI)).await?.is_none(),
+        "cell should not be registered after a timed-out deploy"
+    );
+    Ok(())
+}
+
 // The board confirms Initializing but never Deployed -> Timeout about
 // init_timeout (2 s) after the Initializing, and the board is told to delete.
 #[test_framework::test(worker_threads = 1)]
@@ -985,7 +1023,60 @@ async fn deploy_ignores_stale_deployed_row() -> anyhow::Result<()> {
     Ok(())
 }
 
-// The board confirms Initializing and then stays busy for about 4 s, reading no command. The db GC
+// Two embedded cells: one deploys fine on a board that never confirms the
+// rollback Delete, the other is stuck downloading with a live lease. Rolling
+// back the healthy cell takes init_timeout (2 s), which with the 5 s client
+// timeout exceeds the margin unless the rollback is bounded. It waits for the
+// healthy cell's Deleted only until the requester's deadline, so the Timeout
+// failure for the stuck cell still arrives in time (not a client QueryTimeout)
+// and the healthy placement is cleaned up.
+#[test_framework::test(worker_threads = 2)]
+async fn deploy_rollback_bounded_by_request_deadline() -> anyhow::Result<()> {
+    // Arrange - both boards behave per cell, so placement order does not matter
+    let mode = DeployResponseMode::PerSri(vec![
+        (
+            to_sri("cell-ok"),
+            DeployResponseMode::ConfirmSuccessSilentDelete,
+        ),
+        (
+            to_sri(CELL_SRI),
+            DeployResponseMode::Staged(vec![(Duration::from_millis(200), StagedStep::Downloading)]),
+        ),
+    ]);
+    let t = start_with_lease_mock(mode.clone(), Duration::from_secs(2)).await?;
+    let mock_b = MockEmbeddedExec::spawn_with_lease(
+        Platform::Esp32c6,
+        mode,
+        t.group.get_zenoh_config(),
+        Duration::from_secs(2),
+    )
+    .await;
+    let swarm = t.swarm.sorg_query_timeout(Duration::from_secs(5));
+    let sorg = swarm.get_sorg();
+    let class = sorg.add_class_aot(CELL_CLASS, TARGET, vec![0xA0]).await?;
+
+    // Act
+    let result = sorg
+        .deploy_cells(deploy_request(vec![
+            embedded_cell("cell-ok", class),
+            embedded_cell(CELL_SRI, class),
+        ]))
+        .await;
+
+    // Assert
+    let err = assert_err!(result, "the stuck cell should fail the deploy");
+    assert_matches!(
+        failure_kind!(err, t.mock.id(), mock_b.id()),
+        CellFailureKind::Timeout
+    );
+    assert_none!(
+        sorg.get_placement(&to_sri("cell-ok")).await?,
+        "the healthy cell must be rolled back before the reply"
+    );
+    Ok(())
+}
+
+// The board confirms Downloading and then stays busy for about 4 s, reading no command. The db GC
 // runs every 100 ms here, so the compensating Delete only reaches the board if it was written
 // without a data retention.
 #[test_framework::test(worker_threads = 1)]
@@ -1004,13 +1095,14 @@ async fn compensating_delete_outlives_the_boards_download() -> anyhow::Result<()
     let mock = MockEmbeddedExec::spawn_with_lease(
         Platform::Esp32c6,
         DeployResponseMode::Staged(vec![
-            (Duration::from_millis(200), StagedStep::Initializing),
-            (Duration::from_secs(4), StagedStep::Initializing),
+            (Duration::from_millis(200), StagedStep::Downloading),
+            (Duration::from_secs(4), StagedStep::Downloading),
         ]),
         group.get_zenoh_config(),
         Duration::from_secs(2),
     )
     .await;
+    let swarm = swarm.sorg_query_timeout(Duration::from_secs(3));
     let sorg = swarm.get_sorg();
     let class = sorg.add_class_aot(CELL_CLASS, TARGET, vec![0xA0]).await?;
 

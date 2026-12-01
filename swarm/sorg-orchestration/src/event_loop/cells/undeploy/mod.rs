@@ -6,6 +6,7 @@ use sorg_common::{
     CellUndeployRequest, FenceOutcome, SorgPayload, bail, gateway_config, get_placement,
     remove_placement, zenoh_err,
 };
+use tokio::time::Instant;
 use tracing::warn;
 use zenoh::query::Query;
 
@@ -63,7 +64,10 @@ impl Runtime {
                 // unreachable, release the rows anyway — otherwise the corpse
                 // blocks its SRI from ever being redeployed. Fencing reaps any
                 // still-live remnant once its placement row is gone.
-                if let Err(err) = self.undeploy_wasm_cell(cell_sri, gen_id, runtime).await {
+                if let Err(err) = self
+                    .undeploy_wasm_cell(cell_sri, gen_id, runtime, None)
+                    .await
+                {
                     warn!(
                         "undeploy '{cell_sri}': exec teardown failed ({err}); releasing rows anyway"
                     );
@@ -186,9 +190,13 @@ impl Runtime {
         sri: &cell_protocol::Sri,
         gen_id: Gen,
         kind: &PlacementKind,
+        request_deadline: Option<Instant>,
     ) {
         let result = match kind {
-            PlacementKind::Wasm { runtime } => self.undeploy_wasm_cell(sri, gen_id, runtime).await,
+            PlacementKind::Wasm { runtime } => {
+                self.undeploy_wasm_cell(sri, gen_id, runtime, request_deadline)
+                    .await
+            }
             // A bridge that never registered has nothing to roll back.
             PlacementKind::Bridge { sri: bridge_sri } => {
                 terminate_bridge_cell(bridge_sri);
@@ -207,6 +215,7 @@ impl Runtime {
         cell_sri: &Sri,
         gen_id: Gen,
         runtime: &ExecRuntimeInfo,
+        request_deadline: Option<Instant>,
     ) -> Result<()> {
         match runtime.runtime_kind() {
             RuntimeKind::Linux | RuntimeKind::Unknown => {
@@ -216,7 +225,8 @@ impl Runtime {
             // The embedded mailbox protocol names cells by SRI alone; a node
             // hosts one cell, so there is no successor to protect there.
             RuntimeKind::Esp32c5 | RuntimeKind::Esp32c6 | RuntimeKind::Esp32c61 => {
-                self.undeploy_wasm_cell_embedded(cell_sri, runtime).await
+                self.undeploy_wasm_cell_embedded(cell_sri, runtime, request_deadline)
+                    .await
             }
         }
     }
