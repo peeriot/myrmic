@@ -301,6 +301,15 @@ impl Subject {
     }
 }
 
+/// Written like its key expressions: `<namespace>/<database>/<schema>`, with `*` for the levels it
+/// spans, e.g. `sys/*/*` for the namespace `sys`.
+impl core::fmt::Display for Subject {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (namespace, database, schema) = self.as_keyexprs();
+        write!(f, "{namespace}/{database}/{schema}")
+    }
+}
+
 pub mod events {
     use super::{Scope, Table, Version};
 
