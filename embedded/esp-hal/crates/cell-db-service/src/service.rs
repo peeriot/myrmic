@@ -4,7 +4,8 @@ use core::future::pending;
 
 use cell_protocol::supervision::{FencingState, LeaseTracker, WatchedCell};
 use cell_protocol::{
-    DEPLOYMENT_TABLE, Gen, MESSAGES_TABLE, Sri, WatchdogResetReport, scope_of_cell,
+    DEFAULT_MAX_DELIVERY_ATTEMPTS, DEPLOYMENT_TABLE, DeadLetter, DeadLetterType, DeliveryAttempts,
+    Gen, HandlerResult, MESSAGES_TABLE, MailboxCommand, Sri, WatchdogResetReport, scope_of_cell,
     scope_of_deployment,
 };
 use db_client::application::Application;
@@ -16,7 +17,8 @@ use embassy_sync::channel::{Receiver, Sender};
 use embassy_time::{Duration, Instant, Timer};
 use myrmic_common::cells::{Command, Event};
 use wasm_runtime::async_request::{
-    CELL_MSG_CHANNEL, DbClientRequest, DbClientResponse, command_handled, reset_command_handled,
+    CELL_MSG_CHANNEL, CommandOutcome, DbClientRequest, DbClientResponse, command_handled,
+    reset_command_handled,
 };
 use zenoh_nano::session::Session;
 
@@ -118,10 +120,7 @@ pub async fn service(
     // returns, so it is `None` between calls.
     let mut application: Option<Application> = None;
 
-    // At most one mailbox command is with the runtime at a time, and the id of the last one handed
-    // over, so a command whose handler failed is not immediately re-offered.
-    let mut command_in_flight = false;
-    let mut last_delivered: Option<Id> = None;
+    let mut delivery = CommandDelivery::default();
 
     // Child-side fencing (spec §3): the decision core is shared with the
     // Linux exec via `cell_protocol::supervision`; evidence is gathered on
@@ -189,8 +188,7 @@ pub async fn service(
             &mut mailbox_sub,
             &mut mailbox_sub_sri,
             &mut next_mailbox_fallback,
-            &mut last_delivered,
-            &mut command_in_flight,
+            &mut delivery,
         )
         .await;
 
@@ -216,11 +214,12 @@ pub async fn service(
         // (or the fallback timer), degrading to timer-only polling if the subscription failed.
         let mailbox_fut = async {
             if cell.is_none() {
-                pending::<()>().await;
-            } else if command_in_flight {
-                command_handled().await;
+                pending::<Option<CommandOutcome>>().await
+            } else if delivery.in_flight.is_some() {
+                Some(command_handled().await)
             } else {
                 wait_poke_or_fallback(mailbox_sub.as_mut(), next_mailbox_fallback, "mailbox").await;
+                None
             }
         };
 
@@ -280,35 +279,38 @@ pub async fn service(
             }
             // Mailbox command notification, fallback tick, or the runtime finishing with the
             // command in flight.
-            Either6::Third(()) => {
-                if command_in_flight {
-                    command_in_flight = false;
+            Either6::Third(outcome) => {
+                if let Some(mut outcome) = outcome {
+                    // A native cell never reports a verdict; it handled the command.
+                    if native.is_some() && matches!(outcome, CommandOutcome::Released) {
+                        outcome = CommandOutcome::Succeeded;
+                    }
                     // A WASM cell's handler removes the message inside its own
                     // transaction. A native cell has no such transaction, so
                     // the removal happens here, once the firmware has signalled
                     // it is done — keeping delivery at-least-once across a
                     // reset mid-handling.
                     if native.is_some()
+                        && matches!(outcome, CommandOutcome::Succeeded)
                         && let Some((sri, _)) = cell.as_ref()
-                        && let Some(msg_id) = last_delivered.clone()
+                        && let Some(msg_id) = delivery.last_delivered.clone()
                     {
                         mailbox::discard_message(&client, sri, msg_id).await;
+                    }
+                    if let Some((sri, _)) = cell.as_ref() {
+                        delivery.settle(&client, sri, outcome).await;
                     }
                 } else {
                     next_mailbox_fallback = Instant::now() + subscription_fallback_period;
                     // A fresh poke or fallback tick licenses another attempt at whatever is at the
                     // head, including a command whose handler just failed.
-                    last_delivered = None;
+                    delivery.last_delivered = None;
                 }
 
                 if let Some((sri, _)) = cell.as_ref() {
-                    command_in_flight = forward_next_command(
-                        &client,
-                        sri,
-                        &mut last_delivered,
-                        &mut next_mailbox_fallback,
-                    )
-                    .await;
+                    delivery
+                        .forward_next(&client, sri, &mut next_mailbox_fallback)
+                        .await;
                 }
             }
             // Subscribed-event polling
@@ -458,8 +460,7 @@ async fn resync_mailbox_subscription(
     mailbox_sub: &mut Option<Subscription>,
     mailbox_sub_sri: &mut Option<Sri>,
     next_mailbox_fallback: &mut Instant,
-    last_delivered: &mut Option<Id>,
-    command_in_flight: &mut bool,
+    delivery: &mut CommandDelivery,
 ) {
     let current_sri = cell.map(|(sri, _)| *sri);
     if current_sri == *mailbox_sub_sri {
@@ -469,9 +470,9 @@ async fn resync_mailbox_subscription(
     // Drop any stale subscription (its `Drop` unregisters it).
     *mailbox_sub = None;
     // Nothing the previous cell was doing carries over: its head message says
-    // nothing about this one's, and its completion is not one to wait for.
-    *last_delivered = None;
-    *command_in_flight = false;
+    // nothing about this one's, its completion is not one to wait for, and the
+    // attempts counted against its commands are gone with it.
+    *delivery = CommandDelivery::default();
 
     let Some((sri, _)) = cell else {
         // No cell deployed.
@@ -495,46 +496,140 @@ async fn resync_mailbox_subscription(
     }
 }
 
-/// Hands the command at the head of the mailbox to the runtime.
-///
-/// Returns whether a command is now in flight. Only one is ever in flight: the message is removed
-/// inside the transaction of the handler that runs it, so reading again beforehand would deliver it
-/// twice. The wait for the runtime to finish is a *select arm*, never awaited here — this runs on the
-/// task that also serves the handler's own db calls, so blocking on the handler would deadlock it.
-///
-/// A command already handed over and still at the head is refused: its handler failed, so retrying
-/// it waits for the next poke or fallback tick rather than spinning on it here.
-async fn forward_next_command(
-    client: &Client,
-    sri: &Sri,
-    last_delivered: &mut Option<Id>,
-    next_mailbox_fallback: &mut Instant,
-) -> bool {
-    let Some(cell_msg) = mailbox::next_command(client, sri).await else {
-        *last_delivered = None;
-        return false;
-    };
+/// The mailbox commands handed to the runtime, and what has been counted against them.
+#[derive(Debug, Default)]
+struct CommandDelivery {
+    /// The command with the runtime, until it reports back.
+    in_flight: Option<InFlight>,
+    /// The id of the last command handed over, so one whose handler failed is not offered again
+    /// before the next poke or fallback tick.
+    last_delivered: Option<Id>,
+    /// Hand-overs per pending command id. In memory only, so a reset starts counting again.
+    attempts: DeliveryAttempts,
+}
 
-    let msg_id = cell_msg.mailbox_entry().cloned();
-    if msg_id.is_some() && msg_id == *last_delivered {
-        return false;
+/// A command handed to the runtime, kept to build its dead letter from.
+#[derive(Debug)]
+struct InFlight {
+    msg_id: Id,
+    command: MailboxCommand,
+    attempt: u32,
+}
+
+impl CommandDelivery {
+    /// Hands the command at the head of the mailbox to the runtime, dead-lettering the ones
+    /// found there whose last hand-over ended without a result.
+    ///
+    /// Only one command is ever in flight: the message is removed inside the transaction of the
+    /// handler that runs it, so reading again beforehand would deliver it twice. The wait for the
+    /// runtime to finish is a *select arm*, never awaited here - this runs on the task that also
+    /// serves the handler's own db calls, so blocking on the handler would deadlock it.
+    ///
+    /// A command already handed over and still at the head is refused before it is counted: its
+    /// handler failed, so retrying it waits for the next poke or fallback tick rather than
+    /// spinning on it here.
+    async fn forward_next(
+        &mut self,
+        client: &Client,
+        sri: &Sri,
+        next_mailbox_fallback: &mut Instant,
+    ) {
+        let max = DEFAULT_MAX_DELIVERY_ATTEMPTS;
+
+        loop {
+            let Some((msg_id, command)) = mailbox::next_command(client, sri).await else {
+                self.last_delivered = None;
+                return;
+            };
+            if Some(&msg_id) == self.last_delivered.as_ref() {
+                return;
+            }
+
+            if let Some(reason) = self.attempts.crashed_out(&msg_id, max) {
+                if self.dead_letter(client, sri, msg_id, command, reason).await {
+                    continue;
+                }
+                *next_mailbox_fallback = Instant::now() + COMMAND_DEFERRED_RETRY;
+                return;
+            }
+
+            // Arm the completion before the runtime can report against it, so a stale one
+            // from an abandoned hand-over or a previous cell is never mistaken for ours.
+            reset_command_handled();
+
+            // A full channel is no loss: the command is still in the mailbox, so it is
+            // simply read again shortly, and it was not counted.
+            let message = mailbox::command_message(msg_id.clone(), command.clone());
+            if CELL_MSG_CHANNEL.try_send(message).is_err() {
+                log::debug!("[db-client] command deferred - cell message channel full");
+                self.last_delivered = None;
+                *next_mailbox_fallback = Instant::now() + COMMAND_DEFERRED_RETRY;
+                return;
+            }
+
+            let attempt = self.attempts.begin(&msg_id);
+            log::debug!("[db-client] command attempt {attempt}/{max}");
+            self.last_delivered = Some(msg_id.clone());
+            self.in_flight = Some(InFlight {
+                msg_id,
+                command,
+                attempt,
+            });
+
+            return;
+        }
     }
 
-    // Arm the completion before the runtime can report against it, so a stale one
-    // from an abandoned hand-over or a previous cell is never mistaken for ours.
-    reset_command_handled();
+    /// Counts the outcome the runtime reported for the command in flight, and moves the command
+    /// to the dead letters when that was its last attempt (or it has no handler).
+    async fn settle(&mut self, client: &Client, sri: &Sri, outcome: CommandOutcome) {
+        let Some(InFlight {
+            msg_id,
+            command,
+            attempt,
+        }) = self.in_flight.take()
+        else {
+            return;
+        };
 
-    // A full channel is no loss: the command is still in the mailbox, so it is
-    // simply read again shortly.
-    if CELL_MSG_CHANNEL.try_send(cell_msg).is_err() {
-        log::debug!("[db-client] command deferred — cell message channel full");
-        *last_delivered = None;
-        *next_mailbox_fallback = Instant::now() + COMMAND_DEFERRED_RETRY;
-        return false;
+        let result = match &outcome {
+            CommandOutcome::Succeeded => HandlerResult::Succeeded,
+            // Torn down without a verdict: the count stays, so a crash loop is bounded.
+            CommandOutcome::Released => return,
+            CommandOutcome::Failed(err) => HandlerResult::Failed(err),
+            CommandOutcome::NoHandler => HandlerResult::NoHandler,
+        };
+        let max = DEFAULT_MAX_DELIVERY_ATTEMPTS;
+        if let Some(reason) = self.attempts.settle(&msg_id, attempt, max, result) {
+            self.dead_letter(client, sri, msg_id, command, reason).await;
+        }
     }
 
-    *last_delivered = msg_id;
-    true
+    /// Moves a command to the dead letters and forgets its count once that committed; when it did
+    /// not, the command and its count stay, so it is tried again. Returns whether it moved.
+    async fn dead_letter(
+        &mut self,
+        client: &Client,
+        sri: &Sri,
+        msg_id: Id,
+        command: MailboxCommand,
+        reason: String,
+    ) -> bool {
+        log::warn!(
+            "[db-client] moving command {} to dead letters: {reason}",
+            command.cmd.as_ref()
+        );
+        let letter = DeadLetter {
+            reason,
+            ty: DeadLetterType::Command(command),
+        };
+        let moved = mailbox::dead_letter(client, sri, msg_id.clone(), &letter).await;
+        if moved {
+            self.attempts.forget(&msg_id);
+        }
+
+        moved
+    }
 }
 
 /// Hands each subscribed event's next batch to the cell without ever waiting on

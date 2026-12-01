@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use db_client::v1::models::Id;
 use myrmic_common::cells::{Command, Event, Sri};
 
-use crate::async_request::cell_host::CommandHandledGuard;
+use crate::async_request::cell_host::{CommandHandledGuard, CommandOutcome};
 pub(crate) use crate::async_request::timers::TimerCompletion;
 
 /// Where a command came from, and so what consuming it means.
@@ -25,6 +25,13 @@ pub enum CommandOrigin {
 }
 
 impl CommandOrigin {
+    /// Tells the poller how a mailbox command ended; nobody waits on a local one.
+    pub(crate) fn report(&mut self, outcome: CommandOutcome) {
+        if let CommandOrigin::Mailbox { handled, .. } = self {
+            handled.report(outcome);
+        }
+    }
+
     /// The mailbox message this call came from, if it came from one.
     pub(crate) fn mailbox_entry(&self) -> Option<&Id> {
         match self {
