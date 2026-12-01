@@ -3,6 +3,7 @@ use cell_protocol::{
     PlacementKind, RuntimeId, Sri,
 };
 use sorg_common::{SpawnLineage, bail, class_registry};
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::Result;
@@ -17,9 +18,10 @@ impl Runtime {
     /// first progress or final confirmation within `init_timeout`, the module
     /// download for as long as the runtime's node lease is alive, and the
     /// final confirmation within `init_timeout` of the module being loaded.
+    /// Every stage also ends at the requester's `request_deadline`.
     /// A timeout in any stage cancels the deploy on the runtime with a
     /// [`DeploymentCommand::Delete`] and returns [`Error::DeploymentTimeout`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one parameter per deploy input")]
     pub(super) async fn deploy_wasm_cell_embedded(
         &self,
         cell_sri: &Sri,
@@ -28,6 +30,7 @@ impl Runtime {
         gen_id: Gen,
         lineage: SpawnLineage,
         payload: Option<Vec<u8>>,
+        request_deadline: Option<Instant>,
     ) -> Result<PlacementKind> {
         let target = runtime.id();
         let sri = *cell_sri;
@@ -69,6 +72,7 @@ impl Runtime {
                 .await_confirmation(
                     target,
                     bound,
+                    request_deadline,
                     format!(
                         "timed out in stage '{stage}' waiting for deployment confirmation from runtime '{target}' for cell '{sri}'"
                     ),
@@ -115,7 +119,7 @@ impl Runtime {
     /// the timeout.
     async fn cancel_embedded_deploy(&self, target: RuntimeId, sri: Sri) {
         // The requester's reply waits behind this write, so a stuck database
-        // must not hold it unbounded.
+        // must not hold it past the margin.
         let delete = self.send_deployment_command(
             target,
             sri,

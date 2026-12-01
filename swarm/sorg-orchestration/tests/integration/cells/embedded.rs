@@ -824,6 +824,49 @@ async fn deploy_board_dies_while_downloading_times_out() {
     );
 }
 
+// The requester's query timeout (5 s) is shorter than any lease bound; the
+// board confirms Downloading, keeps its lease alive and never finishes -> the
+// orchestrator ends the deploy itself before the client gives up: a Timeout
+// failure (not a client QueryTimeout), and the board is told to delete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn deploy_ends_at_requester_deadline_with_live_lease() {
+    // Arrange
+    let swarm = swarm_config!("cells/embedded/swarm.jsonnet");
+    let test_app = spawn_test_app_with_swarm(swarm).await;
+    let mock = MockEmbeddedExec::spawn_with_lease(
+        Platform::Esp32c6,
+        DeployResponseMode::Staged(vec![(Duration::from_millis(200), StagedStep::Downloading)]),
+        Duration::from_secs(2),
+    )
+    .await;
+    let class = test_app
+        .register_raw_aot(CELL_CLASS, TARGET, vec![0xA0])
+        .await;
+    let mut client_config = sorg_client::Config::default();
+    client_config.set_query_timeout(Duration::from_secs(5));
+    let sorg = sorg_client::Client::new_with_config(test_app.session().clone(), client_config);
+
+    // Act
+    let started = Instant::now();
+    let result = sorg
+        .deploy_cells(deploy_request(vec![embedded_cell(CELL_SRI, class)]))
+        .await;
+    let elapsed = started.elapsed();
+
+    // Assert
+    let err = assert_err!(result, "a never-finishing deploy should fail");
+    assert_matches!(failure_kind!(err, mock.id()), CellFailureKind::Timeout);
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "the orchestrator should answer within the client timeout, took {elapsed:?}"
+    );
+    assert_delete_written!(mock);
+    assert!(
+        assert_ok!(sorg.get_placement(&to_sri(CELL_SRI)).await).is_none(),
+        "cell should not be registered after a timed-out deploy"
+    );
+}
+
 // The board confirms Initializing but never Deployed -> Timeout about
 // init_timeout (2 s) after the Initializing, and the board is told to delete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -936,7 +979,61 @@ async fn deploy_ignores_stale_deployed_row() {
     );
 }
 
-// The board confirms Initializing and then stays busy for about 4 s, reading no command. The db GC
+// Two embedded cells: one deploys fine on a board that never confirms the
+// rollback Delete, the other is stuck downloading with a live lease. Rolling
+// back the healthy cell takes init_timeout (2 s), which with the 5 s client
+// timeout exceeds the margin unless the rollback is bounded. It waits for the
+// healthy cell's Deleted only until the requester's deadline, so the Timeout
+// failure for the stuck cell still arrives in time (not a client QueryTimeout)
+// and the healthy placement is cleaned up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deploy_rollback_bounded_by_request_deadline() {
+    // Arrange - both boards behave per cell, so placement order does not matter
+    let swarm = swarm_config!("cells/embedded/swarm.jsonnet");
+    let test_app = spawn_test_app_with_swarm(swarm).await;
+    let mode = DeployResponseMode::PerSri(vec![
+        (
+            to_sri("cell-ok"),
+            DeployResponseMode::ConfirmSuccessSilentDelete,
+        ),
+        (
+            to_sri(CELL_SRI),
+            DeployResponseMode::Staged(vec![(Duration::from_millis(200), StagedStep::Downloading)]),
+        ),
+    ]);
+    let mock_a =
+        MockEmbeddedExec::spawn_with_lease(Platform::Esp32c6, mode.clone(), Duration::from_secs(2))
+            .await;
+    let mock_b =
+        MockEmbeddedExec::spawn_with_lease(Platform::Esp32c6, mode, Duration::from_secs(2)).await;
+    let class = test_app
+        .register_raw_aot(CELL_CLASS, TARGET, vec![0xA0])
+        .await;
+    let mut client_config = sorg_client::Config::default();
+    client_config.set_query_timeout(Duration::from_secs(5));
+    let sorg = sorg_client::Client::new_with_config(test_app.session().clone(), client_config);
+
+    // Act
+    let result = sorg
+        .deploy_cells(deploy_request(vec![
+            embedded_cell("cell-ok", class),
+            embedded_cell(CELL_SRI, class),
+        ]))
+        .await;
+
+    // Assert
+    let err = assert_err!(result, "the stuck cell should fail the deploy");
+    assert_matches!(
+        failure_kind!(err, mock_a.id(), mock_b.id()),
+        CellFailureKind::Timeout
+    );
+    assert_none!(
+        assert_ok!(sorg.get_placement(&to_sri("cell-ok")).await),
+        "the healthy cell must be rolled back before the reply"
+    );
+}
+
+// The board confirms Downloading and then stays busy for about 4 s, reading no command. The db GC
 // runs every 100 ms here, so the compensating Delete only reaches the board if it was written
 // without a data retention.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -947,8 +1044,8 @@ async fn compensating_delete_outlives_the_boards_download() {
     let mock = MockEmbeddedExec::spawn_with_lease(
         Platform::Esp32c6,
         DeployResponseMode::Staged(vec![
-            (Duration::from_millis(200), StagedStep::Initializing),
-            (Duration::from_secs(4), StagedStep::Initializing),
+            (Duration::from_millis(200), StagedStep::Downloading),
+            (Duration::from_secs(4), StagedStep::Downloading),
         ]),
         Duration::from_secs(2),
     )
@@ -956,7 +1053,9 @@ async fn compensating_delete_outlives_the_boards_download() {
     let class = test_app
         .register_raw_aot(CELL_CLASS, TARGET, vec![0xA0])
         .await;
-    let sorg = sorg_client::Client::new(test_app.session().clone());
+    let mut client_config = sorg_client::Config::default();
+    client_config.set_query_timeout(Duration::from_secs(3));
+    let sorg = sorg_client::Client::new_with_config(test_app.session().clone(), client_config);
 
     // Act
     let result = sorg
