@@ -223,7 +223,7 @@ impl Cell {
             self.handling = false;
             // Dropping the guard releases the db service to remove the command
             // we were given and offer the next.
-            drop(CommandHandledGuard);
+            drop(CommandHandledGuard::default());
         }
         loop {
             match wasm_runtime::async_request::CELL_MSG_CHANNEL
