@@ -8,12 +8,20 @@ ALL_TARGETS=${ALL_TARGETS:-true}
 ONLY_TEST_PACKAGES=${ONLY_TEST_PACKAGES:-}
 SKIP_CHECKS=${SKIP_CHECKS:-false}
 SKIP_TESTS=${SKIP_TESTS:-false}
+# Compile the tests without running them, e.g. for a toolchain check: doctests
+# can only be compiled by running them, so they are skipped.
+BUILD_TESTS_ONLY=${BUILD_TESTS_ONLY:-false}
 CARGO_CHANNEL=${CARGO_CHANNEL:-}
 COMMAND_SUFFIX=${COMMAND_SUFFIX:-}
 
 ALL_TARGETS_FLAG=""
 if [[ "$ALL_TARGETS" != "false" ]]; then
     ALL_TARGETS_FLAG="--all-targets"
+fi
+
+NO_RUN_FLAG=""
+if [[ "$BUILD_TESTS_ONLY" == "true" ]]; then
+    NO_RUN_FLAG="--no-run"
 fi
 
 # The host runs build the runtime's test hooks in (`swarm`'s `test-hooks` feature, which nothing in
@@ -128,7 +136,7 @@ if [ -z "$COMMAND_SUFFIX" ]; then
             --document-private-items
     fi
 
-    if [[ "$SKIP_TESTS" != "true" ]]; then
+    if [[ "$SKIP_TESTS" != "true" ]] && [[ "$BUILD_TESTS_ONLY" != "true" ]]; then
         cargo ${CARGO_CHANNEL:+"+$CARGO_CHANNEL"} \
             test \
             --doc \
@@ -251,6 +259,7 @@ if [[ "$SKIP_TESTS" != "true" ]]; then
     printf "\n\n--== Run Unit Tests ==--\n\n"
     cargo ${CARGO_CHANNEL:+"+$CARGO_CHANNEL"} citest"$COMMAND_SUFFIX" \
         ${TEST_HOOKS_FLAG:+$TEST_HOOKS_FLAG} \
+        ${NO_RUN_FLAG:+$NO_RUN_FLAG} \
         "${PACKAGE_ARGS[@]}"
 
 fi
@@ -286,6 +295,7 @@ if [ -z "$COMMAND_SUFFIX" ]; then
         cargo ${CARGO_CHANNEL:+"+$CARGO_CHANNEL"} \
             test \
             --locked \
+            ${NO_RUN_FLAG:+$NO_RUN_FLAG} \
             --manifest-path "$E2E_MANIFEST"
     fi
 fi
