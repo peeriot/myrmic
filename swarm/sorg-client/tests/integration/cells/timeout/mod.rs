@@ -65,11 +65,16 @@ async fn deploy_timeout_reports_clear_error() {
         .deploy_wasm_cell(sri, class, RequirementTags::default())
         .await;
 
-    // Assert — error should be a query timeout
+    // Assert - the orchestrator ends the deploy before the client times out and
+    // reports a Timeout failure for the cell
     let err = assert_err!(result, "deploy should fail when timeout is too short");
-    assert_eq!(
-        err,
-        sorg_common::DeploymentError::QueryTimeout,
-        "expected QueryTimeout, got: {err}"
+    let sorg_common::DeploymentError::DeploymentFailed(failures) = &err else {
+        panic!("expected DeploymentFailed, got: {err}");
+    };
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.kind == sorg_common::CellFailureKind::Timeout),
+        "expected a Timeout failure for the cell, got: {err}"
     );
 }

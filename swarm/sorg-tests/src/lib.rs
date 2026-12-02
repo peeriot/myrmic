@@ -26,7 +26,7 @@ mod system_state;
 mod wasm;
 
 pub use cells::EventQueue;
-pub use embedded::{DeployResponseMode, MockEmbeddedExec};
+pub use embedded::{DeployResponseMode, MockEmbeddedExec, StagedStep};
 // Re-exported so the embedded mock's `Target`-based API is usable without a
 // direct `myrmic-tags` dependency in consumer test crates.
 pub use fs::load_into_db;

@@ -1,48 +1,29 @@
-use cell_protocol::{
-    DEPLOYMENT_TABLE, DeploymentCommand, DeploymentConfirmation, ExecRuntimeInfo, Sri,
-    scope_of_deployment,
-};
-use sorg_common::{DbClient, SorgPayload, tb_insert};
+use cell_protocol::{DeploymentCommand, DeploymentConfirmation, ExecRuntimeInfo, Sri};
+use tokio::time::Instant;
 
 use crate::Result;
 use crate::event_loop::Runtime;
+use crate::event_loop::cells::embedded_mailbox::{BOUNDED_WRITE_TIMEOUT, ConfirmationBound};
 
 impl Runtime {
     pub(super) async fn undeploy_wasm_cell_embedded(
         &self,
         cell_sri: &Sri,
         runtime: &ExecRuntimeInfo,
+        request_deadline: Option<Instant>,
     ) -> Result<()> {
         let target = runtime.id();
         let sri = *cell_sri;
 
-        let bytes = DeploymentCommand::Delete { sri }.to_bytes()?;
-        DbClient::new(&self.session)
-            .write_tx_in(scope_of_deployment(target), async |client, tx_id| {
-                Ok(tb_insert(
-                    client.clone(),
-                    tx_id,
-                    scope_of_deployment(target),
-                    DEPLOYMENT_TABLE.to_owned(),
-                    None,
-                    bytes,
-                )
-                .await)
-            })
-            .await
-            .map_err(|err| {
-                sorg_common::custom_err!(
-                    "failed to open delete command tx for cell '{cell_sri}': {err}"
-                )
-            })?
-            .map_err(|err| {
-                sorg_common::custom_err!(
-                    "failed to send delete command for cell '{cell_sri}' to runtime '{target}': {err}"
-                )
-            })?;
+        // A deploy rollback replies to the requester after this write
+        let bound = request_deadline.map(|_| BOUNDED_WRITE_TIMEOUT);
+        self.send_deployment_command(target, sri, DeploymentCommand::Delete { sri }, bound)
+            .await?;
 
         self.await_confirmation(
             target,
+            ConfirmationBound::InitTimeout,
+            request_deadline,
             format!(
                 "timed out waiting for delete confirmation from runtime '{target}' for cell '{cell_sri}'"
             ),
