@@ -1328,6 +1328,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cell-oob-logic"
+version = "0.7.1"
+dependencies = [
+ "myrmic-sdk",
+]
+
+[[package]]
 name = "cell-periodic-fixed-delay-logic"
 version = "0.7.1"
 dependencies = [

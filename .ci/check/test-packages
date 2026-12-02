@@ -107,6 +107,7 @@ cell-ff-sender-logic
 cell-gateway-mount-logic
 cell-nested-logic
 cell-no-init-logic
+cell-oob-logic
 cell-periodic-fixed-delay-logic
 cell-periodic-macro-logic
 cell-room-logic

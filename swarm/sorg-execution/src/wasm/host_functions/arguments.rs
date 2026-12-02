@@ -2,7 +2,7 @@ use myrmic_common::types::error::GENERIC_ERROR;
 use wasmtime::Caller;
 
 use crate::wasm::cell::state::CellState;
-use crate::wasm::host_functions::as_slice_mut;
+use crate::wasm::host_functions::{as_slice_mut, tri};
 use tracing::error;
 
 #[allow(clippy::cast_possible_truncation)]
@@ -28,7 +28,7 @@ pub(super) fn get_arguments(
         return GENERIC_ERROR;
     }
 
-    let data = as_slice_mut(&mut caller, buffer_ptr as usize, n_bytes);
+    let data = tri!(as_slice_mut(&mut caller, buffer_ptr as usize, n_bytes));
 
     // Safety: we're grabbing a slice based on the payload length
     data.copy_from_slice(&bytes);

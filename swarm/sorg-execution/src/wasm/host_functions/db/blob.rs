@@ -79,7 +79,7 @@ pub(crate) async fn blob_store(
 
     // The bytes arrive outside the request so the guest can hand over static
     // data without copying it onto its heap first.
-    let blob = as_slice(&mut caller, blob_ptr as usize, blob_len as usize).to_vec();
+    let blob = tri!(as_slice(&mut caller, blob_ptr as usize, blob_len as usize)).to_vec();
 
     let scope = tri!(transform_scope(&mut caller, scope));
 

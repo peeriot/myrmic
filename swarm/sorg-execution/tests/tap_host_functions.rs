@@ -15,7 +15,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 
-use myrmic_common::types::error::ESTALE;
+use myrmic_common::types::error::{EFAULT, ESTALE};
 use signal_layer_ipc::{MAX_RESOLVE_NAME_LEN, StoreRead, TapStore};
 use wasmtime::{Config, Engine, Instance, Linker, Module, Store};
 
@@ -697,15 +697,15 @@ impl TapStore for LargeRetainedStore {
     }
 }
 
-/// B1a: `buf_ptr` near the end of the 64 `KiB` guest memory page must return -1,
+/// `buf_ptr` near the end of the 64 `KiB` guest memory page must return EFAULT,
 /// NOT panic/abort the host process.
 ///
 /// The guest linear memory is exactly one 64 `KiB` page (65536 bytes).
 /// With a 100-byte retained value: `buf_ptr` = 65500, `buf_len` = 100 →
-/// end = 65600 which is OOB.  The write helper must detect this and return -1
+/// end = 65600 which is OOB.  The write helper must detect this and return EFAULT
 /// to the guest without any index-out-of-bounds panic.
 #[tokio::test]
-async fn test_read_retained_buf_ptr_near_memory_end_returns_minus_one() {
+async fn test_read_retained_buf_ptr_near_memory_end_returns_efault() {
     const PAGE_SIZE: i32 = 65536;
 
     let dir = TempDir::new().unwrap();
@@ -732,19 +732,19 @@ async fn test_read_retained_buf_ptr_near_memory_end_returns_minus_one() {
         &mut store, &instance, "tap_read_retained",
         (handle, buf_ptr, buf_len, ts_ptr, 8i32) -> i32
     );
-    assert_eq!(r, -1, "OOB buf_ptr must return -1, not panic");
+    assert_eq!(r, EFAULT, "OOB buf_ptr must return EFAULT, not panic");
 }
 
-/// B1c: valid `buf_ptr` but an out-of-bounds `ts_out_ptr` — the 8-byte i64 write
+/// Valid `buf_ptr` but an out-of-bounds `ts_out_ptr` — the 8-byte i64 write
 /// would cross the memory boundary, so `write_guest_i64` returns Err and the
-/// host function must return -1 without aborting.
+/// host function must return EFAULT without aborting.
 ///
 /// Guest memory is 64 `KiB` = 65536 bytes.
 /// `ts_out_ptr` = 65533 → 65533 + 8 = 65541 > 65536 (OOB by 5 bytes).
 /// `buf_ptr` = 256 and `buf_len` = 2 are fully in-bounds, so bytes would be
-/// written successfully; only the `ts_out` write triggers the -1.
+/// written successfully; only the `ts_out` write triggers the EFAULT.
 #[tokio::test]
-async fn test_read_retained_oob_ts_out_ptr_returns_minus_one() {
+async fn test_read_retained_oob_ts_out_ptr_returns_efault() {
     const PAGE_SIZE: i32 = 65536;
 
     let dir = TempDir::new().unwrap();
@@ -768,18 +768,18 @@ async fn test_read_retained_oob_ts_out_ptr_returns_minus_one() {
         &mut store, &instance, "tap_read_retained",
         (handle, 256i32, 64i32, ts_out_ptr, 8i32) -> i32
     );
-    assert_eq!(r, -1, "OOB ts_out_ptr must return -1, not panic");
+    assert_eq!(r, EFAULT, "OOB ts_out_ptr must return EFAULT, not panic");
 }
 
-/// B1d: `tap_list_entry` with a valid name buffer but an out-of-bounds
+/// `tap_list_entry` with a valid name buffer but an out-of-bounds
 /// `out_kind_ptr` — the 4-byte i32 write crosses the memory boundary, so
-/// `write_guest_i32` returns Err and the host function must return -1.
+/// `write_guest_i32` returns Err and the host function must return EFAULT.
 ///
 /// Guest memory is 64 `KiB` = 65536 bytes.
 /// `out_kind_ptr` = 65534 → 65534 + 4 = 65538 > 65536 (OOB by 2 bytes).
 /// `name_ptr` = 256 and `name_len` = 64 are in-bounds.
 #[tokio::test]
-async fn test_list_entry_oob_out_kind_ptr_returns_minus_one() {
+async fn test_list_entry_oob_out_kind_ptr_returns_efault() {
     const PAGE_SIZE: i32 = 65536;
 
     let dir = TempDir::new().unwrap();
@@ -796,18 +796,18 @@ async fn test_list_entry_oob_out_kind_ptr_returns_minus_one() {
         &mut store, &instance, "tap_list_entry",
         (0i32, 256i32, 64i32, out_kind_ptr, 4i32) -> i32
     );
-    assert_eq!(r, -1, "OOB out_kind_ptr must return -1, not panic");
+    assert_eq!(r, EFAULT, "OOB out_kind_ptr must return EFAULT, not panic");
 }
 
-/// B1b: a NEGATIVE `buf_len` must not be sign-cast to `usize::MAX` — the host
-/// function must return -1 to the guest, not attempt a near-infinite write.
+/// A NEGATIVE `buf_len` must not be sign-cast to `usize::MAX` - the host
+/// function must return EFAULT to the guest, not attempt a near-infinite write.
 ///
 /// i32 -1 cast to usize becomes `usize::MAX` on all 32/64-bit platforms.  If the
 /// code does `bytes.len().min(buf_len as usize)` it returns `bytes.len()` which is
-/// then used in a write — and would be OOB at large `buf_ptrs`, or silently writes
-/// without the caller's consent.  The correct fix is to reject `buf_len` < 0 → -1.
+/// then used in a write - and would be OOB at large `buf_ptrs`, or silently writes
+/// without the caller's consent.  The correct fix is to reject `buf_len` < 0 -> EFAULT.
 #[tokio::test]
-async fn test_read_retained_negative_buf_len_returns_minus_one() {
+async fn test_read_retained_negative_buf_len_returns_efault() {
     let dir = TempDir::new().unwrap();
     let (path, listener) = bind_in_tempdir(&dir);
     tokio::spawn(serve_taps(listener, Arc::new(LargeRetainedStore)));
@@ -821,15 +821,15 @@ async fn test_read_retained_negative_buf_len_returns_minus_one() {
     let handle: i32 = call_tap!(&mut store, &instance, "tap_resolve", (0i32, i32::try_from(name.len()).unwrap()) -> i32);
     assert!(handle >= 1, "expected valid handle");
 
-    // buf_len = -1 (negative i32) — must be rejected immediately → -1.
-    // Without the fix: -1i32 as usize = usize::MAX; .min(usize::MAX) returns 100;
-    // then write_guest_bytes at ptr=256, len=100 would succeed (in-bounds), so
-    // the function would return 100 rather than -1.
+    // buf_len = -1 (negative i32) - must be rejected immediately -> EFAULT.
     let r: i32 = call_tap!(
         &mut store, &instance, "tap_read_retained",
         (handle, 256i32, -1i32, 0i32, 8i32) -> i32
     );
-    assert_eq!(r, -1, "negative buf_len must return -1, not a byte count");
+    assert_eq!(
+        r, EFAULT,
+        "negative buf_len must return EFAULT, not a byte count"
+    );
 }
 
 // ── Tap-argument bounds ──────────────────────────────────────────────────────
@@ -987,7 +987,7 @@ async fn test_resolve_name_len_past_bound_returns_minus_one() {
 /// A negative `name_len` must be rejected before the sign-losing cast, matching
 /// `tap_list_entry` and the read functions.
 #[tokio::test]
-async fn test_resolve_negative_name_len_returns_minus_one() {
+async fn test_resolve_negative_name_len_returns_efault() {
     let dir = TempDir::new().unwrap();
     let (path, listener) = bind_in_tempdir(&dir);
     tokio::spawn(serve_taps(listener, Arc::new(StubStore::new())));
@@ -998,13 +998,13 @@ async fn test_resolve_negative_name_len_returns_minus_one() {
 
     write_str(&mut store, &instance, 0, "temp");
     let r: i32 = call_tap!(&mut store, &instance, "tap_resolve", (0i32, -1i32) -> i32);
-    assert_eq!(r, -1, "negative name_len must return -1");
+    assert_eq!(r, EFAULT, "negative name_len must return EFAULT");
 }
 
-/// Negative-length rejection is uniform: the batch stub reports -1 too rather
+/// Negative-length rejection is uniform: the batch stub reports EFAULT too rather
 /// than its usual 0.
 #[tokio::test]
-async fn test_drain_batch_negative_buf_len_returns_minus_one() {
+async fn test_drain_batch_negative_buf_len_returns_efault() {
     let dir = TempDir::new().unwrap();
     let (path, listener) = bind_in_tempdir(&dir);
     tokio::spawn(serve_taps(listener, Arc::new(StubStore::new())));
@@ -1014,12 +1014,12 @@ async fn test_drain_batch_negative_buf_len_returns_minus_one() {
     let instance = make_instance(&linker, &mut store, &engine).await;
 
     let r: i32 = call_tap!(&mut store, &instance, "tap_drain_batch", (1i32, 256i32, -1i32) -> i32);
-    assert_eq!(r, -1, "negative buf_len must return -1");
+    assert_eq!(r, EFAULT, "negative buf_len must return EFAULT");
 }
 
 /// A negative `name_len` in `tap_list_entry` is rejected the same way.
 #[tokio::test]
-async fn test_list_entry_negative_name_len_returns_minus_one() {
+async fn test_list_entry_negative_name_len_returns_efault() {
     let dir = TempDir::new().unwrap();
     let (path, listener) = bind_in_tempdir(&dir);
     tokio::spawn(serve_taps(listener, Arc::new(StubStore::new())));
@@ -1032,7 +1032,7 @@ async fn test_list_entry_negative_name_len_returns_minus_one() {
         &mut store, &instance, "tap_list_entry",
         (0i32, 256i32, -1i32, 512i32, 4i32) -> i32
     );
-    assert_eq!(r, -1, "negative name_len must return -1");
+    assert_eq!(r, EFAULT, "negative name_len must return EFAULT");
 }
 
 /// swarm#1315: `tap_type_id` writes the slot's declared wire type for a valid
@@ -1072,8 +1072,11 @@ async fn test_tap_type_id_round_trip_and_errors() {
         call_tap!(&mut store, &instance, "tap_type_id", (9999i32, 512i32, 4i32) -> i32);
     assert_eq!(status, -1);
 
-    // OOB out pointer (4-byte write would cross the page end) → -1.
+    // OOB out pointer (4-byte write would cross the page end) -> EFAULT.
     let status: i32 =
         call_tap!(&mut store, &instance, "tap_type_id", (vh, PAGE_SIZE - 2, 4i32) -> i32);
-    assert_eq!(status, -1, "OOB out_id_ptr must return -1, not panic");
+    assert_eq!(
+        status, EFAULT,
+        "OOB out_id_ptr must return EFAULT, not panic"
+    );
 }

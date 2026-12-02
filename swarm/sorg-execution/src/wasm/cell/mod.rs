@@ -1,6 +1,7 @@
 //! Module for wasm-based cells
 
 use std::collections::HashSet;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 pub(crate) mod cell_task;
@@ -9,6 +10,7 @@ pub(crate) mod state;
 
 use cell_protocol::{BlobHash, Gen, Sri};
 use db_client::Session;
+use futures::FutureExt;
 use opentelemetry::trace::SpanContext;
 use sorg_common::{PoisonSnd, SpawnLineage, bail, custom_err};
 use tokio::sync::oneshot::{Sender, channel};
@@ -228,7 +230,15 @@ async fn call_cell_inits(
     };
 
     let result: Result<()> = async {
-        call_init(instance, store, lineage, arguments).await?;
+        // Init runs inline on the exec event loop; a host panic must fail this
+        // deploy, not the loop. The panic hook has already logged the message.
+        let Ok(init) = AssertUnwindSafe(call_init(instance, store, lineage, arguments))
+            .catch_unwind()
+            .await
+        else {
+            bail!("cell init panicked");
+        };
+        init?;
         sorg_common::instance_registry::insert_registry_entry_in_tx(session, tx_id, &record)
             .await?;
         Ok(())

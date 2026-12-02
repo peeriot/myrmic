@@ -24,6 +24,11 @@ pub const ENOMEM: i32 = -12;
 /// Permission denied (POSIX `EACCES`).
 pub const EACCES: i32 = -13;
 
+/// Bad address (POSIX `EFAULT`): a pointer/length range lies outside the
+/// cell's memory, including a range whose end overflows. The SDK surfaces it
+/// as `ApiError::InvalidAddress`.
+pub const EFAULT: i32 = -14;
+
 /// Invalid argument (POSIX `EINVAL`).
 pub const EINVAL: i32 = -22;
 
