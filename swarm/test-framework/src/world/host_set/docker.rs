@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
@@ -26,10 +29,26 @@ struct DockerShared {
     daemon: docker::Daemon,
     network: Arc<docker::ManagedNetwork>,
     image: &'static docker::Image,
+    /// what every host gets from [`CONTAINER_ENV`]: `NAME=value`
+    host_env: Vec<String>,
+    /// what every host gets from [`CONTAINER_SHARED_DIRS`]: the docker host's directory, and the
+    /// path the test and the host see it at
+    shared_dirs: Vec<(PathBuf, PathBuf)>,
 }
 
 /// The environment variable naming the container the test runs in, if it runs in one.
 pub const TEST_CONTAINER: &str = "MYRMIC_TEST_CONTAINER";
+
+/// The environment variable naming variables of the test's environment, separated by `:`, that
+/// every host of a docker network gets too, with the test's values, e.g. `LLVM_PROFILE_FILE` in a
+/// coverage run.
+pub const CONTAINER_ENV: &str = "MYRMIC_CONTAINER_ENV";
+
+/// The environment variable naming directories of the test's container ([`TEST_CONTAINER`]),
+/// separated by `:`, that every host of a docker network sees at the same paths, e.g. where a
+/// coverage run collects its profiles. Each must lie in a directory the docker host mounts into
+/// the test's container.
+pub const CONTAINER_SHARED_DIRS: &str = "MYRMIC_CONTAINER_SHARED_DIRS";
 
 /// The image's Dockerfile; its binaries come from the workspace build.
 const DOCKERFILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docker/Dockerfile");
@@ -45,6 +64,8 @@ impl Docker {
             Err(std::env::VarError::NotPresent) => None,
             Err(err) => panic!("invalid ${TEST_CONTAINER}: {err}"),
         };
+        let host_env = get_host_env();
+        let shared_dirs = get_shared_dirs(daemon, test_container.as_deref()).await;
         let name = format!("myrmic-net-{}", uuid::Uuid::new_v4().simple());
         let network =
             docker::ManagedNetwork::create(daemon.clone(), &name, test_container.as_deref()).await;
@@ -55,6 +76,8 @@ impl Docker {
                 daemon: daemon.clone(),
                 network: Arc::new(network),
                 image,
+                host_env,
+                shared_dirs,
             }),
         }
     }
@@ -79,13 +102,21 @@ impl Docker {
             daemon,
             network,
             image,
+            host_env,
+            shared_dirs,
         } = &*self.shared;
         let name = format!("{}-{}", network.get_name(), uuid::Uuid::new_v4().simple());
         // `NET_ADMIN` for the nftables, traffic control and interface settings of the faults
-        let container = docker::ManagedContainer::builder(image, daemon.clone(), &name)
+        let mut container = docker::ManagedContainer::builder(image, daemon.clone(), &name)
             .command(&["sleep", "infinity"])
             .capabilities(&["NET_ADMIN"])
             .network(network.clone());
+        for variable in host_env {
+            container = container.env(variable);
+        }
+        for (host_dir, path) in shared_dirs {
+            container = container.bind(host_dir, path);
+        }
         let container = S::mount_data(container).run().await;
         let address = container
             .get_container_ip(network.get_name())
@@ -200,4 +231,97 @@ async fn strip(binary: &Path, stripped: &Path) {
         "strip of {} failed: {status}",
         binary.display()
     );
+}
+
+/// `NAME=value` for each variable [`CONTAINER_ENV`] names, with the test's value
+fn get_host_env() -> Vec<String> {
+    match std::env::var(CONTAINER_ENV) {
+        Ok(names) => names
+            .split(':')
+            .map(|name| {
+                let value = std::env::var(name).unwrap_or_else(|err| {
+                    panic!("${CONTAINER_ENV} names ${name}, which the test can't pass on: {err}")
+                });
+                format!("{name}={value}")
+            })
+            .collect(),
+        Err(std::env::VarError::NotPresent) => vec![],
+        Err(err) => panic!("invalid ${CONTAINER_ENV}: {err}"),
+    }
+}
+
+/// The directories [`CONTAINER_SHARED_DIRS`] names, each as a pair: its path on the docker host,
+/// and its path in the test's container (see [`get_host_dirs`])
+async fn get_shared_dirs(
+    daemon: &docker::Daemon,
+    test_container: Option<&str>,
+) -> Vec<(PathBuf, PathBuf)> {
+    match std::env::var(CONTAINER_SHARED_DIRS) {
+        Ok(dirs) => {
+            let test_container = test_container.unwrap_or_else(|| {
+                panic!(
+                    "${CONTAINER_SHARED_DIRS} shares directories of the test's container, so it \
+                     needs ${TEST_CONTAINER}"
+                )
+            });
+            get_host_dirs(daemon, test_container, &dirs).await
+        }
+        Err(std::env::VarError::NotPresent) => vec![],
+        Err(err) => panic!("invalid ${CONTAINER_SHARED_DIRS}: {err}"),
+    }
+}
+
+/// Find where the directories `dirs` (`:`-separated paths in the test's container
+/// `test_container`) are on the docker host, and return each as a pair: its path on the docker
+/// host, and its path in the test's container.
+///
+/// A host container mounts a directory by its path on the docker host, but the test only knows
+/// the path in its own container: the directory `/__w/swarm-ci` of a CI job's container is
+/// `/home/github/general-2/swarm-ci` on the docker host. The mounts of the test's container say
+/// which docker host directory appears where in it.
+async fn get_host_dirs(
+    daemon: &docker::Daemon,
+    test_container: &str,
+    dirs: &str,
+) -> Vec<(PathBuf, PathBuf)> {
+    let inspect = daemon
+        .inspect_container(test_container, None)
+        .await
+        .unwrap_or_else(|err| {
+            panic!("failed to inspect the test's container {test_container}: {err}")
+        });
+    // no list means no mounts
+    let mounts = inspect.mounts.unwrap_or_default();
+    dirs.split(':')
+        .map(|dir| {
+            let dir = Path::new(dir);
+            // the innermost mount that holds `dir`, e.g. `/__w/_temp` rather than `/__w`
+            let (source, destination) = mounts
+                .iter()
+                .filter_map(|mount| {
+                    let destination = Path::new(
+                        mount
+                            .destination
+                            .as_deref()
+                            .expect("docker reports where each mount is"),
+                    );
+                    dir.starts_with(destination)
+                        .then_some((mount.source.as_deref(), destination))
+                })
+                .max_by_key(|(_, destination)| destination.components().count())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} isn't in any directory the docker host mounts into the test's container",
+                        dir.display()
+                    )
+                });
+            let source = source.unwrap_or_else(|| {
+                panic!("docker reports no source for the mount at {}", destination.display())
+            });
+            let inside = dir
+                .strip_prefix(destination)
+                .expect("the mount was picked for holding the directory");
+            (Path::new(source).join(inside), dir.to_owned())
+        })
+        .collect()
 }
