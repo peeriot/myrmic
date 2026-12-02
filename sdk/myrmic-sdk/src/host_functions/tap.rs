@@ -40,6 +40,7 @@ mod c_functions {
         /// - bytes written (`> 0`) on success
         /// - `0` if no value has been stored yet
         /// - [`crate::EINVAL`] if the supplied buffer is too small for the serialized value
+        /// - `EFAULT` if a buffer range lies outside the cell's memory or its length is negative
         /// - negative on error (wrong slot kind, invalid handle, timestamp buffer too small, …)
         pub(super) fn tap_read_retained(
             handle: c_int,
@@ -60,6 +61,7 @@ mod c_functions {
         /// - bytes written (`> 0`) on success
         /// - `0` if the event queue is empty
         /// - [`crate::EINVAL`] if the supplied buffer is too small for the serialized event
+        /// - `EFAULT` if the buffer range lies outside the cell's memory or its length is negative
         /// - negative on error (wrong slot kind, invalid handle, …)
         pub(super) fn tap_take_event(handle: c_int, buf: *mut u8, buf_len: c_int) -> c_int;
 

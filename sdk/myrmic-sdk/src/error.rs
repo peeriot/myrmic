@@ -40,6 +40,9 @@ pub enum ApiError {
     /// Another cell has claimed exclusive ownership of the signal layer; this
     /// cell cannot write outlets.
     SignalLayerClaimed,
+    /// A pointer/length range handed to the host lies outside the cell's
+    /// memory; the host refused the call.
+    InvalidAddress,
     /// The handle is not — or is no longer — valid for this operation: the
     /// backing service is gone, the handle predates a reconnect, or it was
     /// never issued. Re-resolve to obtain a fresh handle; retrying with the
@@ -69,6 +72,7 @@ impl Display for ApiError {
             ApiError::NotReady => "not ready, try again",
             ApiError::SignalLayerClaimed => "signal layer claimed by another cell",
             ApiError::Unavailable => "unavailable, re-resolve the handle",
+            ApiError::InvalidAddress => "address range outside cell memory",
             ApiError::TypeMismatch { .. } => "wire type mismatch between cell and slot",
         };
         write!(f, "{msg}")
@@ -82,6 +86,7 @@ impl From<c_int> for ApiError {
             -11 => ApiError::NotReady,
             myrmic_common::types::error::ENOMEM => ApiError::BufferTooSmall,
             -13 => ApiError::SignalLayerClaimed,
+            myrmic_common::types::error::EFAULT => ApiError::InvalidAddress,
             myrmic_common::types::error::ESTALE => ApiError::Unavailable,
             -127 => ApiError::Serde("unable to serialise request"),
             n => ApiError::UnknownErrorCode(n),
@@ -101,6 +106,7 @@ impl From<ApiError> for &'static str {
             ApiError::NotReady => "not ready, try again",
             ApiError::SignalLayerClaimed => "signal layer claimed by another cell",
             ApiError::Unavailable => "unavailable, re-resolve the handle",
+            ApiError::InvalidAddress => "address range outside cell memory",
             ApiError::TypeMismatch { .. } => "wire type mismatch between cell and slot",
         }
     }
@@ -108,13 +114,18 @@ impl From<ApiError> for &'static str {
 
 #[cfg(test)]
 mod tests {
-    use myrmic_common::types::error::{EINVAL, ESTALE};
+    use myrmic_common::types::error::{EFAULT, EINVAL, ESTALE};
 
     use super::ApiError;
 
     #[test]
     fn estale_maps_to_unavailable() {
         assert!(matches!(ApiError::from(ESTALE), ApiError::Unavailable));
+    }
+
+    #[test]
+    fn efault_maps_to_invalid_address() {
+        assert!(matches!(ApiError::from(EFAULT), ApiError::InvalidAddress));
     }
 
     #[test]

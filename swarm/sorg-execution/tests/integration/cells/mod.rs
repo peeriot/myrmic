@@ -2,6 +2,7 @@ mod events;
 mod handler_crash;
 mod init;
 mod macros;
+mod oob_host_call;
 mod periodic;
 mod runtime;
 mod sorg_client;

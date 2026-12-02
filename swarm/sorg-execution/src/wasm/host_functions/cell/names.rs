@@ -10,7 +10,7 @@ use tracing::warn;
 use wasmtime::Caller;
 
 use crate::wasm::cell::state::CellState;
-use crate::wasm::host_functions::{as_slice_mut, decode};
+use crate::wasm::host_functions::{as_slice_mut, decode, tri};
 
 /// Writes the name the cell `sri` was registered or spawned under into the
 /// guest buffer, as raw UTF-8, so the guest can size the buffer to its own
@@ -51,6 +51,6 @@ pub(crate) async fn cell_name_host(
         return ENOMEM;
     };
 
-    as_slice_mut(&mut caller, buffer_ptr as usize, bytes.len()).copy_from_slice(bytes);
+    tri!(as_slice_mut(&mut caller, buffer_ptr as usize, bytes.len())).copy_from_slice(bytes);
     len
 }

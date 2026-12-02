@@ -11,7 +11,10 @@ use myrmic_common::types::error::{ENOMEM, GENERIC_ERROR, SUCCESS};
 use tracing::error;
 use wasmtime::Caller;
 
-use crate::wasm::{cell::state::CellState, host_functions::as_slice_mut};
+use crate::wasm::{
+    cell::state::CellState,
+    host_functions::{as_slice_mut, tri},
+};
 
 pub(crate) fn runtime_tags_len(tags: &LiveTags) -> i32 {
     match encode_tags(tags) {
@@ -80,7 +83,7 @@ fn write_bytes(
         return ENOMEM;
     }
 
-    let data = as_slice_mut(caller, buffer_ptr as usize, encoded.len());
+    let data = tri!(as_slice_mut(caller, buffer_ptr as usize, encoded.len()));
     data.copy_from_slice(encoded);
 
     SUCCESS

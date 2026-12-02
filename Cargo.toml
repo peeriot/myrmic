@@ -181,6 +181,7 @@ default-members = [
     "tests/fixtures/cell-gateway-mount-logic",
     "tests/fixtures/cell-nested-logic",
     "tests/fixtures/cell-no-init-logic",
+    "tests/fixtures/cell-oob-logic",
     "tests/fixtures/cell-periodic-fixed-delay-logic",
     "tests/fixtures/cell-periodic-macro-logic",
     "tests/fixtures/cell-room-logic",

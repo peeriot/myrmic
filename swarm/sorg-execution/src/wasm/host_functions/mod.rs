@@ -3,7 +3,7 @@ use std::future::Future;
 use cell_protocol::node_tags::LiveTags;
 use errors::report_error;
 use logging::log;
-use myrmic_common::types::error::GENERIC_ERROR;
+use myrmic_common::types::error::{EFAULT, GENERIC_ERROR};
 use wasmtime::{Caller, Linker, Memory};
 
 use crate::{
@@ -504,14 +504,37 @@ fn get_memory<T>(caller: &mut Caller<'_, T>) -> Memory {
         .expect("module memory checked during module load")
 }
 
-fn as_slice<'a, T>(caller: &'a mut Caller<'_, T>, ptr: usize, len: usize) -> &'a [u8] {
-    let memory = get_memory(caller);
-    &memory.data(&*caller)[ptr..(ptr + len)]
+/// The guest bytes `ptr..ptr + len`, or `None` if the range is outside `data`.
+fn guest_slice(data: &[u8], ptr: usize, len: usize) -> Option<&[u8]> {
+    ptr.checked_add(len).and_then(|end| data.get(ptr..end))
 }
 
-fn as_slice_mut<'a, T>(caller: &'a mut Caller<'_, T>, ptr: usize, len: usize) -> &'a mut [u8] {
+/// Mutable twin of [`guest_slice`].
+fn guest_slice_mut(data: &mut [u8], ptr: usize, len: usize) -> Option<&mut [u8]> {
+    ptr.checked_add(len).and_then(|end| data.get_mut(ptr..end))
+}
+
+/// Borrows guest memory; [`EFAULT`] if the range is outside the cell's memory.
+fn as_slice<'a, T>(
+    caller: &'a mut Caller<'_, T>,
+    ptr: usize,
+    len: usize,
+) -> std::result::Result<&'a [u8], i32> {
     let memory = get_memory(caller);
-    &mut memory.data_mut(&mut *caller)[ptr..(ptr + len)]
+
+    guest_slice(memory.data(&*caller), ptr, len).ok_or(EFAULT)
+}
+
+/// Mutably borrows guest memory; [`EFAULT`] if the range is outside the
+/// cell's memory.
+fn as_slice_mut<'a, T>(
+    caller: &'a mut Caller<'_, T>,
+    ptr: usize,
+    len: usize,
+) -> std::result::Result<&'a mut [u8], i32> {
+    let memory = get_memory(caller);
+
+    guest_slice_mut(memory.data_mut(&mut *caller), ptr, len).ok_or(EFAULT)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -520,7 +543,7 @@ fn decode<T: serde::de::DeserializeOwned>(
     payload_len: u32,
     context: &str,
 ) -> std::result::Result<T, i32> {
-    let data = as_slice(caller, payload_ptr as usize, payload_len as usize);
+    let data = as_slice(caller, payload_ptr as usize, payload_len as usize)?;
 
     match postcard::take_from_bytes::<T>(data) {
         Ok((ty, _)) => Ok(ty),
@@ -538,13 +561,45 @@ fn encode<T: serde::Serialize>(
     response: &T,
     context: &str,
 ) -> std::result::Result<(), i32> {
-    let data = as_slice_mut(caller, out_ptr as usize, out_len as usize);
+    let data = as_slice_mut(caller, out_ptr as usize, out_len as usize)?;
 
     match postcard::to_slice(response, data) {
         Ok(_) => Ok(()),
         Err(err) => {
             tracing::error!("failed to write {}: {}", context, err);
             Err(GENERIC_ERROR)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::guest_slice;
+
+    #[test]
+    fn guest_slice_accepts_only_ranges_inside_memory() {
+        const MEM: usize = 16;
+        let max = u32::MAX as usize;
+        let data: Vec<u8> = (0..16).collect();
+
+        // (ptr, len, expected range)
+        let rows = [
+            (2, 3, Some(2..5)),
+            (MEM - 4, 4, Some(MEM - 4..MEM)),
+            (MEM, 0, Some(MEM..MEM)),
+            (MEM + 1, 0, None),
+            (MEM - 4, 5, None),
+            (usize::MAX, 1, None),
+            (1, usize::MAX, None),
+            (max, max, None),
+        ];
+
+        for (ptr, len, expected) in rows {
+            assert_eq!(
+                guest_slice(&data, ptr, len),
+                expected.map(|range| &data[range]),
+                "ptr {ptr}, len {len}"
+            );
         }
     }
 }
