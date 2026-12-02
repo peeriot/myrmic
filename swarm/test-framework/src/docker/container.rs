@@ -196,8 +196,10 @@ impl ManagedContainer {
             name,
             command: &[],
             capabilities: &[],
+            env: vec![],
             tmpfs: vec![],
             volumes: vec![],
+            binds: vec![],
             network: None,
         }
     }
@@ -210,8 +212,12 @@ pub(crate) struct ContainerBuilder<'a> {
     name: &'a str,
     command: &'a [&'a str],
     capabilities: &'a [&'a str],
+    /// `NAME=value`
+    env: Vec<&'a str>,
     tmpfs: Vec<(&'a str, &'a str)>,
     volumes: Vec<&'a str>,
+    /// `<directory on the docker host>:<path in the container>`
+    binds: Vec<String>,
     network: Option<Arc<ManagedNetwork>>,
 }
 
@@ -225,6 +231,19 @@ impl<'a> ContainerBuilder<'a> {
     /// extra Linux capabilities, e.g. `NET_ADMIN`
     pub(crate) fn capabilities(mut self, capabilities: &'a [&'a str]) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// the environment variable `variable` (`NAME=value`), for every process in the container
+    pub(crate) fn env(mut self, variable: &'a str) -> Self {
+        self.env.push(variable);
+        self
+    }
+
+    /// the directory `host_dir` of the docker host mounted at `path`
+    pub(crate) fn bind(mut self, host_dir: &Path, path: &Path) -> Self {
+        self.binds
+            .push(format!("{}:{}", host_dir.display(), path.display()));
         self
     }
 
@@ -254,7 +273,7 @@ impl<'a> ContainerBuilder<'a> {
         let options = CreateContainerOptionsBuilder::default().name(name).build();
         let created = self
             .docker
-            .create_container(Some(options), self.create_body())
+            .create_container(Some(options), self.get_create_settings())
             .await
             .unwrap_or_else(|err| panic!("failed to create container {name}: {err}"));
         // owned from here on, so a failure below still removes the container
@@ -271,24 +290,8 @@ impl<'a> ContainerBuilder<'a> {
         managed
     }
 
-    /// the container's settings for docker's create API
-    fn create_body(&self) -> ContainerCreateBody {
-        let mut env = None;
-        let mut binds = None;
-
-        if let Ok(profile_file) = std::env::var("LLVM_PROFILE_FILE") {
-            let profile_path = Path::new(&profile_file);
-            let host_dir = profile_path
-                .parent()
-                .map_or_else(|| ".".to_owned(), |p| p.to_string_lossy().into_owned());
-            let filename = profile_path.file_name().map_or_else(
-                || "default.profraw".to_owned(),
-                |f| f.to_string_lossy().into_owned(),
-            );
-            env = Some(vec![format!("LLVM_PROFILE_FILE=/coverage/{filename}")]);
-            binds = Some(vec![format!("{host_dir}:/coverage")]);
-        }
-
+    /// the container's settings, as docker's create request carries them
+    fn get_create_settings(&self) -> ContainerCreateBody {
         ContainerCreateBody {
             image: Some(self.image.get_tag().to_owned()),
             cmd: (!self.command.is_empty()).then(|| {
@@ -297,7 +300,12 @@ impl<'a> ContainerBuilder<'a> {
                     .map(|arg| (*arg).to_owned())
                     .collect::<Vec<_>>()
             }),
-            env,
+            env: Some(
+                self.env
+                    .iter()
+                    .map(|variable| (*variable).to_owned())
+                    .collect(),
+            ),
             networking_config: self.network.as_deref().map(|network| NetworkingConfig {
                 endpoints_config: Some(std::collections::HashMap::from([(
                     network.get_name().to_owned(),
@@ -305,7 +313,7 @@ impl<'a> ContainerBuilder<'a> {
                 )])),
             }),
             host_config: Some(HostConfig {
-                binds,
+                binds: Some(self.binds.clone()),
                 cap_add: Some(
                     self.capabilities
                         .iter()
