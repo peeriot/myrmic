@@ -20,7 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use zenoh::Session;
 
 use crate::Result;
-use crate::wasm::cell::state::DropHandle;
+use crate::wasm::cell::state::{Attempts, DropHandle};
 #[cfg(feature = "ble-linux")]
 use crate::wasm::cell::{CellCommand, CommandOrigin};
 use crate::wasm::cell::{
@@ -95,6 +95,10 @@ pub(crate) struct CellMessageHandler {
 }
 
 impl CellMessageHandler {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a cell's runtime settings are threaded through as is"
+    )]
     pub(crate) fn new(
         session: Session,
         sri: Sri,
@@ -102,6 +106,8 @@ impl CellMessageHandler {
         event_handlers: HashSet<String>,
         mailbox_poll_interval: Duration,
         mailbox_batch_size: usize,
+        max_delivery_attempts: u32,
+        attempts: Attempts,
     ) -> (Self, mpsc::Receiver<IncomingMessage>, oneshot::Receiver<()>) {
         let (message_tx, message_rx) = mpsc::channel(QUEUE_CAPACITY);
 
@@ -114,6 +120,8 @@ impl CellMessageHandler {
             message_tx.clone(),
             mailbox_poll_interval,
             mailbox_batch_size,
+            max_delivery_attempts,
+            attempts,
         );
 
         let msg_handler = Self {
@@ -472,14 +480,15 @@ async fn event_listener(
                 attachment,
             } = event;
 
+            let span_context = attachment.span_context();
             let event = CellEvent {
                 event,
                 payload,
-                sender: attachment.sender(),
+                attachment,
             };
 
             let msg = IncomingMessage {
-                span_context: attachment.span_context(),
+                span_context,
                 message: CellMessage::Event(event),
                 queued_at: None,
             };

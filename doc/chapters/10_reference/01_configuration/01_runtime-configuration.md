@@ -22,12 +22,13 @@ The `--connect` and `--listen` flags of [`myrmic runtimes start`](../02_myrmic-c
 
 Configures the execution behavior.
 
-- `mailbox_poll_interval_ms` *(optional)* - How often the runtime checks for new inbound messages, in milliseconds. Defaults to `5000`.
+- `mailbox_poll_interval_ms` *(optional)* - How often the runtime checks for new inbound messages, in milliseconds. On OS Nodes it also spaces the retries of a failing Event (give or take 20%). Defaults to `5000`.
 - `mailbox_batch_size` *(optional)* - Number of event rows fetched per mailbox poll interval. Defaults to `8`.
 - `tags` *(optional)* - Capability tags this runtime advertises. Controls which Cells are placed on this runtime. Tags set here are combined with any additional tags passed via the CLI at startup. Defaults to none.
 - `max_fuel_per_handler` *(optional)* - Compute budget the runtime grants to each handler invocation - limits how many wasm instructions a single handler invocation may execute before it is interrupted. Every invocation gets its own fresh budget, independent of the Cell and of previous invocations. See [External Links](#external-links) for the underlying wasmtime fuel mechanism. Defaults to unlimited.
 - `fuel_yield_interval` *(optional)* - Number of fuel units a Cell consumes before yielding to the async scheduler, letting other tasks run. See [External Links](#external-links) for the underlying wasmtime fuel mechanism. Defaults to `1000`.
 - `init_timeout_secs` *(optional)* - How long to wait for a Cell to initialize, in seconds. If exceeded, initialization fails and the entire deployment is rolled back. Defaults to `10.0`.
+- `max_delivery_attempts` *(optional)* - How often a failing message is handed to its Handler before it is moved to the Cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md). A Handler error and a trap both count as a failed attempt. The count is kept in memory per message and starts again after a Node restart. `0` means unlimited: a failing message is retried until it succeeds, but a Command without a Handler is still dead-lettered. An Event that always fails then holds back the other Messages of its Cell. Defaults to `3`. Boards use the fixed default and have no setting.
 
 ## `db`
 

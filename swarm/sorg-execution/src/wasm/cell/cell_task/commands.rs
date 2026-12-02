@@ -7,19 +7,20 @@ use sorg_common::CellCommandOutcome;
 use tracing::debug;
 use wasmtime::{Instance, Store, WasmParams};
 
-use crate::wasm::cell::cell_task::metrics;
+use crate::wasm::cell::cell_task::{Outcome, metrics};
 use crate::wasm::cell::state::CellState;
 use crate::wasm::cell::{CellCommand, CommandOrigin, sri_parts};
 
-/// Returns whether the handler ran to completion; a `false` rolls the command's
-/// transaction back, leaving it in the mailbox.
+/// Runs the command's handler. On success the command is consumed inside the
+/// handler's transaction; otherwise the transaction is rolled back and the
+/// command stays in the mailbox, for the producer to retry or dead-letter.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(crate) async fn handle_command(
     instance: &Instance,
     store: &mut Store<CellState>,
     sri: &Sri,
     cmd: CellCommand,
-) -> bool {
+) -> Outcome {
     let CellCommand {
         cmd,
         payload,
@@ -35,23 +36,23 @@ pub(crate) async fn handle_command(
     // Commands are fire-and-forget: there is nobody to hand the error back to,
     // so log it and let the rolled-back transaction be the real consequence.
     match execute_command_export(payload, store, instance, sri, &cmd, sender).await {
-        Ok(()) => consume(store, origin),
-        // A command this cell does not serve can never succeed, so consume it
-        // rather than leave it redelivering forever. Anything else is rolled
-        // back and comes round again.
+        Ok(()) if consume(store, origin) => Outcome::Succeeded,
+        Ok(()) => Outcome::Failed("unable to consume the command".to_owned()),
+        // A command this cell does not serve can never succeed, so it is not
+        // retried: the producer moves it to the dead letters.
         Err(CellCommandError::CommandNotPresent) => {
             tracing::warn!(
-                "cell '{sri}' does not serve cmd '{c}'; discarding it",
+                "cell '{sri}' does not serve cmd '{c}'; moving to dead letters",
                 c = cmd.as_ref()
             );
-            consume(store, origin)
+            Outcome::NoHandler
         }
         Err(err) => {
             tracing::warn!(
                 "cell '{sri}' error processing cmd '{c}': {err:?}",
                 c = cmd.as_ref()
             );
-            false
+            Outcome::Failed(err.to_string())
         }
     }
 }

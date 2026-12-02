@@ -174,6 +174,7 @@ where
             name: uuid::Uuid::new_v4().to_string(),
             persistent: false,
             config: None,
+            max_delivery_attempts: None,
             connect: vec![],
             listen: vec![],
         }
@@ -439,6 +440,7 @@ pub struct RuntimeBuilder<'a, B> {
     name: String,
     persistent: bool,
     config: Option<String>,
+    max_delivery_attempts: Option<u32>,
     connect: Vec<String>,
     listen: Vec<String>,
 }
@@ -484,6 +486,14 @@ where
         self
     }
 
+    /// `execution.max_delivery_attempts` in the generated runtime config: how often a failing
+    /// message is handed to its handler before it is dead-lettered, `0` for unlimited. Unset, the
+    /// runtime's default applies. Not with [`Self::config`].
+    pub fn max_delivery_attempts(mut self, attempts: u32) -> Self {
+        self.max_delivery_attempts = Some(attempts);
+        self
+    }
+
     /// run: myrmic runtimes start -d --name `name` [--tmp] [--tag `tag`...] [--connect
     /// `endpoint`...] [--listen `endpoint`...] [`config`]
     ///
@@ -492,14 +502,23 @@ where
     pub async fn start(self) -> Result<Runtime<B>, Error> {
         // `runtimes start` reads its config before it daemonizes, so the file may go once the
         // start returns
-        let backend_config = match self.myrmic.backend.runtime_config() {
+        let mut generated = self.myrmic.backend.runtime_config().map(|content| {
+            serde_json::from_str::<serde_json::Value>(&content)
+                .expect("the backend's runtime config is JSON")
+        });
+        if let Some(attempts) = self.max_delivery_attempts {
+            // indexing creates the missing objects
+            generated.get_or_insert_with(|| serde_json::json!({}))["execution"]["max_delivery_attempts"] =
+                attempts.into();
+        }
+        let backend_config = match generated {
             Some(content) => {
                 assert!(
                     self.config.is_none(),
-                    "the backend sets the runtime config itself"
+                    "the backend or a builder option sets the runtime config itself"
                 );
                 let dir = TargetTempDir::create(self.myrmic, "myrmic-runtime-config").await;
-                let path = dir.write("runtime.yaml", &content).await;
+                let path = dir.write("runtime.yaml", &content.to_string()).await;
                 Some((dir, path))
             }
             None => None,

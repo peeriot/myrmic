@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use cell_protocol::DEFAULT_MAX_DELIVERY_ATTEMPTS;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,6 +39,7 @@ pub struct Config {
     init_timeout: Option<Duration>,
     mailbox_poll_interval: Option<Duration>,
     mailbox_batch_size: Option<usize>,
+    max_delivery_attempts: Option<u32>,
     event_buffer_size: Option<usize>,
     tags: Vec<CapabilityTag>,
 }
@@ -51,6 +53,7 @@ impl Default for Config {
             init_timeout: None,
             mailbox_poll_interval: Some(DEFAULT_MAILBOX_POLL_INTERVAL),
             mailbox_batch_size: Some(DEFAULT_MAILBOX_BATCH_SIZE),
+            max_delivery_attempts: Some(DEFAULT_MAX_DELIVERY_ATTEMPTS),
             event_buffer_size: Some(DEFAULT_EVENT_BUFFER_SIZE),
             tags: vec![],
         }
@@ -91,6 +94,13 @@ impl Config {
 
     pub fn set_mailbox_batch_size(&mut self, size: usize) -> &mut Self {
         self.mailbox_batch_size = Some(size);
+        self
+    }
+
+    /// Sets how often a failing message is delivered before it is dead-lettered
+    /// (`0` = unlimited).
+    pub fn set_max_delivery_attempts(&mut self, attempts: u32) -> &mut Self {
+        self.max_delivery_attempts = Some(attempts);
         self
     }
 
@@ -147,6 +157,12 @@ impl Config {
     }
 
     #[must_use]
+    pub fn max_delivery_attempts(&self) -> u32 {
+        self.max_delivery_attempts
+            .unwrap_or(DEFAULT_MAX_DELIVERY_ATTEMPTS)
+    }
+
+    #[must_use]
     pub fn event_buffer_size(&self) -> usize {
         self.event_buffer_size.unwrap_or(DEFAULT_EVENT_BUFFER_SIZE)
     }
@@ -160,6 +176,7 @@ struct ConfigTemplate {
     init_timeout_secs: Option<f64>,
     mailbox_poll_interval_ms: Option<u64>,
     mailbox_batch_size: Option<usize>,
+    max_delivery_attempts: Option<u32>,
     event_buffer_size: Option<usize>,
     tags: Option<Vec<String>>,
     name: Option<String>,
@@ -187,6 +204,9 @@ impl From<ConfigTemplate> for Config {
         if let Some(size) = config.mailbox_batch_size {
             exec_config.set_mailbox_batch_size(size);
         }
+        if let Some(attempts) = config.max_delivery_attempts {
+            exec_config.set_max_delivery_attempts(attempts);
+        }
         if let Some(size) = config.event_buffer_size {
             exec_config.set_event_buffer_size(size);
         }
@@ -195,5 +215,25 @@ impl From<ConfigTemplate> for Config {
             exec_config.set_capability_tags(capa_tags);
         }
         exec_config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn max_delivery_attempts_defaults_to_three_and_zero_means_unlimited() -> Result<()> {
+        let default = Config::try_from_value(&json!({}))?;
+        let unlimited = Config::try_from_value(&json!({ "max_delivery_attempts": 0 }))?;
+        let five = Config::try_from_value(&json!({ "max_delivery_attempts": 5 }))?;
+
+        assert_eq!(default.max_delivery_attempts(), 3);
+        assert_eq!(unlimited.max_delivery_attempts(), 0);
+        assert_eq!(five.max_delivery_attempts(), 5);
+
+        Ok(())
     }
 }

@@ -3,7 +3,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use cell_protocol::{
-    EVENTS_TABLE, MESSAGES_TABLE, MailboxCommand, MailboxEvent, Sri, scope_of_cell, scope_of_event,
+    DEADLETTER_TABLE, DeadLetter, EVENTS_TABLE, MESSAGES_TABLE, MailboxCommand, MailboxEvent, Sri,
+    scope_of_cell, scope_of_event,
 };
 use db_client::v1::Client;
 use db_client::v1::models as db_models;
@@ -164,7 +165,7 @@ pub(crate) async fn poll_table_then_delete(
 ///
 /// Undecodable messages are dropped as they are met — they can never be handled, so leaving one
 /// would block the head of the queue forever.
-pub(crate) async fn next_command(client: &Client, sri: &Sri) -> Option<CellMessage> {
+pub(crate) async fn next_command(client: &Client, sri: &Sri) -> Option<(Id, MailboxCommand)> {
     loop {
         let (msg_id, payload) = read_head(client, sri).await?;
 
@@ -177,21 +178,77 @@ pub(crate) async fn next_command(client: &Client, sri: &Sri) -> Option<CellMessa
             continue;
         };
 
-        let MailboxCommand {
-            cmd,
-            payload,
-            attachment,
-        } = command;
+        return Some((msg_id, command));
+    }
+}
 
-        return Some(CellMessage::Command {
-            command: cmd,
-            payload,
-            sender: attachment.sender().map(Sri::from_uuid),
-            origin: CommandOrigin::Mailbox {
-                msg_id,
-                handled: CommandHandledGuard,
-            },
-        });
+/// The message that hands `command`, read as mailbox entry `msg_id`, to the runtime.
+pub(crate) fn command_message(msg_id: Id, command: MailboxCommand) -> CellMessage {
+    let MailboxCommand {
+        cmd,
+        payload,
+        attachment,
+    } = command;
+
+    CellMessage::Command {
+        command: cmd,
+        payload,
+        sender: attachment.sender().map(Sri::from_uuid),
+        origin: CommandOrigin::Mailbox {
+            msg_id,
+            handled: CommandHandledGuard::default(),
+        },
+    }
+}
+
+/// Moves mailbox entry `msg_id` into the cell's dead letters in one transaction:
+/// the letter is appended under the same id and the entry deleted, so the command
+/// is in exactly one of the two tables. Returns whether the move committed; on
+/// failure the command stays in the mailbox.
+pub(crate) async fn dead_letter(
+    client: &Client,
+    sri: &Sri,
+    msg_id: Id,
+    letter: &DeadLetter,
+) -> bool {
+    let Ok(value) = letter.encode() else {
+        log::error!("[db-client] unable to encode a dead letter");
+        return false;
+    };
+    let scope = scope_of_cell(*sri);
+
+    let application = db_models::tx_apply::Request::commit_new(
+        db_models::tx_begin::Constraint::Routed(scope.clone()),
+        Vec::from([
+            db_models::tb_append::Op {
+                scope: scope.clone(),
+                table: String::from(DEADLETTER_TABLE),
+                eid: Some(msg_id.clone()),
+                value,
+            }
+            .into(),
+            db_models::tb_delete::Op {
+                scope,
+                table: String::from(MESSAGES_TABLE),
+                eid: msg_id,
+            }
+            .into(),
+        ]),
+    );
+
+    match client.send(application).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(err)) => {
+            log::error!(
+                "[db-client] unable to dead-letter a command: {}",
+                err.message
+            );
+            false
+        }
+        Err(err) => {
+            log::error!("[db-client] unable to dead-letter a command [zenoh issue]: {err}");
+            false
+        }
     }
 }
 
