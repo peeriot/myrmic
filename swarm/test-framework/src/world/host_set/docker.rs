@@ -32,7 +32,7 @@ struct DockerShared {
     /// what every host gets from [`CONTAINER_ENV`]: `NAME=value`
     host_env: Vec<String>,
     /// what every host gets from [`CONTAINER_SHARED_DIRS`]: the docker host's directory, and the
-    /// path the test and the host see it at
+    /// path the test and the hosts see it at
     shared_dirs: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -44,10 +44,10 @@ pub const TEST_CONTAINER: &str = "MYRMIC_TEST_CONTAINER";
 /// coverage run.
 pub const CONTAINER_ENV: &str = "MYRMIC_CONTAINER_ENV";
 
-/// The environment variable naming directories of the test's container ([`TEST_CONTAINER`]),
-/// separated by `:`, that every host of a docker network sees at the same paths, e.g. where a
-/// coverage run collects its profiles. Each must lie in a directory the docker host mounts into
-/// the test's container.
+/// The environment variable naming absolute directories where the test runs, separated by `:`,
+/// that every host of a docker network sees at the same paths, e.g. where a coverage run collects
+/// its profiles. A test in a container of its own ([`TEST_CONTAINER`]) can only share directories
+/// the docker host mounts into that container.
 pub const CONTAINER_SHARED_DIRS: &str = "MYRMIC_CONTAINER_SHARED_DIRS";
 
 /// The image's Dockerfile; its binaries come from the workspace build.
@@ -251,23 +251,20 @@ fn get_host_env() -> Vec<String> {
 }
 
 /// The directories [`CONTAINER_SHARED_DIRS`] names, each as a pair: its path on the docker host,
-/// and its path in the test's container (see [`get_host_dirs`])
+/// and its path where the test runs. In a container of its own ([`TEST_CONTAINER`]), the two
+/// differ (see [`get_host_dirs`]); on the docker host itself, they are the same.
 async fn get_shared_dirs(
     daemon: &docker::Daemon,
     test_container: Option<&str>,
 ) -> Vec<(PathBuf, PathBuf)> {
-    match std::env::var(CONTAINER_SHARED_DIRS) {
-        Ok(dirs) => {
-            let test_container = test_container.unwrap_or_else(|| {
-                panic!(
-                    "${CONTAINER_SHARED_DIRS} shares directories of the test's container, so it \
-                     needs ${TEST_CONTAINER}"
-                )
-            });
-            get_host_dirs(daemon, test_container, &dirs).await
-        }
-        Err(std::env::VarError::NotPresent) => vec![],
-        Err(err) => panic!("invalid ${CONTAINER_SHARED_DIRS}: {err}"),
+    match (std::env::var(CONTAINER_SHARED_DIRS), test_container) {
+        (Ok(dirs), Some(test_container)) => get_host_dirs(daemon, test_container, &dirs).await,
+        (Ok(dirs), None) => dirs
+            .split(':')
+            .map(|dir| (PathBuf::from(dir), PathBuf::from(dir)))
+            .collect(),
+        (Err(std::env::VarError::NotPresent), _) => vec![],
+        (Err(err), _) => panic!("invalid ${CONTAINER_SHARED_DIRS}: {err}"),
     }
 }
 
