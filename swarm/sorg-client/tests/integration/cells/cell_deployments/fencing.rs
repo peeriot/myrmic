@@ -3,13 +3,12 @@
 //! undeploy cannot disturb a successor that reused the SRI.
 
 use cell_protocol::{CellInstance, Gen, PlacementEntry, PlacementKind, SpawnLineage, Sri};
-use claims::{assert_err, assert_ok, assert_some};
+use claims::{assert_err, assert_some};
 use sorg_common::{
     FenceOutcome, PlacementClaimOutcome, claim_placement, commit_placement, get_placement,
     instance_registry, remove_placement,
 };
-
-use crate::integration::spawn_db_test_app;
+use test_framework::setup::start_in_process_node;
 
 const SRI: &str = "fenced-cell";
 const FIRST: Gen = Gen::from_parts(1, 1);
@@ -33,65 +32,66 @@ fn instance(sri: Sri, gen_id: Gen) -> CellInstance {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn placement_mutations_are_fenced_by_generation() {
-    let test_app = spawn_db_test_app().await;
-    let session = test_app.session();
-    let sri = Sri::from_target(SRI).unwrap();
+#[test_framework::test(worker_threads = 1)]
+async fn placement_mutations_are_fenced_by_generation() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let session = swarm.get_session();
+    let sri = Sri::from_target(SRI)?;
 
     assert_eq!(
-        assert_ok!(claim_placement(session, placeholder(sri, FIRST)).await),
+        claim_placement(session, placeholder(sri, FIRST)).await?,
         PlacementClaimOutcome::Claimed
     );
 
     // A deploy that lost the claim can neither publish itself...
     assert_eq!(
-        assert_ok!(commit_placement(session, placeholder(sri, SECOND)).await),
+        commit_placement(session, placeholder(sri, SECOND)).await?,
         FenceOutcome::Superseded { current: FIRST }
     );
     // ...nor release the holder's row.
     assert_eq!(
-        assert_ok!(remove_placement(session, &sri, SECOND).await),
+        remove_placement(session, &sri, SECOND).await?,
         FenceOutcome::Superseded { current: FIRST }
     );
     assert_eq!(
-        assert_some!(assert_ok!(get_placement(session, &sri).await)).gen_id,
+        assert_some!(get_placement(session, &sri).await?).gen_id,
         FIRST,
         "the holder's row should be untouched"
     );
 
     // The holder commits and releases its own row; a second release finds nothing.
     assert_eq!(
-        assert_ok!(commit_placement(session, placeholder(sri, FIRST)).await),
+        commit_placement(session, placeholder(sri, FIRST)).await?,
         FenceOutcome::Applied
     );
     assert_eq!(
-        assert_ok!(remove_placement(session, &sri, FIRST).await),
+        remove_placement(session, &sri, FIRST).await?,
         FenceOutcome::Applied
     );
     assert_eq!(
-        assert_ok!(remove_placement(session, &sri, FIRST).await),
+        remove_placement(session, &sri, FIRST).await?,
         FenceOutcome::Absent
     );
 
     // A commit arriving after the undeploy does not resurrect the cell.
     assert_eq!(
-        assert_ok!(commit_placement(session, placeholder(sri, FIRST)).await),
+        commit_placement(session, placeholder(sri, FIRST)).await?,
         FenceOutcome::Absent
     );
     assert!(
-        assert_ok!(get_placement(session, &sri).await).is_none(),
+        get_placement(session, &sri).await?.is_none(),
         "a late commit must not write a row"
     );
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn instance_removal_is_fenced_by_generation() {
-    let test_app = spawn_db_test_app().await;
-    let session = test_app.session();
-    let sri = Sri::from_target(SRI).unwrap();
-    assert_ok!(instance_registry::insert_registry_entry(session, &instance(sri, FIRST)).await);
-    assert_ok!(claim_placement(session, placeholder(sri, FIRST)).await);
+#[test_framework::test(worker_threads = 1)]
+async fn instance_removal_is_fenced_by_generation() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let session = swarm.get_session();
+    let sri = Sri::from_target(SRI)?;
+    instance_registry::insert_registry_entry(session, &instance(sri, FIRST)).await?;
+    claim_placement(session, placeholder(sri, FIRST)).await?;
 
     // Deployed under the same generation: the row is a live cell's record.
     assert_err!(
@@ -102,55 +102,56 @@ async fn instance_removal_is_fenced_by_generation() {
     // The incarnation is undeployed and a successor claims the SRI: the
     // successor is deployed now, so its row is refused the same way, while the
     // predecessor removes its own.
-    assert_ok!(remove_placement(session, &sri, FIRST).await);
-    assert_ok!(claim_placement(session, placeholder(sri, SECOND)).await);
+    remove_placement(session, &sri, FIRST).await?;
+    claim_placement(session, placeholder(sri, SECOND)).await?;
     assert_err!(
         instance_registry::remove_instance(session, &sri, SECOND).await,
         "removing the deployed successor's row should be refused"
     );
     assert_eq!(
-        assert_ok!(instance_registry::remove_instance(session, &sri, FIRST).await),
+        instance_registry::remove_instance(session, &sri, FIRST).await?,
         FenceOutcome::Applied
     );
     assert_eq!(
-        assert_ok!(instance_registry::remove_instance(session, &sri, FIRST).await),
+        instance_registry::remove_instance(session, &sri, FIRST).await?,
         FenceOutcome::Absent
     );
+    Ok(())
 }
 
 /// Removing an older generation while a newer one exists removes it, without
 /// touching the newer one, so nothing comes back once the newer one is removed
 /// too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn an_older_generation_is_removed_next_to_a_newer_one() {
-    let test_app = spawn_db_test_app().await;
-    let session = test_app.session();
-    let sri = Sri::from_target(SRI).unwrap();
+#[test_framework::test(worker_threads = 1)]
+async fn an_older_generation_is_removed_next_to_a_newer_one() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let session = swarm.get_session();
+    let sri = Sri::from_target(SRI)?;
     // Two live generations, as after a merge: the newer one is written first,
     // so the older one's insert finds no older generation to retire.
     for gen_id in [SECOND, FIRST] {
-        assert_ok!(instance_registry::insert_registry_entry(session, &instance(sri, gen_id)).await);
+        instance_registry::insert_registry_entry(session, &instance(sri, gen_id)).await?;
     }
 
     assert_eq!(
-        assert_ok!(instance_registry::remove_instance(session, &sri, FIRST).await),
+        instance_registry::remove_instance(session, &sri, FIRST).await?,
         FenceOutcome::Superseded { current: SECOND }
     );
     assert_eq!(
-        assert_some!(assert_ok!(
-            instance_registry::get_instance(session, &sri).await
-        ))
-        .gen_id,
+        assert_some!(instance_registry::get_instance(session, &sri).await?).gen_id,
         SECOND,
         "the newer generation should be untouched"
     );
 
     assert_eq!(
-        assert_ok!(instance_registry::remove_instance(session, &sri, SECOND).await),
+        instance_registry::remove_instance(session, &sri, SECOND).await?,
         FenceOutcome::Applied
     );
     assert!(
-        assert_ok!(instance_registry::get_instance(session, &sri).await).is_none(),
+        instance_registry::get_instance(session, &sri)
+            .await?
+            .is_none(),
         "the older generation must not come back"
     );
+    Ok(())
 }

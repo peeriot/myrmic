@@ -250,10 +250,10 @@ if [[ "$SKIP_TESTS" != "true" ]]; then
     HOST_RUSTFLAGS_VAR="CARGO_TARGET_$(echo "$HOST_TRIPLE" | tr '[:lower:]-' '[:upper:]_')_RUSTFLAGS"
     export "$HOST_RUSTFLAGS_VAR=-D warnings"
 
-    # The tests in `sorg-tests` are integration tests that require the `swarm`
-    # binary to be built, so we build it first before running the tests.
-    printf "\n\n--== Build Swarm ==--\n\n"
-    cargo ${CARGO_CHANNEL:+"+$CARGO_CHANNEL"} build"$COMMAND_SUFFIX" --bin swarm --bin myrmic \
+    # Tests on test-framework's `Swarm` run the `myrmic` binary, so we build it
+    # first before running the tests.
+    printf "\n\n--== Build Myrmic ==--\n\n"
+    cargo ${CARGO_CHANNEL:+"+$CARGO_CHANNEL"} build"$COMMAND_SUFFIX" --bin myrmic \
         ${TEST_HOOKS_FLAG:+$TEST_HOOKS_FLAG}
 
     printf "\n\n--== Run Unit Tests ==--\n\n"

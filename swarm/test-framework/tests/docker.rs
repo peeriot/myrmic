@@ -52,7 +52,7 @@ impl DockerSwarm {
 
 /// A swarm attached through a router reaches its runtimes on the network's hosts, and they reach
 /// each other.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_docker_swarm_connects_through_its_router() -> anyhow::Result<()> {
     let setup = DockerSwarm::new().await;
     let (_a_host, a) = setup.new_runtime().await;
@@ -63,7 +63,7 @@ async fn a_docker_swarm_connects_through_its_router() -> anyhow::Result<()> {
 
 /// A runtime whose host is cut off drops out of the swarm: it no longer answers, and the others
 /// lose their links to it.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn an_isolated_hosts_runtime_drops_out_of_the_swarm() -> anyhow::Result<()> {
     let setup = DockerSwarm::new().await;
     let (_a_host, a) = setup.new_runtime().await;
@@ -76,7 +76,7 @@ async fn an_isolated_hosts_runtime_drops_out_of_the_swarm() -> anyhow::Result<()
 }
 
 /// Two blocked hosts' runtimes lose their link to each other, and both stay in the swarm.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn blocked_hosts_lose_their_link() -> anyhow::Result<()> {
     let setup = DockerSwarm::new().await;
     let (a_host, a) = setup.new_runtime().await;
@@ -89,7 +89,7 @@ async fn blocked_hosts_lose_their_link() -> anyhow::Result<()> {
 }
 
 /// Two hosts that were blocked from each other link again once they are unblocked.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn unblocked_hosts_link_again() -> anyhow::Result<()> {
     let setup = DockerSwarm::new().await;
     let (a_host, a) = setup.new_runtime().await;
@@ -114,7 +114,7 @@ const MIB: u64 = 1024 * 1024;
 const DATA_DIR: &str = "/root/.local/share/myrmic";
 
 /// Every packet a host sends over a degraded link waits the link's delay.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_degraded_link_delays_the_traffic_it_carries() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let (a, b) = (host_set.new_host().await, host_set.new_host().await);
@@ -131,7 +131,7 @@ async fn a_degraded_link_delays_the_traffic_it_carries() -> anyhow::Result<()> {
 
 /// A degraded link delays only the traffic to its peer: the host's traffic to other hosts travels
 /// as before.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_degraded_link_leaves_the_hosts_other_links_alone() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let (a, b, c) = (
@@ -151,7 +151,7 @@ async fn a_degraded_link_leaves_the_hosts_other_links_alone() -> anyhow::Result<
 }
 
 /// Restoring one of a host's degraded links leaves its other degraded links degraded.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn restoring_one_link_leaves_another_degraded() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let (a, b, c) = (
@@ -174,7 +174,7 @@ async fn restoring_one_link_leaves_another_degraded() -> anyhow::Result<()> {
 }
 
 /// A link that loses every packet carries nothing.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_link_that_loses_every_packet_carries_nothing() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let (a, b) = (host_set.new_host().await, host_set.new_host().await);
@@ -191,7 +191,7 @@ async fn a_link_that_loses_every_packet_carries_nothing() -> anyhow::Result<()> 
 }
 
 /// A rate-limited link sends a packet no faster than its rate allows.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_rate_limited_link_slows_large_packets() -> anyhow::Result<()> {
     /// the link's rate in bits per second
     const RATE_BPS: u64 = 1_000_000;
@@ -222,7 +222,7 @@ async fn a_rate_limited_link_slows_large_packets() -> anyhow::Result<()> {
 }
 
 /// A restored link carries its traffic without the delay it had.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_restored_link_carries_traffic_without_delay() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let (a, b) = (host_set.new_host().await, host_set.new_host().await);
@@ -240,7 +240,7 @@ async fn a_restored_link_carries_traffic_without_delay() -> anyhow::Result<()> {
 
 /// A traffic counter counts exactly the bytes a host sends to its peer and receives from it, not
 /// its traffic with other hosts.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_traffic_counter_counts_the_bytes_between_two_hosts() -> anyhow::Result<()> {
     /// how many pings `a` sends `b`
     const PINGS: u64 = 3;
@@ -280,7 +280,7 @@ async fn a_traffic_counter_counts_the_bytes_between_two_hosts() -> anyhow::Resul
 }
 
 /// A process that holds more memory than its host's limit gets killed.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_process_beyond_its_hosts_memory_limit_is_killed() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let host = host_set.new_host().await;
@@ -303,7 +303,7 @@ async fn a_process_beyond_its_hosts_memory_limit_is_killed() -> anyhow::Result<(
 
 /// A volume host's runtimes keep more data than its memory limit allows: the data doesn't count as
 /// its memory.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_volume_hosts_data_does_not_count_as_its_memory() -> anyhow::Result<()> {
     let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;
     let host = host_set.new_volume_host().await;
@@ -326,7 +326,7 @@ async fn a_volume_hosts_data_does_not_count_as_its_memory() -> anyhow::Result<()
 }
 
 /// A runtime's peak memory is what its process has held at most.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_runtimes_peak_memory_is_read_from_its_process() -> anyhow::Result<()> {
     let setup = DockerSwarm::new().await;
     let (_a_host, a) = setup.new_runtime().await;

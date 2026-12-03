@@ -1,25 +1,13 @@
-//! Example demonstrating the interaction with the introspection client via the introspection-client
-//! NOTE: Since the example uses the swarm lib to spin up the sorg runtimes, you should
-//! (a) make sure to build the whole workspace first (to build the plugin binaries)
-//! (b) run the example from the workspace root directory by running `RUST_LOG=off cargo run --package introspection-client --example usage`
-//! running `cargo run --example usage` will fail since swarm will fail to find the plugin binaries.
-
-use std::env;
+//! Example demonstrating the interaction with the introspection client via the introspection-client:
+//! it prints the status of every node of the swarm it finds.
+//! Start runtimes first, e.g. with `myrmic runtimes start`, then run the example with
+//! `cargo run --package introspection-client --example intro_client_example`.
 
 use introspection_client::v1::Client;
-use sorg_tests::set_up_swarm_with_config;
 use zenoh::{Config, config::WhatAmI};
 
 #[tokio::main]
 async fn main() {
-    let _swarm_handle_one =
-        set_up_swarm_with_config(&config("examples/data/three_nodes_a.jsonnet")).await;
-    let _swarm_handle_two =
-        set_up_swarm_with_config(&config("examples/data/three_nodes_b.jsonnet")).await;
-    let _swarm_handle_three =
-        set_up_swarm_with_config(&config("examples/data/three_nodes_c.jsonnet")).await;
-    println!("deployed swarm nodes");
-
     // to create the client, you need to set up a zenoh session which can connect to the sorg-orch runtimes you want to interact with
     // (alternatively, you can attach the client to an existing zenoh session)
     let mut z_config = Config::default();
@@ -56,12 +44,4 @@ async fn main() {
         }
         println!();
     }
-}
-
-fn config(path: &str) -> String {
-    format!("{}/{}", cargo_dir(), path)
-}
-
-fn cargo_dir() -> String {
-    env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set by Cargo")
 }

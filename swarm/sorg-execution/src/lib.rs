@@ -21,6 +21,7 @@ pub mod bridge {
 
 pub use error::{Error, Result};
 pub use spawn::spawn;
+pub use wasm::cell::state::MAX_TIMERS;
 
 /// Public re-exports for tests and integration harnesses.
 pub mod wasm_tap {

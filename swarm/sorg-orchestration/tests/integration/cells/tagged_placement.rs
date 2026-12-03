@@ -4,27 +4,26 @@ use anyhow::Context;
 use cell_protocol::{
     CapabilityTag, ExecRuntimeInfo, ExecutionCapabilities, NodeLease, PlacementKind, RuntimeId,
 };
-use claims::{assert_err, assert_ok};
+use claims::assert_err;
+use myrmic_tags::Platform;
 use sorg_common::{
     CellConfig, CellDeployment, DeployRequest, DeploymentError, HttpBridgeApi, RejectionReason,
     RequirementTags, exec_registry, node_lease,
 };
-use sorg_tests::{
-    Platform, prebuilt_cell_wasm, register_fixture_class, scope_test_multicast, swarm_config,
-};
+use test_fixtures::{prebuilt_cell_wasm, register_fixture_class_with};
 use test_framework::{
-    World,
+    World, in_process,
     myrmic::{self, Error},
     overlay::Overlay,
     start_runtimes,
     swarm::{
         RegisterError, Rt, Swarm,
         cell::{self, Deployment},
-        rt::Running,
+        rt::{Running, Stopped},
     },
 };
 
-use crate::integration::{spawn_test_app_with_swarm, to_sri};
+use crate::integration::to_sri;
 
 const APP_NAME: &str = "tag_test_app";
 const CELL_SRI: &str = "tagged_cell";
@@ -73,7 +72,7 @@ async fn gpu_gpu_sensor() -> Result<(Swarm, [CliRt; 2]), Error> {
 }
 
 // Case 1: cell requires [gpu]; R1 has gpu, R2 has cpu → lands on R1.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn single_tag_match() -> anyhow::Result<()> {
     let (swarm, [gpu, _cpu]) = gpu_cpu().await?;
 
@@ -104,7 +103,7 @@ async fn single_tag_match() -> anyhow::Result<()> {
 }
 
 // Case 2: cell requires [gpu, sensor]; only R1 has both → lands on R1.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn multi_tag_and_match() -> anyhow::Result<()> {
     let (swarm, [_gpu, gpu_sensor]) = gpu_gpu_sensor().await?;
 
@@ -124,7 +123,7 @@ async fn multi_tag_and_match() -> anyhow::Result<()> {
 }
 
 // Case 3: cell with no tags deploys onto whatever runtime exists.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn untagged_placeable_anywhere() -> anyhow::Result<()> {
     let (swarm, _runtimes) = gpu_cpu().await?;
 
@@ -142,7 +141,7 @@ async fn untagged_placeable_anywhere() -> anyhow::Result<()> {
 }
 
 // Case 4: two untagged cells, two runtimes → they spread one-per-node.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn untagged_cells_spread_across_nodes() -> anyhow::Result<()> {
     let (swarm, _runtimes) = gpu_cpu().await?;
     let class = register_dummy(&swarm).await?;
@@ -179,7 +178,7 @@ async fn untagged_cells_spread_across_nodes() -> anyhow::Result<()> {
 }
 
 // Case 5: cell X requires [gpu] (forces R1), cell Y untagged → Y spreads to the empty R2.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn untagged_spreads_off_tagged_node() -> anyhow::Result<()> {
     let (swarm, [gpu, cpu]) = gpu_cpu().await?;
     let class = register_dummy(&swarm).await?;
@@ -213,7 +212,7 @@ async fn untagged_spreads_off_tagged_node() -> anyhow::Result<()> {
 }
 
 // Case 6: cell requires [fpga], no runtime has it → deploy fails.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn unplaceable_tag_absent() -> anyhow::Result<()> {
     // Arrange — two runtimes (gpu + cpu), neither has fpga
     let (swarm, _runtimes) = gpu_cpu().await?;
@@ -256,7 +255,7 @@ async fn unplaceable_tag_absent() -> anyhow::Result<()> {
 }
 
 // Case 7: cell requires [gpu, cpu]; R1 has gpu, R2 has cpu, none has both → fail.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn unplaceable_and_not_satisfiable() -> anyhow::Result<()> {
     // Arrange — two runtimes with one tag each
     let (swarm, _runtimes) = gpu_cpu().await?;
@@ -300,7 +299,7 @@ async fn unplaceable_and_not_satisfiable() -> anyhow::Result<()> {
 }
 
 // Case 8: HTTP bridge cell with a tag requirement deploys when the tag is satisfied.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn bridge_cell_with_tag() -> anyhow::Result<()> {
     // Arrange — two runtimes with distinct tags
     let (swarm, _runtimes) = gpu_cpu().await?;
@@ -341,7 +340,7 @@ async fn bridge_cell_with_tag() -> anyhow::Result<()> {
 }
 
 // Case 9: standalone deploy with tag [gpu]; R1 has gpu → lands on R1.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn standalone_single_tag_match() -> anyhow::Result<()> {
     let (swarm, [gpu, _cpu]) = gpu_cpu().await?;
     let class = register_dummy(&swarm).await?;
@@ -359,7 +358,7 @@ async fn standalone_single_tag_match() -> anyhow::Result<()> {
 }
 
 // Case 10: standalone deploy requiring absent tag → fails.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn standalone_unplaceable() -> anyhow::Result<()> {
     // Arrange — two runtimes (gpu + cpu), neither has fpga
     let (swarm, _runtimes) = gpu_cpu().await?;
@@ -400,21 +399,30 @@ async fn standalone_unplaceable() -> anyhow::Result<()> {
 // Case 11: a peer whose lease `seq` is 5 min behind the leader's wall clock
 // is still alive; placement must judge it on the leader's own observation
 // clock, not by comparing the peer's `seq` against local time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn deploy_pinned_to_a_peer_behind_the_leaders_clock_selects_that_peer() {
+#[test_framework::test(worker_threads = 1)]
+async fn deploy_pinned_to_a_peer_behind_the_leaders_clock_selects_that_peer() -> anyhow::Result<()>
+{
     const TAG_PEER: &str = "nodea";
     const SKEW_MS: u64 = 300_000;
     const RENEW_EVERY: Duration = Duration::from_secs(2);
 
     // Arrange - single orchestrating node plus a fake peer with no deploy handler
-    let swarm = swarm_config!("cells/orch_only.jsonnet");
-    register_fixture_class("../../tests/fixtures/dummy_cell", "tagged_cell", &swarm).await;
-    let test_app = spawn_test_app_with_swarm(swarm).await;
-    let class = test_app.class_id("tagged_cell.wasm").await;
+    let group = Overlay::new(&World::local()).new_multicast_group();
+    let swarm = Swarm::new(&group).await;
+    let _orch = swarm
+        .add(
+            in_process::StoppedRt::new(&group)
+                .orchestration(Default::default())
+                .db(),
+        )
+        .start()
+        .await?;
+    let class = register_fixture_class_with(DUMMY_CELL, "tagged_cell", swarm.get_session()).await;
 
-    let mut config = zenoh::Config::default();
-    scope_test_multicast(&mut config);
-    let peer_session = zenoh::open(config).await.expect("peer session should open");
+    // the fake peer's own session, on the swarm's group
+    let peer_session = zenoh::open(group.get_zenoh_config())
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to open the peer's session: {err}"))?;
     let peer_id = RuntimeId::from(peer_session.zid());
     let info = ExecRuntimeInfo::new(
         peer_session.zid(),
@@ -428,7 +436,7 @@ async fn deploy_pinned_to_a_peer_behind_the_leaders_clock_selects_that_peer() {
                 .collect(),
         ),
     );
-    assert_ok!(exec_registry::register_exec(&peer_session, &info).await);
+    exec_registry::register_exec(&peer_session, &info).await?;
 
     let now_ms = u64::try_from(
         SystemTime::now()
@@ -459,7 +467,7 @@ async fn deploy_pinned_to_a_peer_behind_the_leaders_clock_selects_that_peer() {
 
     let mut client_config = sorg_client::Config::default();
     client_config.set_query_timeout(Duration::from_secs(5));
-    let sorg = sorg_client::Client::new_with_config(test_app.session().clone(), client_config);
+    let sorg = sorg_client::Client::new_with_config(swarm.get_session().clone(), client_config);
 
     // Act - deploy a cell pinned to the peer's tag until placement stops
     // rejecting it; the first reads see the peer's seq before it advances
@@ -492,4 +500,5 @@ async fn deploy_pinned_to_a_peer_behind_the_leaders_clock_selects_that_peer() {
         "placement must select the live peer despite its lagging lease seq; \
          expected a deploy-phase failure, got: {err:?}"
     );
+    Ok(())
 }

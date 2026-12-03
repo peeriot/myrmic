@@ -140,6 +140,11 @@ impl Client {
         self.send(ping::Request {}).await
     }
 
+    /// Ping the db of the node `id` only; [`Self::ping`] gets the answer of any node.
+    pub async fn ping_node(&self, id: NodeId) -> ZResult<Result<ping::Response, ping::Error>> {
+        self.direct(id, &DbRequest::Ping(ping::Request {})).await
+    }
+
     /// Calls `func` for every committed table event matching `subject` and `table`.
     ///
     /// Events are notifications and shouldn't be treated as correctness.

@@ -1,5 +1,5 @@
 use cell_protocol::RuntimeId;
-use sorg_tests::enable_test_logging;
+use test_framework::enable_test_logging;
 use test_framework::{
     World, assert_eventually, in_process,
     overlay::Overlay,
@@ -7,7 +7,7 @@ use test_framework::{
     wait::DEFAULT_TIMEOUT,
 };
 
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn joining_execs_are_registered() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
@@ -38,7 +38,7 @@ async fn joining_execs_are_registered() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn leaving_exec_is_deregistered() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
@@ -51,11 +51,15 @@ async fn leaving_exec_is_deregistered() -> anyhow::Result<()> {
     let group = Overlay::new(&World::local()).new_multicast_group();
     let swarm = Swarm::new(&group).await;
     let _one = swarm
-        .add(in_process::StoppedRt::new(&group).execution().db())
+        .add(
+            in_process::StoppedRt::new(&group)
+                .execution(Default::default())
+                .db(),
+        )
         .start_without_check()
         .await?;
     let two = swarm
-        .add(in_process::StoppedRt::new(&group).execution())
+        .add(in_process::StoppedRt::new(&group).execution(Default::default()))
         .start_without_check()
         .await?;
     let id = RuntimeId::from(two.get_zid());

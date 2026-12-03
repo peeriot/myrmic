@@ -32,12 +32,13 @@ sorg-client = { workspace = true }
 sorg-common = { workspace = true }
 swarm = { workspace = true }
 swarm-telemetry = { workspace = true }
+test-framework-macros = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["process", "net", "time", "sync", "rt"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 uuid = { workspace = true, features = ["v4"] }
 zenoh = { workspace = true, features = ["transport_tcp", "unstable"] }
 

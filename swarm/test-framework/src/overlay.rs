@@ -55,7 +55,7 @@
 
 use std::{
     collections::HashSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -458,7 +458,9 @@ impl Member {
                 member.up.is_none(),
                 "a member that is up got a listen port it doesn't listen on until its next start"
             );
-            member.listen_port = Some(free_port());
+            // another process may take the port before the member listens on it; the member's start
+            // then fails
+            member.listen_port = Some(host::Local.get_free_port());
         }
     }
 
@@ -673,21 +675,9 @@ fn get_local_listen_endpoints(port: u16, device_address: Option<Ipv4Addr>) -> Ve
         .collect()
 }
 
-/// A TCP port that is free on the test's machine right now. Another process may take it before the
-/// member listens on it; the member's start then fails.
-fn free_port() -> NonZeroU16 {
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .expect("failed to find a free port")
-        .port();
-    NonZeroU16::new(port).expect("the system picks no port 0")
-}
-
 /// A multicast group that no other overlay uses. The address comes from this process's pid (in the
 /// administratively scoped 239.0.0.0/8, whose low 24 bits cover every Linux pid), and the port from
-/// a counter per process. The counter starts above 7446, the port of sorg-tests' group per process
-/// on the same address (`sorg_tests::scope_test_multicast`), which in-process tests in the same
-/// binary use.
+/// a counter per process.
 fn isolated_multicast_group() -> String {
     static NEXT_PORT: AtomicU16 = AtomicU16::new(FIRST_PORT);
     let port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
@@ -704,6 +694,6 @@ fn isolated_multicast_group() -> String {
     )
 }
 
-/// the port of a process's first overlay group: one above sorg-tests' group (see
-/// [`isolated_multicast_group`])
-const FIRST_PORT: u16 = 7447;
+/// the port of a process's first overlay group (see [`isolated_multicast_group`]): zenoh's default
+/// multicast port, which the group's address alone already sets apart from zenoh's default group
+const FIRST_PORT: u16 = 7446;

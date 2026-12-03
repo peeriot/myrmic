@@ -22,18 +22,22 @@ pub struct Timeout {
 /// Once `timeout` is up, fails with [`Timeout`], which names `what` was waited for.
 ///
 /// This is for a state that has to settle before a test can read it, e.g. a node showing up in a
-/// list. The check returns `Some` with what the test needs from that state, and `None` while the
-/// state isn't there yet. A check that can fail ends the wait with its error by returning the error
-/// as the value (`Some(Err(err))`), so the caller gets `Result<Result<_, E>, Timeout>`.
-pub async fn wait_for<T, F, Fut>(timeout: Duration, what: &str, mut check: F) -> Result<T, Timeout>
+/// list. The check reads the state once: `Ok(Some(..))` with what the test needs from it,
+/// `Ok(None)` while it isn't there yet, and an error when the read fails, which ends the wait with
+/// that error. So the caller gets `Result<Result<T, E>, Timeout>`.
+pub async fn wait_for<T, E, F, Fut>(
+    timeout: Duration,
+    what: &str,
+    mut check: F,
+) -> Result<Result<T, E>, Timeout>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Option<T>>,
+    Fut: std::future::Future<Output = Result<Option<T>, E>>,
 {
     tokio::time::timeout(timeout, async {
         loop {
-            if let Some(found) = check().await {
-                return found;
+            if let Some(done) = check().await.transpose() {
+                return done;
             }
             tokio::time::sleep(DEFAULT_POLL_INTERVAL).await;
         }
@@ -104,6 +108,7 @@ macro_rules! assert_eventually {
 #[cfg(test)]
 mod tests {
     use std::{
+        convert::Infallible,
         sync::atomic::{AtomicU32, Ordering},
         time::Duration,
     };
@@ -115,9 +120,9 @@ mod tests {
         let calls = AtomicU32::new(0);
         let found = wait_for(Duration::from_secs(5), "the third call", || async {
             let call = calls.fetch_add(1, Ordering::SeqCst);
-            (call >= 2).then_some(call)
+            Ok::<_, Infallible>((call >= 2).then_some(call))
         })
-        .await?;
+        .await??;
         assert_eq!(found, 2);
         Ok(())
     }

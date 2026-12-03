@@ -26,5 +26,8 @@ tokio = { workspace = true, features = ["macros"] }
 zenoh = { workspace = true, features = ["unstable", "default"] }
 claims = { workspace = true }
 db-client = { workspace = true, features = ["zenoh"] }
-sorg-tests = { workspace = true }
+test-fixtures = { workspace = true }
+test-framework = { workspace = true }
 wasm-storage = { workspace = true }
+anyhow = { workspace = true }
+swarm = { workspace = true }
