@@ -31,7 +31,7 @@ use cell_protocol::{PlacementEntry, PlacementKind, Sri};
 use db_client::v1::models::{Scope, path_resolve};
 use futures_util::{SinkExt, Stream, StreamExt, stream};
 use myrmic_common::cells::{Command as CellCommand, Event as CellEvent};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use sorg_common::gateway_config::{AssetConfig, Fallback};
 use sorg_common::{Mailbox, claim_placement, placement_exists, remove_placement};
 use tokio::time::Instant;
@@ -100,9 +100,23 @@ pub struct Config {
     /// Which discovered routes to serve, and the OIDC provider guarding each -
     /// either inline, or a path to a JSON file holding the same. `None` serves
     /// every route that is discovered, but refuses each one with 403 unless
-    /// [`Config::anonymous`] is set.
-    #[serde(default, flatten)]
+    /// [`Config::anonymous`] is set. A `base_url` or `routes` key that does not
+    /// parse fails the whole config instead of dropping the routing.
+    #[serde(flatten, deserialize_with = "deserialize_routing")]
     pub routing: Option<Either<PathBuf, RoutingConfig>>,
+}
+
+/// Reads the flattened routing keys, keeping parse errors that serde would
+/// otherwise swallow into `None` for an optional flattened field.
+fn deserialize_routing<'de, D>(
+    deserializer: D,
+) -> Result<Option<Either<PathBuf, RoutingConfig>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let routing = RoutingConfig::deserialize(deserializer)?;
+
+    Ok((routing.base_url.is_some() || routing.routes.is_some()).then_some(Either::Right(routing)))
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -1279,6 +1293,32 @@ mod tests {
         for error in [route.err(), config.err()] {
             assert!(error.is_some_and(|err| err.to_string().contains("expected a boolean")));
         }
+    }
+
+    #[test]
+    fn mistyped_inline_route_fails_the_whole_config() {
+        for json in [
+            r#"{"anonymous": true, "routes": {"/echo": {"anonymous": "yes"}}}"#,
+            r#"{"routes": {"/echo": {"oidc": 5}}}"#,
+        ] {
+            assert!(serde_json::from_str::<Config>(json).is_err());
+        }
+    }
+
+    #[test]
+    fn inline_routing_is_read_only_when_present() -> anyhow::Result<()> {
+        let inline =
+            serde_json::from_str::<Config>(r#"{"routes": {"/echo": {"anonymous": true}}}"#)?;
+        let Some(Either::Right(routing)) = inline.routing else {
+            bail!("inline routes were not parsed");
+        };
+        let echo = routing.routes.and_then(|mut routes| routes.remove("/echo"));
+        assert!(echo.is_some_and(|route| route.anonymous));
+
+        let bare = serde_json::from_str::<Config>(r#"{"port": 8080}"#)?;
+        assert!(bare.routing.is_none());
+
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
