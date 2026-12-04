@@ -17,7 +17,7 @@ Add `hil` (in `labels`) when the pull request changes code that ends up on the d
 - `swarm/myrmic-cli/src/cmd/build.rs`, `swarm/myrmic-cli/src/cmd/flash.rs`, `swarm/myrmic-cli/src/cmd/signal_layer.rs`, `swarm/myrmic-cli/src/cmd/signal_layer/`, `swarm/myrmic-cli/templates/firmware/`, `swarm/myrmic-cli/templates/firmware-pipeline/`
 - the signal modules the rig's pipeline uses: `signal-modules/drivers/bme280/`, `signal-modules/drivers/veml7700/`, `signal-modules/drivers/ccs811/`, `signal-modules/drivers/sim-source/`, `signal-modules/steps/moving-average/`, `signal-modules/steps/threshold-trigger/`
 - the cells the suite flashes: `tests/fixtures/cell-ble-sensor-client/`, `tests/fixtures/cell-blinky-periodic-logic/`, `tests/fixtures/cell-failing-init-logic/`, `tests/fixtures/cell-ff-receiver-logic/`, `tests/fixtures/cell-ff-sender-logic/`, `tests/fixtures/cell-no-init-logic/`, `tests/fixtures/cell-periodic-fixed-delay-logic/`, `tests/fixtures/cell-room-logic/`, `tests/fixtures/cell-timer-cmd-logic/`, `tests/fixtures/cell-timer-init-logic/`, `tests/fixtures/cell-wdt-selftest-logic/`, `tests/fixtures/cell-wdt-spin-logic/`, `tests/fixtures/tap-bridge/`
-- `rust-toolchain.toml`, which the firmware is built with, and `.ci/tests.ref`, which picks the version of the suite itself
+- `rust-toolchain.toml`, which the firmware is built with
 
 Documentation-only changes (`*.md`, `doc/`) under these paths do not need it. Host-only code elsewhere under `swarm/` - the database, sorg, the gateway - does not need it either, even though the `myrmic` and `swarm` binaries the suite runs are built from it.
 
