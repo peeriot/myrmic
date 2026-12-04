@@ -6,7 +6,9 @@ use crate::utils::validate_name;
 
 mod project;
 
-pub(crate) use project::{render_project, seed_lockfile, write_partitions};
+pub(crate) use project::{
+    Overwrite, PARTITIONS_FILE, render_project, seed_lockfile, write_partitions,
+};
 
 #[derive(clap::Parser)]
 pub struct New {
@@ -22,6 +24,10 @@ pub struct New {
 
     #[clap(long, alias = "repo")]
     sdk: Option<String>,
+
+    /// Overwrite files that already exist in PATH.
+    #[clap(long)]
+    force: bool,
 }
 
 pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
@@ -30,6 +36,7 @@ pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
         name,
         sdk: repo,
         firmware,
+        force,
     } = cmd;
 
     let name = determine_name(name.as_deref(), &path)?;
@@ -42,13 +49,7 @@ pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
     }
 
     let repo = crate::utils::resolve_repo(ctx, repo.as_deref())?;
-    project::render(&repo, name, firmware, &path)?;
-
-    if let Some(chip) = firmware {
-        write_partitions(chip, &path)?;
-    }
-
-    Ok(())
+    project::render(&repo, name, firmware, &path, Overwrite::from_force(force))
 }
 
 #[cfg(test)]
