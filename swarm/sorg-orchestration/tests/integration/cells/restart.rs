@@ -27,7 +27,7 @@ use test_framework::{
 };
 use zenoh::{Session, config::ZenohId};
 
-use super::lifecycle::{COUNT_KEY, COUNTER_CLASS, COUNTER_LOGIC, COUNTER_SRI, incr_payload};
+use super::lifecycle::{COUNT_KEY, COUNTER, COUNTER_SRI, incr_payload};
 use crate::integration::to_sri;
 
 /// How long the node gets to come up, sweep and lease.
@@ -180,7 +180,7 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
     let sorg = swarm.get_sorg();
     let sri = to_sri(COUNTER_SRI);
 
-    let class = register_fixture_class_with(COUNTER_LOGIC, COUNTER_CLASS, session).await;
+    let class = register_fixture_class_with(COUNTER.dir, COUNTER.name, session).await;
     deploy_counter_root(&swarm, class).await?;
     let first_gen = placement_gen(session, sri)
         .await
@@ -242,7 +242,7 @@ async fn undeployed_root_stays_down_after_single_node_restart() -> anyhow::Resul
     let session = swarm.get_session();
     let sorg = swarm.get_sorg();
 
-    let class = register_fixture_class_with(COUNTER_LOGIC, COUNTER_CLASS, session).await;
+    let class = register_fixture_class_with(COUNTER.dir, COUNTER.name, session).await;
     deploy_counter_root(&swarm, class).await?;
     assert!(sorg.placement_exists(&to_sri(COUNTER_SRI)).await?);
     sorg.undeploy_cell(to_sri(COUNTER_SRI)).await?;

@@ -2,11 +2,10 @@ use claims::assert_err;
 
 use cell_protocol::{Gen, Sri};
 use sorg_common::{FenceOutcome, RequirementTags};
-use test_framework::setup::start_in_process_node;
+use test_framework::setup::{start_cell_node, start_in_process_node};
 
 use super::{INSTANCE_SRI, SEEDED_GEN, seed_instance};
-
-use crate::integration::cells::start_with_dummy_class;
+use crate::integration::cells::DUMMY_CELL;
 
 #[test_framework::test(worker_threads = 1)]
 async fn happy_path() -> anyhow::Result<()> {
@@ -34,18 +33,18 @@ async fn happy_path() -> anyhow::Result<()> {
 
 #[test_framework::test(worker_threads = 1)]
 async fn deployed_is_rejected() -> anyhow::Result<()> {
-    let t = start_with_dummy_class().await?;
+    let t = start_cell_node([DUMMY_CELL]).await?;
+    let sorg = t.swarm.get_sorg();
     let sri = Sri::from_target("test-deployed-remove")?;
 
     // Arrange — deploy the cell (this registers the instance)
-    t.sorg
-        .deploy_wasm_cell(sri, t.class, RequirementTags::default())
+    sorg.deploy_wasm_cell(sri, t.classes[0], RequirementTags::default())
         .await?;
-    let instance = t.sorg.inspect_instance(&sri).await?;
+    let instance = sorg.inspect_instance(&sri).await?;
 
     // Act — try to remove the deployed instance under its own generation
     assert_err!(
-        t.sorg.remove_instance(&sri, instance.gen_id).await,
+        sorg.remove_instance(&sri, instance.gen_id).await,
         "remove_instance for deployed instance should fail"
     );
     Ok(())

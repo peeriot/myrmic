@@ -2,10 +2,12 @@ use std::time::Duration;
 
 use claims::assert_none;
 use sorg_execution::MAX_TIMERS;
-use test_framework::swarm::SorgExt;
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
 use super::mean_tick_gap_ms;
-use crate::integration::{Fixture, start_with_classes};
 
 const TIMER_INIT: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-timer-init-logic",
@@ -27,13 +29,13 @@ const CANCEL_RESULT_EVENT: &str = "timer_cancel_result";
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_init_smoke() -> anyhow::Result<()> {
     // Arrange - build the init-based timer cell and deploy it
-    let t = start_with_classes([TIMER_INIT]).await?;
+    let t = start_cell_node([TIMER_INIT]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Subscribe before loading the cell
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_init.wasm", TIMER_INIT_SRI)
+    sorg.deploy_by_name("timer_init.wasm", TIMER_INIT_SRI)
         .await?;
 
     // Assert - we should receive at least one tick event
@@ -46,15 +48,14 @@ pub async fn timer_init_smoke() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_periodic_via_command() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act - command the cell to start a periodic timer
-    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
 
     // Assert - receive at least two events to confirm periodicity
     let first = event_queue.receive().await?;
@@ -68,15 +69,14 @@ pub async fn timer_periodic_via_command() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_respects_period() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act - start a periodic timer (period: 200ms) and measure gaps
-    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
 
     // Discard the first event (timing of first tick may include setup overhead)
     event_queue.receive().await?;
@@ -95,15 +95,14 @@ pub async fn timer_respects_period() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_delayed_one_shot() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act - command the cell to start a delayed one-shot (delay: 500ms)
-    t.sorg.send(TIMER_CMD_SRI, "start_delayed", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_delayed", None).await?;
 
     // Assert I - no event should be available shortly after triggering (delay is 500ms)
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -119,15 +118,14 @@ pub async fn timer_delayed_one_shot() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_finite_count() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act - command the cell to start a timer with count=3, period=200ms
-    t.sorg.send(TIMER_CMD_SRI, "start_counted", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_counted", None).await?;
 
     // Assert I - receive exactly 3 events
     for i in 0..3 {
@@ -145,18 +143,17 @@ pub async fn timer_finite_count() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_cancellation() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act I - start a periodic timer and confirm it's ticking
-    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
 
     // Act II - cancel the timer
-    t.sorg.send(TIMER_CMD_SRI, "cancel_timer", None).await?;
+    sorg.send(TIMER_CMD_SRI, "cancel_timer", None).await?;
 
     // The test is set to start a 200ms periodic timer.
     // So, 16 events is 200ms * 32 = 6_400ms, so as long as this test doesn't run for longer than that, we're fine,
@@ -175,16 +172,14 @@ pub async fn timer_cancellation() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_delayed_periodic() -> anyhow::Result<()> {
     // Arrange
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act - start a delayed periodic timer (delay: 300ms, period: 200ms)
-    t.sorg
-        .send(TIMER_CMD_SRI, "start_delayed_periodic", None)
+    sorg.send(TIMER_CMD_SRI, "start_delayed_periodic", None)
         .await?;
 
     // Assert I - Wait until the first event
@@ -203,30 +198,29 @@ pub async fn timer_delayed_periodic() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_limit_exceeded() -> anyhow::Result<()> {
     // Arrange
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut start_results = t.sorg.subscribe(START_RESULT_EVENT).await?;
-    let mut cancel_results = t.sorg.subscribe(CANCEL_RESULT_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut start_results = sorg.subscribe(START_RESULT_EVENT).await?;
+    let mut cancel_results = sorg.subscribe(CANCEL_RESULT_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act I - create timers up to the limit, all should succeed
     for i in 0..MAX_TIMERS {
-        t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+        sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
         assert_eq!(start_results.receive().await?, b"ok", "timer {i}");
     }
 
     // Assert I - the one past the limit is refused
-    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
     assert_eq!(start_results.receive().await?, b"err");
 
     // Act II - cancel one timer to free a slot
-    t.sorg.send(TIMER_CMD_SRI, "cancel_timer", None).await?;
+    sorg.send(TIMER_CMD_SRI, "cancel_timer", None).await?;
     assert_eq!(cancel_results.receive().await?, b"ok");
 
     // Assert II - creating a new timer should succeed again
-    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
     assert_eq!(start_results.receive().await?, b"ok");
     Ok(())
 }
@@ -235,15 +229,14 @@ pub async fn timer_limit_exceeded() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn timer_invalid_export_errors() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let t = start_with_classes([TIMER_CMD]).await?;
-    let mut start_results = t.sorg.subscribe(START_RESULT_EVENT).await?;
+    let t = start_cell_node([TIMER_CMD]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut start_results = sorg.subscribe(START_RESULT_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
-        .await?;
+    sorg.deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI).await?;
 
     // Act - command the cell to create a timer with an invalid export name
-    t.sorg.send(TIMER_CMD_SRI, "start_invalid", None).await?;
+    sorg.send(TIMER_CMD_SRI, "start_invalid", None).await?;
 
     // Assert - the host refused the timer
     assert_eq!(start_results.receive().await?, b"err");

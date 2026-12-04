@@ -12,16 +12,18 @@ use sorg_common::{
     root_restart,
 };
 use test_framework::{
+    setup::{Fixture, start_cell_node},
     swarm::{SorgExt, Swarm},
     wait::{DEFAULT_POLL_INTERVAL, wait_for, wait_until},
 };
 
 use super::restart::{RESTART_WAIT, placement_gen};
-use super::start_with_class;
 use crate::integration::to_sri;
 
-const CRASH_LOGIC: &str = "../../tests/fixtures/cell-crash-logic";
-const CRASH_CLASS: &str = "crash";
+const CRASH: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-crash-logic",
+    name: "crash",
+};
 const CRASH_SRI: &str = "crash_cell";
 // `Kv::new("crash")` stores `"crash/<key>"`.
 const INCARNATION_KEY: &str = "crash/incarnation";
@@ -87,10 +89,10 @@ async fn wait_for_stored(
 #[test_framework::test(worker_threads = 1)]
 async fn handler_crash_returned_errors_keep_the_cell_running() -> anyhow::Result<()> {
     // Arrange - the crash cell as a root that a crash would restart
-    let t = start_with_class(CRASH_LOGIC, CRASH_CLASS).await?;
+    let t = start_cell_node([CRASH]).await?;
     let sorg = t.swarm.get_sorg();
     let sri = to_sri(CRASH_SRI);
-    deploy_root(&t.swarm, t.class, RestartType::OnError).await?;
+    deploy_root(&t.swarm, t.classes[0], RestartType::OnError).await?;
     wait_for_stored(&t.swarm, INCARNATION_KEY, 1, HANDLE_WAIT)
         .await
         .context("crash cell did not initialise")?;
@@ -130,9 +132,10 @@ async fn handler_crash_returned_errors_keep_the_cell_running() -> anyhow::Result
 #[test_framework::test(worker_threads = 1)]
 async fn handler_crash_on_error_root_restarts_and_gets_the_command_again() -> anyhow::Result<()> {
     // Arrange
-    let t = start_with_class(CRASH_LOGIC, CRASH_CLASS).await?;
+    let t = start_cell_node([CRASH]).await?;
+    let sorg = t.swarm.get_sorg();
     let sri = to_sri(CRASH_SRI);
-    deploy_root(&t.swarm, t.class, RestartType::OnError).await?;
+    deploy_root(&t.swarm, t.classes[0], RestartType::OnError).await?;
     wait_for_stored(&t.swarm, INCARNATION_KEY, 1, HANDLE_WAIT)
         .await
         .context("crash cell did not initialise")?;
@@ -142,10 +145,7 @@ async fn handler_crash_on_error_root_restarts_and_gets_the_command_again() -> an
         .context("crash root is placed")?;
 
     // Act - a command that panics while the incarnation counter is 1
-    t.swarm
-        .get_sorg()
-        .send(CRASH_SRI, "panic_once", None)
-        .await?;
+    sorg.send(CRASH_SRI, "panic_once", None).await?;
 
     // Assert I - the root died as a crash. The record lingers until the exec
     // released the placement and the leader acted on it, so polling sees it.
@@ -195,9 +195,9 @@ async fn handler_crash_on_error_root_restarts_and_gets_the_command_again() -> an
 async fn handler_crash_never_root_stays_down_and_a_redeploy_gets_the_command() -> anyhow::Result<()>
 {
     // Arrange
-    let t = start_with_class(CRASH_LOGIC, CRASH_CLASS).await?;
+    let t = start_cell_node([CRASH]).await?;
     let sorg = t.swarm.get_sorg();
-    deploy_root(&t.swarm, t.class, RestartType::Never).await?;
+    deploy_root(&t.swarm, t.classes[0], RestartType::Never).await?;
     wait_for_stored(&t.swarm, INCARNATION_KEY, 1, HANDLE_WAIT)
         .await
         .context("crash cell did not initialise")?;
@@ -256,17 +256,15 @@ async fn handler_crash_never_root_stays_down_and_a_redeploy_gets_the_command() -
 #[test_framework::test(worker_threads = 1)]
 async fn handler_crash_event_handler_panic_crashes_the_root() -> anyhow::Result<()> {
     // Arrange
-    let t = start_with_class(CRASH_LOGIC, CRASH_CLASS).await?;
-    deploy_root(&t.swarm, t.class, RestartType::OnError).await?;
+    let t = start_cell_node([CRASH]).await?;
+    let sorg = t.swarm.get_sorg();
+    deploy_root(&t.swarm, t.classes[0], RestartType::OnError).await?;
     wait_for_stored(&t.swarm, INCARNATION_KEY, 1, HANDLE_WAIT)
         .await
         .context("crash cell did not initialise")?;
 
     // Act - an event whose handler panics
-    t.swarm
-        .get_sorg()
-        .publish_cell_event("crash_evt", Some(vec![]))
-        .await?;
+    sorg.publish_cell_event("crash_evt", Some(vec![])).await?;
 
     // Assert - the root crashed and was restarted
     wait_for_stored(&t.swarm, INCARNATION_KEY, 2, RESTART_WAIT)
@@ -280,17 +278,15 @@ async fn handler_crash_event_handler_panic_crashes_the_root() -> anyhow::Result<
 #[test_framework::test(worker_threads = 1)]
 async fn handler_crash_timer_handler_panic_crashes_the_root() -> anyhow::Result<()> {
     // Arrange
-    let t = start_with_class(CRASH_LOGIC, CRASH_CLASS).await?;
-    deploy_root(&t.swarm, t.class, RestartType::OnError).await?;
+    let t = start_cell_node([CRASH]).await?;
+    let sorg = t.swarm.get_sorg();
+    deploy_root(&t.swarm, t.classes[0], RestartType::OnError).await?;
     wait_for_stored(&t.swarm, INCARNATION_KEY, 1, HANDLE_WAIT)
         .await
         .context("crash cell did not initialise")?;
 
     // Act - arm a timer whose tick panics 100 ms later
-    t.swarm
-        .get_sorg()
-        .send(CRASH_SRI, "arm_panic_timer", None)
-        .await?;
+    sorg.send(CRASH_SRI, "arm_panic_timer", None).await?;
 
     // Assert - the root crashed and was restarted
     wait_for_stored(&t.swarm, INCARNATION_KEY, 2, RESTART_WAIT)

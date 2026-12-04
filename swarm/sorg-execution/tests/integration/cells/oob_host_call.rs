@@ -5,11 +5,10 @@
 use cell_protocol::{Sri, scope_of_cell};
 use myrmic_common::types::error::{EFAULT, EINVAL};
 use test_framework::{
+    setup::{Fixture, start_cell_node},
     swarm::{SorgExt, Swarm},
     wait::{DEFAULT_TIMEOUT, wait_for},
 };
-
-use crate::integration::{Fixture, start_with_classes};
 
 const OOB: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-oob-logic",
@@ -39,29 +38,30 @@ const COMMANDS: i32 = 10;
 #[test_framework::test(worker_threads = 1)]
 async fn out_of_range_host_calls_are_refused_and_the_cell_runs_on() -> anyhow::Result<()> {
     // Arrange - the oob and counter classes
-    let t = start_with_classes([OOB, COUNTER]).await?;
+    let t = start_cell_node([OOB, COUNTER]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Act - deploy the oob cell, whose init makes the bad calls, and the counter
-    t.sorg.deploy_by_name("oob.wasm", OOB_SRI).await?;
-    t.sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
+    sorg.deploy_by_name("oob.wasm", OOB_SRI).await?;
+    sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
 
     // Assert - init got the expected code for every bad call and the deploy succeeded
     assert_eq!(get_codes(&t.swarm, "init").await?, EXPECTED, "init codes");
 
     // Act - the same bad calls from a command handler
-    t.sorg.send(OOB_SRI, "probe_cmd", None).await?;
+    sorg.send(OOB_SRI, "probe_cmd", None).await?;
 
     // Assert - the handler got the same codes and committed its writes
     assert_eq!(get_codes(&t.swarm, "cmd").await?, EXPECTED, "handler codes");
 
     // Assert - the refused spawn deployed no child
     let child = Sri::of_path(OOB_SRI)?.child(CHILD_LOCAL)?;
-    assert!(!t.sorg.placement_exists(&child).await?, "orphan child");
+    assert!(!sorg.placement_exists(&child).await?, "orphan child");
 
     // Act - ten commands to the counter cell
     let one = serde_json::to_vec(&1i32)?;
     for _ in 0..COMMANDS {
-        t.sorg.send(COUNTER_SRI, "increment", Some(&one)).await?;
+        sorg.send(COUNTER_SRI, "increment", Some(&one)).await?;
     }
 
     // Assert - all of them counted, and another deploy still works
@@ -74,7 +74,7 @@ async fn out_of_range_host_calls_are_refused_and_the_cell_runs_on() -> anyhow::R
         },
     )
     .await??;
-    t.sorg.deploy_by_name("counter.wasm", OTHER_SRI).await?;
+    sorg.deploy_by_name("counter.wasm", OTHER_SRI).await?;
     Ok(())
 }
 

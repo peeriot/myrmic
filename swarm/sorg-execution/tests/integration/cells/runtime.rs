@@ -2,9 +2,10 @@
 //! runtime's id and effective tag set.
 
 use anyhow::Context as _;
-use test_framework::swarm::SorgExt;
-
-use crate::integration::{Fixture, start_with_classes};
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
 const RUNTIME_TAGS: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-runtime-tags-logic",
@@ -21,12 +22,13 @@ const CELL_SRI: &str = "runtime_tags_test";
 pub async fn cell_reads_runtime_id_and_tags() -> anyhow::Result<()> {
     // Arrange — register the runtime-tags cell, start a Linux swarm, subscribe to
     // the event it reports on.
-    let t = start_with_classes([RUNTIME_TAGS]).await?;
-    let mut report_q = t.sorg.subscribe("runtime_report").await?;
+    let t = start_cell_node([RUNTIME_TAGS]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut report_q = sorg.subscribe("runtime_report").await?;
 
     // Act — deploy the cell and ask it to report what it sees of its runtime.
-    t.sorg.deploy_by_name(CELL_CLASS, CELL_SRI).await?;
-    t.sorg.send(CELL_SRI, "report_runtime", None).await?;
+    sorg.deploy_by_name(CELL_CLASS, CELL_SRI).await?;
+    sorg.send(CELL_SRI, "report_runtime", None).await?;
 
     // Assert — payload is "<id>|<tag>,<tag>,…"; the id is non-empty and the
     // effective tags carry the intrinsic `linux` tag.

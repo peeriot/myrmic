@@ -1,10 +1,12 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use test_framework::swarm::SorgExt;
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
 use super::mean_tick_gap_ms;
-use crate::integration::{Fixture, start_with_classes};
 
 const PERIODIC_MACRO: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-periodic-macro-logic",
@@ -28,10 +30,11 @@ const PERIOD_MS: u64 = 200;
 /// timer auto-starts in init, test receives at least one event.
 #[test_framework::test(worker_threads = 1)]
 async fn periodic_macro_emits_events() -> anyhow::Result<()> {
-    let t = start_with_classes([PERIODIC_MACRO]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([PERIODIC_MACRO]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg.deploy_by_name(PERIODIC_CLASS, PERIODIC_SRI).await?;
+    sorg.deploy_by_name(PERIODIC_CLASS, PERIODIC_SRI).await?;
 
     let received = tokio::time::timeout(Duration::from_secs(2), event_queue.receive())
         .await
@@ -43,10 +46,11 @@ async fn periodic_macro_emits_events() -> anyhow::Result<()> {
 /// The mean gap between consecutive ticks, stamped in the cell, respects the configured period.
 #[test_framework::test(worker_threads = 1)]
 async fn periodic_macro_respects_period() -> anyhow::Result<()> {
-    let t = start_with_classes([PERIODIC_MACRO]).await?;
-    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([PERIODIC_MACRO]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg.deploy_by_name(PERIODIC_CLASS, PERIODIC_SRI).await?;
+    sorg.deploy_by_name(PERIODIC_CLASS, PERIODIC_SRI).await?;
 
     // Drain all events during the setup
     tokio::time::timeout(Duration::from_secs(2), event_queue.drain())
@@ -75,11 +79,11 @@ async fn periodic_macro_respects_period() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 async fn fixed_delay_defers_next_tick_until_handler_returns() -> anyhow::Result<()> {
     test_framework::enable_test_logging("info");
-    let t = start_with_classes([PERIODIC_FIXED_DELAY]).await?;
-    let mut event_queue = t.sorg.subscribe(FIXED_DELAY_EVENT).await?;
+    let t = start_cell_node([PERIODIC_FIXED_DELAY]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe(FIXED_DELAY_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name(FIXED_DELAY_CLASS, FIXED_DELAY_SRI)
+    sorg.deploy_by_name(FIXED_DELAY_CLASS, FIXED_DELAY_SRI)
         .await?;
 
     for i in 0..4 {
@@ -114,14 +118,14 @@ async fn fixed_delay_defers_next_tick_until_handler_returns() -> anyhow::Result<
 #[test_framework::test(worker_threads = 1)]
 async fn fixed_delay_does_not_starve_other_timers() -> anyhow::Result<()> {
     test_framework::enable_test_logging("info");
-    let t = start_with_classes([PERIODIC_FIXED_DELAY, PERIODIC_MACRO]).await?;
-    let mut fixed_delay_events = t.sorg.subscribe(FIXED_DELAY_EVENT).await?;
-    let mut fixed_rate_events = t.sorg.subscribe(TICK_EVENT).await?;
+    let t = start_cell_node([PERIODIC_FIXED_DELAY, PERIODIC_MACRO]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut fixed_delay_events = sorg.subscribe(FIXED_DELAY_EVENT).await?;
+    let mut fixed_rate_events = sorg.subscribe(TICK_EVENT).await?;
 
-    t.sorg
-        .deploy_by_name(FIXED_DELAY_CLASS, FIXED_DELAY_SRI)
+    sorg.deploy_by_name(FIXED_DELAY_CLASS, FIXED_DELAY_SRI)
         .await?;
-    t.sorg.deploy_by_name(PERIODIC_CLASS, PERIODIC_SRI).await?;
+    sorg.deploy_by_name(PERIODIC_CLASS, PERIODIC_SRI).await?;
 
     // Both cells must emit at least two events each within a generous window.
     for _ in 0..2 {

@@ -11167,6 +11167,7 @@ dependencies = [
  "swarm-telemetry",
  "tar",
  "tempfile",
+ "test-fixtures",
  "test-framework-macros",
  "thiserror 2.0.21",
  "tokio",

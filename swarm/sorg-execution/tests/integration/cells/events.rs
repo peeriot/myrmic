@@ -8,9 +8,10 @@
 use std::time::Duration;
 
 use claims::assert_none;
-use test_framework::swarm::SorgExt;
-
-use crate::integration::{Fixture, start_with_classes};
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
 const EVENT_PUBLISH: Fixture = Fixture {
     dir: "../../tests/fixtures/event_publish",
@@ -38,15 +39,15 @@ const SRI_SUB_B: &str = "subscriber_b";
 #[test_framework::test(worker_threads = 1)]
 pub async fn sorg_client_event_pub_sub() -> anyhow::Result<()> {
     // Arrange – bring up a minimal swarm so we have a running zenoh + plugins
-    let t = start_with_classes([]).await?;
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Act I – subscribe to the first event
-    let mut event_queue = t.sorg.subscribe(EVENT_ONE).await?;
+    let mut event_queue = sorg.subscribe(EVENT_ONE).await?;
 
     // Act II – publish on the subscribed event
     let payload = b"hello world".to_vec();
-    t.sorg
-        .publish_cell_event(EVENT_ONE, Some(payload.clone()))
+    sorg.publish_cell_event(EVENT_ONE, Some(payload.clone()))
         .await?;
 
     // Assert I - we have subscribed so we expect to receive it
@@ -55,8 +56,7 @@ pub async fn sorg_client_event_pub_sub() -> anyhow::Result<()> {
 
     // Act III – publish on a different event
     let other_payload = b"should not be received".to_vec();
-    t.sorg
-        .publish_cell_event(EVENT_TWO, Some(other_payload))
+    sorg.publish_cell_event(EVENT_TWO, Some(other_payload))
         .await?;
 
     // Assert II – we should not receive this one at the event queue
@@ -68,12 +68,13 @@ pub async fn sorg_client_event_pub_sub() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn cell_publishes_event() -> anyhow::Result<()> {
     // Arrange - bring up a swarm and register the test publisher
-    let t = start_with_classes([EVENT_PUBLISH]).await?;
-    let mut e_queue = t.sorg.subscribe(EVENT_ONE).await?;
+    let t = start_cell_node([EVENT_PUBLISH]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut e_queue = sorg.subscribe(EVENT_ONE).await?;
 
     // Act - load cell + command it to publish (fire-and-forget)
-    t.sorg.deploy_by_name("event_publish.wasm", SRI_PUB).await?;
-    t.sorg.send(SRI_PUB, CMD_PUBLISH, None).await?;
+    sorg.deploy_by_name("event_publish.wasm", SRI_PUB).await?;
+    sorg.send(SRI_PUB, CMD_PUBLISH, None).await?;
 
     // Assert - we expect to receive the event
     let expected = b"pub_payload";
@@ -85,19 +86,17 @@ pub async fn cell_publishes_event() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn cell_subscribes_to_event() -> anyhow::Result<()> {
     // Arrange - bring up swarm and register the subscriber cell
-    let t = start_with_classes([EVENT_SUBSCRIBE]).await?;
+    let t = start_cell_node([EVENT_SUBSCRIBE]).await?;
+    let sorg = t.swarm.get_sorg();
 
-    let mut e_queue = t.sorg.subscribe(EVENT_TWO).await?; // event the sub cell pubs to in its handler
+    let mut e_queue = sorg.subscribe(EVENT_TWO).await?; // event the sub cell pubs to in its handler
 
     // Act I - load cell (runtime auto-subscribes it to `my_event` from its `event_my_event` export)
-    t.sorg
-        .deploy_by_name("event_subscribe.wasm", SRI_SUB)
-        .await?;
+    sorg.deploy_by_name("event_subscribe.wasm", SRI_SUB).await?;
 
     // Act II - publish an event via sorg-client
     let expected = b"hello from sorg-client";
-    t.sorg
-        .publish_cell_event(EVENT_ONE, Some(expected.to_vec()))
+    sorg.publish_cell_event(EVENT_ONE, Some(expected.to_vec()))
         .await?;
 
     // Assert - check that the cell received it then published on the other event
@@ -109,23 +108,21 @@ pub async fn cell_subscribes_to_event() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn cell_to_cell_event_fan_out() -> anyhow::Result<()> {
     // Arrange - register all three modules: publisher + two subscribers forwarding to different events
-    let t = start_with_classes([EVENT_PUBLISH, EVENT_SUBSCRIBE, EVENT_SUBSCRIBE_B]).await?;
+    let t = start_cell_node([EVENT_PUBLISH, EVENT_SUBSCRIBE, EVENT_SUBSCRIBE_B]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Subscribe the sorg-client to both forwarded events
-    let mut queue_a = t.sorg.subscribe(EVENT_TWO).await?;
-    let mut queue_b = t.sorg.subscribe(EVENT_THREE).await?;
+    let mut queue_a = sorg.subscribe(EVENT_TWO).await?;
+    let mut queue_b = sorg.subscribe(EVENT_THREE).await?;
 
     // Load publisher and both subscriber cells
-    t.sorg.deploy_by_name("event_publish.wasm", SRI_PUB).await?;
-    t.sorg
-        .deploy_by_name("event_subscribe.wasm", SRI_SUB)
-        .await?;
-    t.sorg
-        .deploy_by_name("event_subscribe_b.wasm", SRI_SUB_B)
+    sorg.deploy_by_name("event_publish.wasm", SRI_PUB).await?;
+    sorg.deploy_by_name("event_subscribe.wasm", SRI_SUB).await?;
+    sorg.deploy_by_name("event_subscribe_b.wasm", SRI_SUB_B)
         .await?;
 
     // Act - command the publisher to fire the event (fire-and-forget)
-    t.sorg.send(SRI_PUB, CMD_PUBLISH, None).await?;
+    sorg.send(SRI_PUB, CMD_PUBLISH, None).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // Assert - both subscribers should have forwarded the payload to their respective events

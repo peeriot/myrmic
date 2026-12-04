@@ -3,9 +3,11 @@ use std::time::Duration;
 use cell_protocol::{BlobHash, Sri};
 use myrmic_common::cells::{ClassRef, SpawnRequest};
 use sorg_client::Client;
-use test_framework::{swarm::SorgExt, wait::wait_for};
-
-use crate::integration::{Fixture, SwarmWithClasses, start_with_classes};
+use test_framework::{
+    setup::{CellNode, Fixture, start_cell_node},
+    swarm::SorgExt,
+    wait::wait_for,
+};
 
 const SPAWN_CHILD: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-spawn-child",
@@ -40,9 +42,10 @@ fn expected_child_sri() -> anyhow::Result<Sri> {
 }
 
 /// Registers both cell classes and deploys the spawner.
-async fn setup() -> anyhow::Result<SwarmWithClasses<2>> {
-    let t = start_with_classes([SPAWN_CHILD, SPAWNER]).await?;
-    t.sorg.deploy_by_name("spawner.wasm", SPAWNER_SRN).await?;
+async fn setup() -> anyhow::Result<CellNode<2>> {
+    let t = start_cell_node([SPAWN_CHILD, SPAWNER]).await?;
+    let sorg = t.swarm.get_sorg();
+    sorg.deploy_by_name("spawner.wasm", SPAWNER_SRN).await?;
     Ok(t)
 }
 
@@ -86,20 +89,20 @@ pub(super) async fn wait_for_presence(
 pub async fn spawn_with_init() -> anyhow::Result<()> {
     // Arrange
     let t = setup().await?;
+    let sorg = t.swarm.get_sorg();
     let [BlobHash::Sha2(child_hash), _spawner] = t.classes;
     // Subscribe before triggering so the child's published value isn't missed.
-    let mut value_events = t.sorg.subscribe(CHILD_VALUE_EVENT).await?;
+    let mut value_events = sorg.subscribe(CHILD_VALUE_EVENT).await?;
 
     // Act — command the spawner to spawn a child (no explicit state)
     let payload = spawn_request(ClassRef::Hash(child_hash))?;
-    t.sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
+    sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
 
     // Assert — child lands in the registry
-    wait_for_presence(&t.sorg, &expected_child_sri()?, true).await?;
+    wait_for_presence(sorg, &expected_child_sri()?, true).await?;
 
     // The child publishes its value on demand; observe it via the event.
-    t.sorg
-        .send(&expected_child_sri()?.to_string(), "get_value", None)
+    sorg.send(&expected_child_sri()?.to_string(), "get_value", None)
         .await?;
     let received = value_events.receive().await?;
     let value: i32 = postcard::from_bytes(&received)?;
@@ -109,7 +112,7 @@ pub async fn spawn_with_init() -> anyhow::Result<()> {
     );
 
     // The child records the cell that spawned it.
-    let child_info = t.sorg.inspect_instance(&expected_child_sri()?).await?;
+    let child_info = sorg.inspect_instance(&expected_child_sri()?).await?;
     assert_eq!(
         child_info.lineage.parent,
         Some(spawner_sri()?),
@@ -124,19 +127,19 @@ pub async fn spawn_with_init() -> anyhow::Result<()> {
 pub async fn spawn_by_class_name() -> anyhow::Result<()> {
     // Arrange
     let t = setup().await?;
+    let sorg = t.swarm.get_sorg();
     // Subscribe before triggering so the child's published value isn't missed.
-    let mut value_events = t.sorg.subscribe(CHILD_VALUE_EVENT).await?;
+    let mut value_events = sorg.subscribe(CHILD_VALUE_EVENT).await?;
 
     // Act — spawn by class name
     let payload = spawn_request(ClassRef::Name("spawn_child.wasm".into()))?;
-    t.sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
+    sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
 
     // Assert — child lands in the registry
-    wait_for_presence(&t.sorg, &expected_child_sri()?, true).await?;
+    wait_for_presence(sorg, &expected_child_sri()?, true).await?;
 
     // The child publishes its value on demand; observe it via the event.
-    t.sorg
-        .send(&expected_child_sri()?.to_string(), "get_value", None)
+    sorg.send(&expected_child_sri()?.to_string(), "get_value", None)
         .await?;
     let received = value_events.receive().await?;
     let value: i32 = postcard::from_bytes(&received)?;
@@ -152,26 +155,25 @@ pub async fn spawn_by_class_name() -> anyhow::Result<()> {
 pub async fn terminate_deployed_cell() -> anyhow::Result<()> {
     // Arrange — spawn a child first
     let t = setup().await?;
+    let sorg = t.swarm.get_sorg();
     let [BlobHash::Sha2(child_hash), _spawner] = t.classes;
 
     let spawn_payload = spawn_request(ClassRef::Hash(child_hash))?;
-    t.sorg
-        .send(SPAWNER_SRN, "spawn", Some(&spawn_payload))
+    sorg.send(SPAWNER_SRN, "spawn", Some(&spawn_payload))
         .await?;
-    wait_for_presence(&t.sorg, &expected_child_sri()?, true).await?;
+    wait_for_presence(sorg, &expected_child_sri()?, true).await?;
 
     // Act — terminate the child (SRI string as a postcard-encoded payload)
     let terminate_payload = postcard::to_allocvec(&expected_child_sri()?.to_string())?;
-    t.sorg
-        .send(SPAWNER_SRN, "terminate", Some(&terminate_payload))
+    sorg.send(SPAWNER_SRN, "terminate", Some(&terminate_payload))
         .await?;
 
     // Assert — the child's placement disappears. Commands are fire-and-forget,
     // so the old `CellNotPresent` command-reply no longer applies; the terminate
     // is observed via the placement instead.
-    wait_for_presence(&t.sorg, &expected_child_sri()?, false).await?;
+    wait_for_presence(sorg, &expected_child_sri()?, false).await?;
     assert!(
-        !t.sorg.placement_exists(&expected_child_sri()?).await?,
+        !sorg.placement_exists(&expected_child_sri()?).await?,
         "terminated child should have no placement"
     );
     Ok(())
@@ -182,11 +184,12 @@ pub async fn terminate_deployed_cell() -> anyhow::Result<()> {
 pub async fn spawn_duplicate_sri_fails() -> anyhow::Result<()> {
     // Arrange — spawn a child first
     let t = setup().await?;
-    let mut spawn_results = t.sorg.subscribe(SPAWN_RESULT_EVENT).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut spawn_results = sorg.subscribe(SPAWN_RESULT_EVENT).await?;
     let [BlobHash::Sha2(child_hash), _spawner] = t.classes;
 
     let payload = spawn_request(ClassRef::Hash(child_hash))?;
-    t.sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
+    sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
     assert_eq!(
         spawn_results.receive().await?,
         b"ok",
@@ -194,7 +197,7 @@ pub async fn spawn_duplicate_sri_fails() -> anyhow::Result<()> {
     );
 
     // Act — spawn again with the same SRI
-    t.sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
+    sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
 
     // Assert — the spawn is refused as a duplicate
     assert_eq!(
@@ -210,11 +213,12 @@ pub async fn spawn_duplicate_sri_fails() -> anyhow::Result<()> {
 pub async fn spawn_unknown_hash_fails() -> anyhow::Result<()> {
     // Arrange
     let t = setup().await?;
-    let mut spawn_results = t.sorg.subscribe(SPAWN_RESULT_EVENT).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut spawn_results = sorg.subscribe(SPAWN_RESULT_EVENT).await?;
 
     // Act — spawn with a bogus hash
     let payload = spawn_request(ClassRef::Hash([0xFFu8; 32]))?;
-    t.sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
+    sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
 
     // Assert — the spawn is refused: class not found
     assert_eq!(
@@ -230,11 +234,12 @@ pub async fn spawn_unknown_hash_fails() -> anyhow::Result<()> {
 pub async fn spawn_unknown_name_fails() -> anyhow::Result<()> {
     // Arrange
     let t = setup().await?;
-    let mut spawn_results = t.sorg.subscribe(SPAWN_RESULT_EVENT).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut spawn_results = sorg.subscribe(SPAWN_RESULT_EVENT).await?;
 
     // Act — spawn with a nonexistent class name
     let payload = spawn_request(ClassRef::Name("nonexistent_class.wasm".into()))?;
-    t.sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
+    sorg.send(SPAWNER_SRN, "spawn", Some(&payload)).await?;
 
     // Assert — the spawn is refused: class not found
     assert_eq!(
@@ -250,13 +255,12 @@ pub async fn spawn_unknown_name_fails() -> anyhow::Result<()> {
 pub async fn terminate_nonexistent_fails() -> anyhow::Result<()> {
     // Arrange
     let t = setup().await?;
-    let mut terminate_results = t.sorg.subscribe(TERMINATE_RESULT_EVENT).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut terminate_results = sorg.subscribe(TERMINATE_RESULT_EVENT).await?;
 
     // Act — terminate a cell that was never spawned
     let payload = postcard::to_allocvec("nonexistent_cell")?;
-    t.sorg
-        .send(SPAWNER_SRN, "terminate", Some(&payload))
-        .await?;
+    sorg.send(SPAWNER_SRN, "terminate", Some(&payload)).await?;
 
     // Assert — the terminate is refused: not found
     assert_eq!(

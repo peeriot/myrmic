@@ -42,15 +42,19 @@ use sorg_common::{
     DeploymentError, RejectionReason, RequirementTags, class_registry, exec_registry,
     get_placement, instance_registry, node_lease,
 };
-use test_framework::{setup::start_in_process_node, swarm::Swarm};
+use test_framework::{
+    setup::{Fixture, start_cell_node, start_in_process_node},
+    swarm::Swarm,
+};
 use tokio::sync::Mutex;
 use zenoh::{Session, key_expr::OwnedKeyExpr};
 
-use super::start_with_class;
 use crate::integration::to_sri;
 
-const PROBE_CELL_CRATE: &str = "../../tests/fixtures/dummy_cell";
-const PROBE_CLASS_STEM: &str = "routing_probe";
+const PROBE: Fixture = Fixture {
+    dir: "../../tests/fixtures/dummy_cell",
+    name: "routing_probe",
+};
 const PROBE_SRI: &str = "routing_probe_cell";
 
 /// A tag no runtime in the fixture carries, so a cell requiring it is rejected
@@ -96,7 +100,7 @@ async fn placement_locates_the_class_registry_scope() -> anyhow::Result<()> {
     // probe class registered on it.
     // The class is registered before any stand-in or recorder: its name lives in
     // the class registry's scope too.
-    let t = start_with_class(PROBE_CELL_CRATE, PROBE_CLASS_STEM).await?;
+    let t = start_cell_node([PROBE]).await?;
 
     // A recorder on the class registry's locate keyexpr. It never replies and
     // drops every query, so the real holder still wins the round untouched -
@@ -113,7 +117,12 @@ async fn placement_locates_the_class_registry_scope() -> anyhow::Result<()> {
     // the exec's own module load reads the class registry too, and its locate
     // would be indistinguishable from placement's.
     let started = Instant::now();
-    let result = deploy_probe(&t.swarm, t.class, RequirementTags::new(vec![UNMET_TAG])).await;
+    let result = deploy_probe(
+        &t.swarm,
+        t.classes[0],
+        RequirementTags::new(vec![UNMET_TAG]),
+    )
+    .await;
     let elapsed = started.elapsed();
 
     // Assert I - the deploy really did stop at the placement decision, on the
@@ -161,13 +170,13 @@ async fn placement_class_read_follows_the_class_registry_holder() -> anyhow::Res
     // Arrange - the probe class registered on the one real node.
     // The class is registered before any stand-in or recorder: its name lives in
     // the class registry's scope too.
-    let t = start_with_class(PROBE_CELL_CRATE, PROBE_CLASS_STEM).await?;
+    let t = start_cell_node([PROBE]).await?;
 
     // Guard against a vacuous pass: an unregistered class fails the same way
     // this test asserts. Read the class through its own scope while the real
     // holder is still the only answer, so the failure below can only come from
     // the stand-in.
-    let registered = class_registry::get_class_info(t.node.get_session(), t.class).await?;
+    let registered = class_registry::get_class_info(t.node.get_session(), t.classes[0]).await?;
     assert!(
         registered.is_some(),
         "the probe class must be readable on the class registry's own holder \
@@ -184,7 +193,7 @@ async fn placement_class_read_follows_the_class_registry_holder() -> anyhow::Res
     .await?;
 
     let started = Instant::now();
-    let result = deploy_probe(&t.swarm, t.class, RequirementTags::default()).await;
+    let result = deploy_probe(&t.swarm, t.classes[0], RequirementTags::default()).await;
     let elapsed = started.elapsed();
 
     // Assert - placement consulted the holder its own locate picked, found no
@@ -194,7 +203,7 @@ async fn placement_class_read_follows_the_class_registry_holder() -> anyhow::Res
         panic!("expected UnknownClass from the located class-registry holder, got: {err:?}");
     };
     assert_eq!(
-        *unknown, t.class,
+        *unknown, t.classes[0],
         "the error must name the class that was read"
     );
 
@@ -217,7 +226,7 @@ async fn placement_exec_registry_read_follows_its_own_scope() -> anyhow::Result<
     // Arrange - the probe class registered on the one real node.
     // The class is registered before any stand-in or recorder: its name lives in
     // the class registry's scope too.
-    let t = start_with_class(PROBE_CELL_CRATE, PROBE_CLASS_STEM).await?;
+    let t = start_cell_node([PROBE]).await?;
 
     // Guard against a vacuous pass: a genuinely empty exec registry yields the
     // same error this test asserts. Wait for the node's own exec to register
@@ -242,7 +251,7 @@ async fn placement_exec_registry_read_follows_its_own_scope() -> anyhow::Result<
     )
     .await?;
 
-    let result = deploy_probe(&t.swarm, t.class, RequirementTags::default()).await;
+    let result = deploy_probe(&t.swarm, t.classes[0], RequirementTags::default()).await;
 
     // Assert - placement consulted the holder its own locate picked, found no
     // runtimes there, and said so. The lease read cannot be what produced this:
@@ -266,7 +275,7 @@ async fn placement_node_lease_read_follows_its_own_scope() -> anyhow::Result<()>
     // Arrange - the probe class registered on the one real node.
     // The class is registered before any stand-in or recorder: its name lives in
     // the class registry's scope too.
-    let t = start_with_class(PROBE_CELL_CRATE, PROBE_CLASS_STEM).await?;
+    let t = start_cell_node([PROBE]).await?;
 
     // Guard against a vacuous pass twice over: a node that never leased, and a
     // node that never registered, both end the deploy the same way. Confirm
@@ -293,7 +302,7 @@ async fn placement_node_lease_read_follows_its_own_scope() -> anyhow::Result<()>
     )
     .await?;
 
-    let result = deploy_probe(&t.swarm, t.class, RequirementTags::default()).await;
+    let result = deploy_probe(&t.swarm, t.classes[0], RequirementTags::default()).await;
 
     // Assert - the exec registry still lists the node, and placement dropped it
     // anyway, because the holder its lease locate picked had no lease for it.
@@ -318,12 +327,12 @@ async fn placement_retries_while_only_an_artifact_is_missing() -> anyhow::Result
     // Arrange - the probe class registered on the one real node.
     // The class is registered before any stand-in or recorder: its name lives in
     // the class registry's scope too.
-    let t = start_with_class(PROBE_CELL_CRATE, PROBE_CLASS_STEM).await?;
+    let t = start_cell_node([PROBE]).await?;
 
     // Guard against a vacuous pass: the class carries its wasm artifact on its
     // own holder before the stand-in exists, so the rejection below can only
     // come from the artifact-less row the stand-in serves.
-    let registered = class_registry::get_class_info(t.node.get_session(), t.class)
+    let registered = class_registry::get_class_info(t.node.get_session(), t.classes[0])
         .await?
         .context("the probe class must be readable before the stand-in exists")?;
     assert!(
@@ -347,7 +356,7 @@ async fn placement_retries_while_only_an_artifact_is_missing() -> anyhow::Result
     .await?;
 
     let started = Instant::now();
-    let result = deploy_probe(&t.swarm, t.class, RequirementTags::default()).await;
+    let result = deploy_probe(&t.swarm, t.classes[0], RequirementTags::default()).await;
     let elapsed = started.elapsed();
 
     // Assert - the outcome names the artifact, and getting it took the whole

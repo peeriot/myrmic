@@ -7,11 +7,9 @@ use test_fixtures::register_fixture_class_with;
 use test_framework::enable_test_logging;
 use test_framework::{
     in_process,
-    setup::start_in_process_node,
+    setup::{Fixture, start_in_process_node},
     swarm::{self, SorgExt, Swarm},
 };
-
-use crate::integration::Fixture;
 
 // --- Scenario 1 constants ---
 const COUNTER_DELAY: Fixture = Fixture {

@@ -11,11 +11,10 @@ use test_fixtures::register_fixture_class_with;
 use test_framework::{
     myrmic,
     overlay::MulticastGroup,
+    setup::Fixture,
     swarm::{self, SorgExt, Swarm, rt::Stopped},
     wait::wait_for,
 };
-
-use crate::integration::Fixture;
 
 const TRACE_EXAMPLE_INTERMEDIATE: Fixture = Fixture {
     dir: "../../tests/fixtures/trace_example_intermediate",
