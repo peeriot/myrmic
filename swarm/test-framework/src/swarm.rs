@@ -5,8 +5,8 @@
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World, in_process,
-//!     overlay::Overlay,
+//!     in_process,
+//!     overlay::MulticastGroup,
 //!     start_runtimes,
 //!     swarm::{
 //!         Swarm,
@@ -14,7 +14,7 @@
 //!     },
 //! };
 //!
-//! let group = Overlay::new(&World::local()).new_multicast_group();
+//! let group = MulticastGroup::new_local();
 //! let swarm = Swarm::new(&group).await;
 //! let a = swarm.add(swarm.get_myrmic().runtime().tags(&["gpu"])); // a CLI runtime
 //! let b = swarm.add(in_process::StoppedRt::new(&group).orchestration(Default::default()).db());

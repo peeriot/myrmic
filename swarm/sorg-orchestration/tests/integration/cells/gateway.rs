@@ -6,14 +6,18 @@ use cell_protocol::BlobHash;
 use claims::assert_err;
 use sorg_common::gateway_config::{list_cell_assets, list_gateway_routes};
 use sorg_common::{CellConfig, CellDeployment, DeployRequest, DeploymentError};
-use test_framework::swarm::SorgExt;
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 use zenoh::Session;
 
-use super::start_with_class;
 use crate::integration::to_sri;
 
-const GATEWAY_LOGIC: &str = "../../tests/fixtures/cell-gateway-mount-logic";
-const GATEWAY_CLASS: &str = "gateway_mount";
+const GATEWAY: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-gateway-mount-logic",
+    name: "gateway_mount",
+};
 const GATEWAY_SRI: &str = "gateway_cell";
 /// Garbage wasm: the exec fails at load time, which fails the whole batch.
 const FAILING_CLASS: &str = "failing_cell";
@@ -45,7 +49,7 @@ async fn assets_owned_by(session: &Session, sri: &str) -> anyhow::Result<Vec<Str
 // deployed — the positive control for the rollback test below.
 #[test_framework::test(worker_threads = 1)]
 async fn deploy_keeps_gateway_resources() -> anyhow::Result<()> {
-    let t = start_with_class(GATEWAY_LOGIC, GATEWAY_CLASS).await?;
+    let t = start_cell_node([GATEWAY]).await?;
     let sorg = t.swarm.get_sorg();
 
     sorg.deploy_by_name("gateway_mount.wasm", GATEWAY_SRI)
@@ -67,7 +71,7 @@ async fn deploy_keeps_gateway_resources() -> anyhow::Result<()> {
 // and assets a rolled-back cell already declared in its `#[init]`.
 #[test_framework::test(worker_threads = 1)]
 async fn rollback_releases_gateway_resources() -> anyhow::Result<()> {
-    let t = start_with_class(GATEWAY_LOGIC, GATEWAY_CLASS).await?;
+    let t = start_cell_node([GATEWAY]).await?;
     let sorg = t.swarm.get_sorg();
     let failing = sorg
         .add_class(FAILING_CLASS, vec![0xFF, 0xFF], vec![])
@@ -75,7 +79,7 @@ async fn rollback_releases_gateway_resources() -> anyhow::Result<()> {
 
     let err = assert_err!(
         sorg.deploy_cells(DeployRequest::new(vec![
-            wasm_cell(GATEWAY_SRI, t.class),
+            wasm_cell(GATEWAY_SRI, t.classes[0]),
             wasm_cell(FAILING_SRI, failing),
         ]))
         .await,

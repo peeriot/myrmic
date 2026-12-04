@@ -9,13 +9,12 @@ use swarm_telemetry::db::opentelemetry_proto::tonic::metrics::v1::{Metric, numbe
 use swarm_telemetry::db::opentelemetry_proto::tonic::trace::v1::Span;
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    World, myrmic,
-    overlay::Overlay,
+    myrmic,
+    overlay::MulticastGroup,
+    setup::Fixture,
     swarm::{self, SorgExt, Swarm, rt::Stopped},
     wait::wait_for,
 };
-
-use crate::integration::Fixture;
 
 const TRACE_EXAMPLE_INTERMEDIATE: Fixture = Fixture {
     dir: "../../tests/fixtures/trace_example_intermediate",
@@ -49,7 +48,7 @@ async fn start_with_telemetry()
     telemetry.logs.env_filter = Some("info".to_owned());
     // without a retention, the runtime writes no telemetry into the db at all
     telemetry.db_retention = Some(Duration::from_secs(3600).into());
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let runtime = swarm
         .add(swarm.get_myrmic().runtime().telemetry(telemetry))

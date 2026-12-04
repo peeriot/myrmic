@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use swarm::spawn::Spawned;
-use test_framework::{World, overlay::Overlay};
+use test_framework::overlay::MulticastGroup;
 
 pub struct TestRuntime {
     pub spawned: Spawned,
@@ -21,7 +21,7 @@ impl TestRuntime {
 /// The config every test's node starts from: alone on a multicast group of its own, with a db and
 /// the embedded log plugin, logging at `info`.
 pub fn node_config() -> swarm::SwarmConfig {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let mut config = swarm::SwarmConfig {
         zenoh: group.get_zenoh_config(),
         ..Default::default()

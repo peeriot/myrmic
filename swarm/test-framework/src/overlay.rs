@@ -35,7 +35,8 @@
 //!   member, not on every address of the machine: zenoh tells peers every address something
 //!   listens on, and a link over another test's docker network dies with that network.
 //! - Groups and members keep their overlay alive, so a test that only needs a group or a member
-//!   doesn't have to keep the overlay.
+//!   doesn't have to keep the overlay. [`MulticastGroup::new_local`] is that case on the test's
+//!   machine alone.
 //!
 //! # Design notes
 //!
@@ -545,6 +546,13 @@ impl std::fmt::Debug for Member {
 }
 
 impl MulticastGroup {
+    /// A group of a new overlay on the test's machine only ([`World::local`]), for a test that
+    /// needs nothing else of the overlay than this group. The group keeps the overlay
+    /// ([`Self::get_overlay`]).
+    pub fn new_local() -> Self {
+        Overlay::new(&World::local()).new_multicast_group()
+    }
+
     /// the overlay this group belongs to
     pub fn get_overlay(&self) -> &Overlay {
         &self.overlay

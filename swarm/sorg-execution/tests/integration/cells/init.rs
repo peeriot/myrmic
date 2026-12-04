@@ -10,10 +10,12 @@ use cell_protocol::Sri;
 use claims::assert_err;
 use module_examples_common::Temperature;
 use sorg_common::{CellFailureKind, DeploymentError, RequirementTags};
-use test_framework::swarm::SorgExt;
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
 use super::ROOM;
-use crate::integration::{Fixture, start_with_classes};
 
 const FAILING_INIT: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-failing-init-logic",
@@ -38,12 +40,13 @@ const NO_INIT_CLASS: &str = "no_init.wasm";
 #[test_framework::test(worker_threads = 1)]
 pub async fn deploy_without_stored_state_runs_init() -> anyhow::Result<()> {
     // Arrange — register the room class, start swarm, no create_instance
-    let t = start_with_classes([ROOM]).await?;
-    let mut temp_q = t.sorg.subscribe("temperature").await?;
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut temp_q = sorg.subscribe("temperature").await?;
 
     // Act — deploy the cell directly (no pre-stored state)
-    t.sorg.deploy_by_name(ROOM_CLASS, ROOM_SRI).await?;
-    t.sorg.send(ROOM_SRI, "get_temperature", None).await?;
+    sorg.deploy_by_name(ROOM_CLASS, ROOM_SRI).await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
 
     // Assert — state should be the #[init] default (temperature=20)
     let received = temp_q.receive().await?;
@@ -61,24 +64,24 @@ pub async fn deploy_without_stored_state_runs_init() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn deploy_with_init_arguments_seeds_state() -> anyhow::Result<()> {
     // Arrange — register the room class, start swarm
-    let t = start_with_classes([ROOM]).await?;
-    let mut temp_q = t.sorg.subscribe("temperature").await?;
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut temp_q = sorg.subscribe("temperature").await?;
     let [class] = t.classes;
 
     // Act — deploy with an init payload seeding a non-default temperature (42)
     let args = Temperature::new(42)
         .to_payload()
         .map_err(anyhow::Error::msg)?;
-    t.sorg
-        .deploy_wasm_cell_with_arguments(
-            Sri::from_target(ROOM_SRI)?,
-            class,
-            RequirementTags::default(),
-            Some(args),
-            None,
-        )
-        .await?;
-    t.sorg.send(ROOM_SRI, "get_temperature", None).await?;
+    sorg.deploy_wasm_cell_with_arguments(
+        Sri::from_target(ROOM_SRI)?,
+        class,
+        RequirementTags::default(),
+        Some(args),
+        None,
+    )
+    .await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
 
     // Assert — state seeded from the init args (42), not the init default (20)
     let received = temp_q.receive().await?;
@@ -96,11 +99,11 @@ pub async fn deploy_with_init_arguments_seeds_state() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn deploy_without_stored_state_init_fails() -> anyhow::Result<()> {
     // Arrange — register the failing-init class, start swarm
-    let t = start_with_classes([FAILING_INIT]).await?;
+    let t = start_cell_node([FAILING_INIT]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Act — deploy the cell (no pre-stored state, init will fail)
-    let result = t
-        .sorg
+    let result = sorg
         .deploy_by_name(FAILING_INIT_CLASS, FAILING_INIT_SRI)
         .await;
 
@@ -119,8 +122,7 @@ pub async fn deploy_without_stored_state_init_fails() -> anyhow::Result<()> {
 
     // Assert — no orphan registry entry left behind
     assert_err!(
-        t.sorg
-            .inspect_instance(&Sri::from_target(FAILING_INIT_SRI)?)
+        sorg.inspect_instance(&Sri::from_target(FAILING_INIT_SRI)?)
             .await,
         "no instance should be registered after failed init"
     );
@@ -132,29 +134,29 @@ pub async fn deploy_without_stored_state_init_fails() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn redeploy_preserves_state_and_skips_init() -> anyhow::Result<()> {
     // Arrange — register the room class, start swarm
-    let t = start_with_classes([ROOM]).await?;
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // First deploy — init runs, temp=20
-    t.sorg.deploy_by_name(ROOM_CLASS, ROOM_SRI).await?;
+    sorg.deploy_by_name(ROOM_CLASS, ROOM_SRI).await?;
 
     // Mutate state to temp=99 (fire-and-forget; allow it to be processed)
     let payload = Temperature::new(99)
         .to_payload()
         .map_err(anyhow::Error::msg)?;
-    t.sorg
-        .send(ROOM_SRI, "set_temperature", Some(&payload))
+    sorg.send(ROOM_SRI, "set_temperature", Some(&payload))
         .await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Undeploy
-    t.sorg.undeploy_cell(Sri::from_target(ROOM_SRI)?).await?;
+    sorg.undeploy_cell(Sri::from_target(ROOM_SRI)?).await?;
 
     // Act — redeploy same SRI
-    t.sorg.deploy_by_name(ROOM_CLASS, ROOM_SRI).await?;
+    sorg.deploy_by_name(ROOM_CLASS, ROOM_SRI).await?;
 
     // Assert — state should be preserved (99), not re-seeded (20)
-    let mut temp_q = t.sorg.subscribe("temperature").await?;
-    t.sorg.send(ROOM_SRI, "get_temperature", None).await?;
+    let mut temp_q = sorg.subscribe("temperature").await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
     let received = temp_q.receive().await?;
     let temp = Temperature::from_payload(&received).map_err(anyhow::Error::msg)?;
     assert_eq!(
@@ -168,25 +170,24 @@ pub async fn redeploy_preserves_state_and_skips_init() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn redeploy_after_failed_init_retries_init() -> anyhow::Result<()> {
     // Arrange — register the failing-init class, start swarm
-    let t = start_with_classes([FAILING_INIT]).await?;
+    let t = start_cell_node([FAILING_INIT]).await?;
+    let sorg = t.swarm.get_sorg();
     let sri = Sri::from_target(FAILING_INIT_SRI)?;
 
     // Act — first deploy fails
-    let result = t
-        .sorg
+    let result = sorg
         .deploy_by_name(FAILING_INIT_CLASS, FAILING_INIT_SRI)
         .await;
     assert_err!(&result, "first deploy should fail when init returns Err");
 
     // Assert — no orphan registry entry
     assert_err!(
-        t.sorg.inspect_instance(&sri).await,
+        sorg.inspect_instance(&sri).await,
         "no instance should be registered after first failed init"
     );
 
     // Act — second deploy should also fail (init retries, not permanently disabled)
-    let result = t
-        .sorg
+    let result = sorg
         .deploy_by_name(FAILING_INIT_CLASS, FAILING_INIT_SRI)
         .await;
 
@@ -207,7 +208,7 @@ pub async fn redeploy_after_failed_init_retries_init() -> anyhow::Result<()> {
 
     // Assert — still no registry entry after second failure
     assert_err!(
-        t.sorg.inspect_instance(&sri).await,
+        sorg.inspect_instance(&sri).await,
         "no instance should be registered after second failed init"
     );
     Ok(())
@@ -218,17 +219,17 @@ pub async fn redeploy_after_failed_init_retries_init() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn deploy_without_stored_state_no_init() -> anyhow::Result<()> {
     // Arrange — register the no-init class, start swarm
-    let t = start_with_classes([NO_INIT]).await?;
+    let t = start_cell_node([NO_INIT]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Act — deploy the cell (no pre-stored state, no init)
-    t.sorg.deploy_by_name(NO_INIT_CLASS, NO_INIT_SRI).await?;
+    sorg.deploy_by_name(NO_INIT_CLASS, NO_INIT_SRI).await?;
 
     // Assert — cell is alive and can handle commands (fire-and-forget dispatch)
-    t.sorg.send(NO_INIT_SRI, "ping", None).await?;
+    sorg.send(NO_INIT_SRI, "ping", None).await?;
 
     // Assert — the instance is registered
-    t.sorg
-        .inspect_instance(&Sri::from_target(NO_INIT_SRI)?)
+    sorg.inspect_instance(&Sri::from_target(NO_INIT_SRI)?)
         .await?;
     Ok(())
 }

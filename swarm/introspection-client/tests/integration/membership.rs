@@ -4,8 +4,8 @@ use introspection_client::v1::Client;
 use introspection_common::v1::NodeStatus;
 use test_framework::enable_test_logging;
 use test_framework::{
-    World, in_process, myrmic,
-    overlay::Overlay,
+    in_process, myrmic,
+    overlay::MulticastGroup,
     swarm::{self, Swarm, rt::Running},
     wait::{DEFAULT_TIMEOUT, Timeout},
     wait_for,
@@ -96,7 +96,7 @@ struct ObservedSwarm {
 impl ObservedSwarm {
     async fn new() -> anyhow::Result<Self> {
         enable_test_logging("debug");
-        let group = Overlay::new(&World::local()).new_multicast_group();
+        let group = MulticastGroup::new_local();
         let swarm = Swarm::new(&group).await;
         let pre_existing = swarm
             .add(swarm.get_myrmic().runtime())

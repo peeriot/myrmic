@@ -17,11 +17,14 @@ use sorg_common::{
     WireMqttEgress, WireMqttIngress, claim_placement, commit_placement,
 };
 use test_framework::{
-    host, myrmic::mqtt::MqttBroker, setup::start_in_process_node, swarm::SorgExt, wait::wait_for,
+    host,
+    myrmic::mqtt::MqttBroker,
+    setup::{start_cell_node, start_in_process_node},
+    swarm::SorgExt,
+    wait::wait_for,
 };
 use tokio::time::Instant;
 
-use super::start_full_node;
 use crate::integration::to_sri;
 use http_mock::HttpMockHandle;
 use outage_proxy::MqttOutageProxy;
@@ -89,8 +92,8 @@ async fn wait_for_post(mock_server: &HttpMockHandle, endpoint_path: &str) -> any
 #[test_framework::test(worker_threads = 1)]
 async fn http_bridge_deploy_round_trip_undeploy() -> anyhow::Result<()> {
     // Arrange — orch + exec + db, plus an HTTP mock server
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     let mock_server = HttpMockHandle::start().await;
     mock_server
@@ -161,8 +164,8 @@ async fn mqtt_bridge_deploy_round_trip_undeploy() -> anyhow::Result<()> {
     const INGRESS_EVENT: &str = "standalone_mqtt_ingress";
 
     // Arrange — orch + exec + db, plus an external-looking MQTT broker
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
     let (broker, broker_port) = start_broker().await;
 
     let bridge = MqttBridge {
@@ -261,8 +264,8 @@ async fn mqtt_bridge_reconnects_after_broker_outage() -> anyhow::Result<()> {
     const RECOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
     // Arrange — the bridge reaches the broker through a proxy whose link can be cut
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
     let (broker, broker_port) = start_broker().await;
     let mut egress = broker.subscribe(EGRESS_TOPIC).await;
     let proxy = MqttOutageProxy::start(broker_port).await;
@@ -368,8 +371,8 @@ async fn mqtt_bridge_wildcard_ingress_matches_filters() -> anyhow::Result<()> {
 
     // Arrange — one bridge with a `+`, a `#` and an exact ingress; the exact one is last,
     // so once it delivers the broker has processed all three subscriptions
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
     let (broker, broker_port) = start_broker().await;
 
     let ingress = |id: &str, topic: &str| WireMqttIngress {
@@ -435,8 +438,8 @@ async fn mqtt_bridge_wildcard_ingress_matches_filters() -> anyhow::Result<()> {
 /// first bridge is left untouched.
 #[test_framework::test(worker_threads = 1)]
 async fn bridge_deploy_sri_collision() -> anyhow::Result<()> {
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     let mock_server = HttpMockHandle::start().await;
     mock_server
@@ -502,8 +505,8 @@ async fn bridge_deploy_sri_collision() -> anyhow::Result<()> {
 async fn bridge_deploy_native_spawn_failure() -> anyhow::Result<()> {
     const UNREACHABLE_BRIDGE_SRI: &str = "unreachable_mqtt_bridge";
 
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Nothing listens on this port, so connecting to the broker fails immediately.
     let bridge = MqttBridge {
@@ -540,13 +543,11 @@ async fn bridge_deploy_native_spawn_failure() -> anyhow::Result<()> {
 /// panic — the same as for any other cell kind.
 #[test_framework::test(worker_threads = 1)]
 async fn bridge_undeploy_when_absent() -> anyhow::Result<()> {
-    let (swarm, _node) = start_full_node().await?;
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     let err_msg = assert_err!(
-        swarm
-            .get_sorg()
-            .undeploy_cell(to_sri("never_deployed_bridge"))
-            .await,
+        sorg.undeploy_cell(to_sri("never_deployed_bridge")).await,
         "undeploying a bridge sri that was never deployed should fail cleanly"
     )
     .to_string();
@@ -610,10 +611,10 @@ async fn bridge_undeploy_releases_row_with_no_bridge_behind_it() -> anyhow::Resu
 #[test_framework::test(worker_threads = 1)]
 async fn app_delete_clears_orphaned_bridge_row_and_frees_the_app_name() -> anyhow::Result<()> {
     const ORPHAN_SRI: &str = "orphaned_app_bridge";
-    let (swarm, _node) = start_full_node().await?;
-    let sorg = swarm.get_sorg();
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
-    plant_orphaned_bridge_row(swarm.get_session(), ORPHAN_SRI).await?;
+    plant_orphaned_bridge_row(t.swarm.get_session(), ORPHAN_SRI).await?;
 
     sorg.delete_application(ORPHAN_SRI).await?;
     assert!(!sorg.placement_exists(&to_sri(ORPHAN_SRI)).await?);

@@ -11,6 +11,7 @@ use db_client::application::Application;
 use db_client::v1::Client;
 use db_commons::models::events::TableEvent;
 use db_commons::models::{self, Scope, Subject};
+use test_framework::{assert_eventually, wait_for};
 
 mod handoff_timing;
 mod partition;
@@ -422,23 +423,17 @@ async fn locate_eventually(
     scope: &Scope,
     min_version: Option<models::Version>,
 ) -> Vec<db_client::replica_v1::Located> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-
-    loop {
-        let holders = replica
-            .locate(scope, min_version)
-            .await
-            .expect("locate failed");
-        if !holders.is_empty() {
-            return holders;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "no replicating holder answered within 10s"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_for(
+        Duration::from_secs(10),
+        "a replicating holder to answer",
+        || async {
+            let holders = replica.locate(scope, min_version).await;
+            holders.map(|holders| (!holders.is_empty()).then_some(holders))
+        },
+    )
+    .await
+    .unwrap_or_else(|err| panic!("{err}"))
+    .expect("locate failed")
 }
 
 async fn commit_and_await_version(
@@ -647,18 +642,11 @@ async fn escalate(session: &zenoh::Session, client: &Client) {
 
     let key = custody_key(session, &scope());
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if read_custody_row(client, &key).await.is_some() {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "an uncovered offloader must escalate to a custody-backed replica",
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert_eventually!(
+        Duration::from_secs(10),
+        read_custody_row(client, &key).await.is_some(),
+        "an uncovered offloader must escalate to a custody-backed replica",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -702,18 +690,11 @@ async fn a_pinned_custodian_deletes_its_own_row() {
     replicate(&client, &session, Subject::Scope(scope())).await;
 
     let key = custody_key(&session, &scope());
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if read_custody_row(&client, &key).await.is_none() {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a pinned custodian must delete its own custody row",
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert_eventually!(
+        Duration::from_secs(10),
+        read_custody_row(&client, &key).await.is_none(),
+        "a pinned custodian must delete its own custody row",
+    );
 
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
@@ -919,21 +900,14 @@ async fn dropping_replication_stops_locate_and_starts_offloading() {
 
     // The replicator winds down, but the full copy stays findable as a drain
     // until a successor holds it — never as a replica, so writes pass it by.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let holders = replica.locate(&scope(), None).await.expect("locate failed");
-        if let [holder] = holders.as_slice()
-            && matches!(holder.state, models::locate::HolderState::Draining)
-        {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a dropped replica must answer locate as a drain, not a replica"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert_eventually!(
+        Duration::from_secs(10),
+        matches!(
+            replica.locate(&scope(), None).await.expect("locate failed").as_slice(),
+            [holder] if matches!(holder.state, models::locate::HolderState::Draining)
+        ),
+        "a dropped replica must answer locate as a drain, not a replica"
+    );
 
     // The data it still holds is offered up for the remaining replicas to
     // pull. A stopped replicator can have at most one announce in flight, so
@@ -1005,21 +979,14 @@ async fn a_replica_dropped_beside_a_leftover_hidden_drain_stays_findable() {
         .expect("send failed")
         .expect("commit failed");
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let holders = replica.locate(&scope(), None).await.expect("locate failed");
-        if let [holder] = holders.as_slice()
-            && matches!(holder.state, models::locate::HolderState::Draining)
-        {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the dropped replica's copy must stay findable as a drain"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert_eventually!(
+        Duration::from_secs(5),
+        matches!(
+            replica.locate(&scope(), None).await.expect("locate failed").as_slice(),
+            [holder] if matches!(holder.state, models::locate::HolderState::Draining)
+        ),
+        "the dropped replica's copy must stay findable as a drain"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1704,14 +1671,11 @@ async fn a_departed_peer_stops_being_vouched_for_within_seconds() {
         .expect("send failed")
         .expect("commit failed");
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !vouches_for(&session_a, &scope, b).await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a never vouched for b within 30s"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert_eventually!(
+        Duration::from_secs(30),
+        vouches_for(&session_a, &scope, b).await,
+        "a never vouched for b within 30s"
+    );
 
     // `b` leaves the way a stopped runtime does: plugin torn down, session
     // closed.
@@ -1723,14 +1687,11 @@ async fn a_departed_peer_stops_being_vouched_for_within_seconds() {
 
     // Well within PEER_TTL (42 s): until `a` stops vouching, every locate for
     // a scope whose draw `b` won routes at a node that no longer answers.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while vouches_for(&session_a, &scope, b).await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a still vouched for the departed b after 5s"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert_eventually!(
+        Duration::from_secs(5),
+        !vouches_for(&session_a, &scope, b).await,
+        "a still vouched for the departed b after 5s"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

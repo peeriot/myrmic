@@ -16,10 +16,12 @@ use std::time::Duration;
 use anyhow::Context as _;
 use module_examples_common::Temperature;
 use serde::Deserialize;
-use test_framework::swarm::SorgExt;
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
 use super::ROOM;
-use crate::integration::{Fixture, start_with_classes};
 
 const ROOM_SRI: &str = "room_cell";
 const THERMOSTAT_SRI: &str = "thermostat_cell";
@@ -40,11 +42,12 @@ struct CountChanged {
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn room_returns_default_temperature() -> anyhow::Result<()> {
-    let t = start_with_classes([ROOM]).await?;
-    let mut temp_q = t.sorg.subscribe("temperature").await?;
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut temp_q = sorg.subscribe("temperature").await?;
 
-    t.sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
-    t.sorg.send(ROOM_SRI, "get_temperature", None).await?;
+    sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
 
     let received = temp_q.receive().await?;
     let temp = Temperature::from_payload(&received).map_err(anyhow::Error::msg)?;
@@ -54,18 +57,18 @@ pub async fn room_returns_default_temperature() -> anyhow::Result<()> {
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn room_set_and_get_temperature() -> anyhow::Result<()> {
-    let t = start_with_classes([ROOM]).await?;
-    let mut temp_q = t.sorg.subscribe("temperature").await?;
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut temp_q = sorg.subscribe("temperature").await?;
 
-    t.sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
+    sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
 
     let payload = Temperature::new(25)
         .to_payload()
         .map_err(anyhow::Error::msg)?;
-    t.sorg
-        .send(ROOM_SRI, "set_temperature", Some(&payload))
+    sorg.send(ROOM_SRI, "set_temperature", Some(&payload))
         .await?;
-    t.sorg.send(ROOM_SRI, "get_temperature", None).await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
 
     let received = temp_q.receive().await?;
     let temp = Temperature::from_payload(&received).map_err(anyhow::Error::msg)?;
@@ -82,18 +85,17 @@ const THERMOSTAT: Fixture = Fixture {
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn thermostat_sets_temperature() -> anyhow::Result<()> {
-    let t = start_with_classes([ROOM, THERMOSTAT]).await?;
-    let mut confirm_q = t.sorg.subscribe("room_temperature_set").await?;
+    let t = start_cell_node([ROOM, THERMOSTAT]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut confirm_q = sorg.subscribe("room_temperature_set").await?;
 
-    t.sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
-    t.sorg
-        .deploy_by_name("thermostat.wasm", THERMOSTAT_SRI)
+    sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
+    sorg.deploy_by_name("thermostat.wasm", THERMOSTAT_SRI)
         .await?;
 
     // `set_room_temperature` takes a bare `String`, carried as a JSON string.
     let payload = serde_json::to_vec("25")?;
-    t.sorg
-        .send(THERMOSTAT_SRI, "set_room_temperature", Some(&payload))
+    sorg.send(THERMOSTAT_SRI, "set_room_temperature", Some(&payload))
         .await?;
 
     // The thermostat confirms the value it forwarded to the room cell.
@@ -118,27 +120,25 @@ const COUNTER_CALLER_SRI: &str = "counter_caller_cell";
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn counter_caller_increments_via_api() -> anyhow::Result<()> {
-    let t = start_with_classes([COUNTER, COUNTER_CALLER]).await?;
-    let mut value_q = t.sorg.subscribe("counter_value").await?;
+    let t = start_cell_node([COUNTER, COUNTER_CALLER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut value_q = sorg.subscribe("counter_value").await?;
 
-    t.sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
-    t.sorg
-        .deploy_by_name("counter_caller.wasm", COUNTER_CALLER_SRI)
+    sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
+    sorg.deploy_by_name("counter_caller.wasm", COUNTER_CALLER_SRI)
         .await?;
 
     // Increment by 5, then by 3; the caller publishes the accumulated count each
     // time as a bare `i32` (a JSON number).
     let payload1 = serde_json::to_vec(&5i32)?;
-    t.sorg
-        .send(COUNTER_CALLER_SRI, "increment_and_get", Some(&payload1))
+    sorg.send(COUNTER_CALLER_SRI, "increment_and_get", Some(&payload1))
         .await?;
     let received1 = value_q.receive().await?;
     let count1: i32 = serde_json::from_slice(&received1)?;
     assert_eq!(count1, 5);
 
     let payload2 = serde_json::to_vec(&3i32)?;
-    t.sorg
-        .send(COUNTER_CALLER_SRI, "increment_and_get", Some(&payload2))
+    sorg.send(COUNTER_CALLER_SRI, "increment_and_get", Some(&payload2))
         .await?;
     let received2 = value_q.receive().await?;
     let count2: i32 = serde_json::from_slice(&received2)?;
@@ -161,15 +161,15 @@ const NESTED_CALLER_SRI: &str = "nested_caller_cell";
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn nested_caller_reads_nested_value() -> anyhow::Result<()> {
-    let t = start_with_classes([NESTED, NESTED_CALLER]).await?;
-    let mut value_q = t.sorg.subscribe("measurement_value").await?;
+    let t = start_cell_node([NESTED, NESTED_CALLER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut value_q = sorg.subscribe("measurement_value").await?;
 
-    t.sorg.deploy_by_name("nested.wasm", NESTED_SRI).await?;
-    t.sorg
-        .deploy_by_name("nested_caller.wasm", NESTED_CALLER_SRI)
+    sorg.deploy_by_name("nested.wasm", NESTED_SRI).await?;
+    sorg.deploy_by_name("nested_caller.wasm", NESTED_CALLER_SRI)
         .await?;
 
-    t.sorg.send(NESTED_CALLER_SRI, "read_value", None).await?;
+    sorg.send(NESTED_CALLER_SRI, "read_value", None).await?;
 
     let received = value_q.receive().await?;
     let value: String = serde_json::from_slice(&received)?;
@@ -187,13 +187,12 @@ const EVENT_PUB_SRI: &str = "event_pub_cell";
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn event_pub_publishes_event() -> anyhow::Result<()> {
-    let t = start_with_classes([EVENT_PUB]).await?;
-    let mut event_queue = t.sorg.subscribe("count_changed").await?;
+    let t = start_cell_node([EVENT_PUB]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("count_changed").await?;
 
-    t.sorg
-        .deploy_by_name("event_pub.wasm", EVENT_PUB_SRI)
-        .await?;
-    t.sorg.send(EVENT_PUB_SRI, "trigger", None).await?;
+    sorg.deploy_by_name("event_pub.wasm", EVENT_PUB_SRI).await?;
+    sorg.send(EVENT_PUB_SRI, "trigger", None).await?;
 
     // `count_changed` is a `#[codec(Postcard)]` message struct.
     let received = event_queue.receive().await?;
@@ -210,17 +209,14 @@ const EVENT_SUB_SRI: &str = "event_sub_cell";
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn event_sub_forwards_event() -> anyhow::Result<()> {
-    let t = start_with_classes([EVENT_PUB, EVENT_SUB]).await?;
-    let mut forward_queue = t.sorg.subscribe("count_forwarded").await?;
+    let t = start_cell_node([EVENT_PUB, EVENT_SUB]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut forward_queue = sorg.subscribe("count_forwarded").await?;
 
-    t.sorg
-        .deploy_by_name("event_pub.wasm", EVENT_PUB_SRI)
-        .await?;
-    t.sorg
-        .deploy_by_name("event_sub.wasm", EVENT_SUB_SRI)
-        .await?;
+    sorg.deploy_by_name("event_pub.wasm", EVENT_PUB_SRI).await?;
+    sorg.deploy_by_name("event_sub.wasm", EVENT_SUB_SRI).await?;
 
-    t.sorg.send(EVENT_PUB_SRI, "trigger", None).await?;
+    sorg.send(EVENT_PUB_SRI, "trigger", None).await?;
 
     // The subscriber forwards the bare counter value as a JSON number.
     let received = forward_queue.receive().await?;
@@ -247,17 +243,15 @@ const FF_RECEIVER_SRI: &str = "ff_receiver_cell";
 /// sender's event arrives before the receiver's echoes.
 #[test_framework::test(worker_threads = 1)]
 pub async fn ff_macro_non_blocking_with_ordered_delivery() -> anyhow::Result<()> {
-    let t = start_with_classes([FF_RECEIVER, FF_SENDER]).await?;
-    let mut event_queue = t.sorg.subscribe("ff_echo").await?;
+    let t = start_cell_node([FF_RECEIVER, FF_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("ff_echo").await?;
 
-    t.sorg
-        .deploy_by_name("ff_receiver.wasm", FF_RECEIVER_SRI)
+    sorg.deploy_by_name("ff_receiver.wasm", FF_RECEIVER_SRI)
         .await?;
-    t.sorg
-        .deploy_by_name("ff_sender.wasm", FF_SENDER_SRI)
-        .await?;
+    sorg.deploy_by_name("ff_sender.wasm", FF_SENDER_SRI).await?;
 
-    t.sorg.send(FF_SENDER_SRI, "trigger", None).await?;
+    sorg.send(FF_SENDER_SRI, "trigger", None).await?;
 
     let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "sender_done");
@@ -272,17 +266,15 @@ pub async fn ff_macro_non_blocking_with_ordered_delivery() -> anyhow::Result<()>
 
 #[test_framework::test(worker_threads = 1)]
 pub async fn ff_macro_no_args_command() -> anyhow::Result<()> {
-    let t = start_with_classes([FF_RECEIVER, FF_SENDER]).await?;
-    let mut event_queue = t.sorg.subscribe("ff_echo").await?;
+    let t = start_cell_node([FF_RECEIVER, FF_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("ff_echo").await?;
 
-    t.sorg
-        .deploy_by_name("ff_receiver.wasm", FF_RECEIVER_SRI)
+    sorg.deploy_by_name("ff_receiver.wasm", FF_RECEIVER_SRI)
         .await?;
-    t.sorg
-        .deploy_by_name("ff_sender.wasm", FF_SENDER_SRI)
-        .await?;
+    sorg.deploy_by_name("ff_sender.wasm", FF_SENDER_SRI).await?;
 
-    t.sorg.send(FF_SENDER_SRI, "trigger_ping", None).await?;
+    sorg.send(FF_SENDER_SRI, "trigger_ping", None).await?;
 
     let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "ping_done");
@@ -309,17 +301,15 @@ const CB_RECEIVER_SRI: &str = "cb_receiver_cell";
 /// event; the callback handler fires after the receiver completes.
 #[test_framework::test(worker_threads = 1)]
 pub async fn cb_macro_happy_path() -> anyhow::Result<()> {
-    let t = start_with_classes([CB_RECEIVER, CB_SENDER]).await?;
-    let mut event_queue = t.sorg.subscribe("cb_echo").await?;
+    let t = start_cell_node([CB_RECEIVER, CB_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("cb_echo").await?;
 
-    t.sorg
-        .deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
+    sorg.deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
         .await?;
-    t.sorg
-        .deploy_by_name("cb_sender.wasm", CB_SENDER_SRI)
-        .await?;
+    sorg.deploy_by_name("cb_sender.wasm", CB_SENDER_SRI).await?;
 
-    t.sorg.send(CB_SENDER_SRI, "trigger", None).await?;
+    sorg.send(CB_SENDER_SRI, "trigger", None).await?;
 
     let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "sender_immediate");
@@ -335,17 +325,15 @@ pub async fn cb_macro_happy_path() -> anyhow::Result<()> {
 /// No-args void-return callback path.
 #[test_framework::test(worker_threads = 1)]
 pub async fn cb_macro_no_args_void_return() -> anyhow::Result<()> {
-    let t = start_with_classes([CB_RECEIVER, CB_SENDER]).await?;
-    let mut event_queue = t.sorg.subscribe("cb_echo").await?;
+    let t = start_cell_node([CB_RECEIVER, CB_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("cb_echo").await?;
 
-    t.sorg
-        .deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
+    sorg.deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
         .await?;
-    t.sorg
-        .deploy_by_name("cb_sender.wasm", CB_SENDER_SRI)
-        .await?;
+    sorg.deploy_by_name("cb_sender.wasm", CB_SENDER_SRI).await?;
 
-    t.sorg.send(CB_SENDER_SRI, "trigger_ping", None).await?;
+    sorg.send(CB_SENDER_SRI, "trigger_ping", None).await?;
 
     let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "sender_immediate");
@@ -362,15 +350,15 @@ pub async fn cb_macro_no_args_void_return() -> anyhow::Result<()> {
 /// An optional callback payload has to let the handler run anyway.
 #[test_framework::test(worker_threads = 1)]
 pub async fn cb_macro_optional_callback_from_a_non_cell_caller() -> anyhow::Result<()> {
-    let t = start_with_classes([CB_RECEIVER]).await?;
-    let mut event_queue = t.sorg.subscribe("cb_echo").await?;
+    let t = start_cell_node([CB_RECEIVER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("cb_echo").await?;
 
-    t.sorg
-        .deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
+    sorg.deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
         .await?;
 
     // No payload at all: the argument buffer reaching the guest is empty.
-    t.sorg.send(CB_RECEIVER_SRI, "ping", None).await?;
+    sorg.send(CB_RECEIVER_SRI, "ping", None).await?;
 
     let msg1 = tokio::time::timeout(Duration::from_secs(10), event_queue.receive())
         .await
@@ -381,9 +369,7 @@ pub async fn cb_macro_optional_callback_from_a_non_cell_caller() -> anyhow::Resu
     // A valid callback name with a nil sender: it decodes, but there is nobody
     // to invoke it on. `myrmic send <cell> ping 6f6e5f70696e67 --raw` sends
     // exactly these bytes.
-    t.sorg
-        .send(CB_RECEIVER_SRI, "ping", Some(b"on_ping"))
-        .await?;
+    sorg.send(CB_RECEIVER_SRI, "ping", Some(b"on_ping")).await?;
 
     let msg2 = tokio::time::timeout(Duration::from_secs(10), event_queue.receive())
         .await

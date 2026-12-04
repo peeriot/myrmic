@@ -14,7 +14,7 @@ use introspection_client::v1::Client;
 use test_framework::{
     World, host, in_process,
     myrmic::{self, Error, Myrmic, cell::CellSpec, log},
-    overlay::Overlay,
+    overlay::{MulticastGroup, Overlay},
     start_runtimes,
     swarm::{
         Rt, Swarm, cell,
@@ -30,7 +30,7 @@ type CliRt = Rt<myrmic::RunningRt<myrmic::Local>>;
 
 /// a swarm of three CLI runtimes on one group, started
 async fn three_runtimes() -> anyhow::Result<(Swarm, [CliRt; 3])> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let a = swarm.add(swarm.get_myrmic().runtime());
     let b = swarm.add(swarm.get_myrmic().runtime());
@@ -106,7 +106,7 @@ async fn a_killed_runtimes_log_stays_readable() -> anyhow::Result<()> {
     /// what every runtime logs at info level when it starts (`swarm/src/lib.rs`)
     const STARTED: &str = "Session created";
 
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let runtime = swarm.add(swarm.get_myrmic().runtime());
     start_runtimes!(swarm; runtime);
@@ -140,7 +140,7 @@ async fn a_log_lines_field_is_read_by_its_name() -> anyhow::Result<()> {
         },
         ..Default::default()
     };
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let a = swarm.add(swarm.get_myrmic().runtime().telemetry(telemetry));
     let b = swarm.add(swarm.get_myrmic().runtime());
@@ -273,7 +273,7 @@ async fn a_device_reaches_a_runtime_at_its_lan_address() -> anyhow::Result<()> {
 /// platform.
 #[test_framework::test]
 async fn a_class_is_registered_with_its_aots() -> anyhow::Result<()> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let runtime = swarm.add(
         in_process::StoppedRt::new(&group)
@@ -309,7 +309,7 @@ const EMPTY_WASM_MODULE: [u8; 8] = *b"\0asm\x01\0\0\0";
 /// Waiting for a runtime with the tags one of the swarm's runtimes has finds it.
 #[test_framework::test]
 async fn waiting_for_a_runtime_finds_one_with_its_tags() -> anyhow::Result<()> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let runtime = swarm.add(swarm.get_myrmic().runtime().tags(&["gpu"]));
     start_runtimes!(swarm; runtime);
@@ -321,7 +321,7 @@ async fn waiting_for_a_runtime_finds_one_with_its_tags() -> anyhow::Result<()> {
 /// Waiting for a runtime with tags no runtime has gives up after its timeout.
 #[test_framework::test]
 async fn waiting_for_a_runtime_none_matches_times_out() -> anyhow::Result<()> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let runtime = swarm.add(swarm.get_myrmic().runtime().tags(&["gpu"]));
     start_runtimes!(swarm; runtime);

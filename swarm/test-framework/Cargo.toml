@@ -32,6 +32,7 @@ sorg-client = { workspace = true }
 sorg-common = { workspace = true }
 swarm = { workspace = true }
 swarm-telemetry = { workspace = true }
+test-fixtures = { workspace = true }
 test-framework-macros = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }

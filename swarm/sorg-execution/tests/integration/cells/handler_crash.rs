@@ -6,12 +6,12 @@ use std::time::Duration;
 use cell_protocol::{Sri, scope_of_cell};
 use myrmic_common::cells::{ClassRef, LostReason, SpawnRequest};
 use test_framework::{
+    setup::{Fixture, start_cell_node},
     swarm::{SorgExt, Swarm},
     wait::wait_for,
 };
 
 use super::spawning::wait_for_presence;
-use crate::integration::{Fixture, start_with_classes};
 
 const CRASH: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-crash-logic",
@@ -46,10 +46,9 @@ async fn get_lost_reason(swarm: &Swarm) -> anyhow::Result<LostReason> {
 #[test_framework::test(worker_threads = 1)]
 async fn child_handler_panic_reports_crashed_to_parent() -> anyhow::Result<()> {
     // Arrange - the parent deployed, the crash cell spawned as its child
-    let t = start_with_classes([CRASH, CRASH_PARENT]).await?;
-    t.sorg
-        .deploy_by_name("crash_parent.wasm", PARENT_SRN)
-        .await?;
+    let t = start_cell_node([CRASH, CRASH_PARENT]).await?;
+    let sorg = t.swarm.get_sorg();
+    sorg.deploy_by_name("crash_parent.wasm", PARENT_SRN).await?;
     let payload = postcard::to_allocvec(&SpawnRequest {
         class: ClassRef::Name("crash.wasm".into()),
         local_name: Some(CHILD_LOCAL.into()),
@@ -59,12 +58,11 @@ async fn child_handler_panic_reports_crashed_to_parent() -> anyhow::Result<()> {
         grace_ms: None,
         deadline_ms: None,
     })?;
-    t.sorg.send(PARENT_SRN, "spawn", Some(&payload)).await?;
-    wait_for_presence(&t.sorg, &child_sri()?, true).await?;
+    sorg.send(PARENT_SRN, "spawn", Some(&payload)).await?;
+    wait_for_presence(sorg, &child_sri()?, true).await?;
 
     // Act - a command whose handler panics
-    t.sorg
-        .send(&child_sri()?.to_string(), "panic_always", None)
+    sorg.send(&child_sri()?.to_string(), "panic_always", None)
         .await?;
 
     // Assert - the parent was told its child crashed

@@ -5,14 +5,12 @@ use claims::{assert_err, assert_matches};
 use sorg_common::{DeploymentError, RequirementTags};
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    World,
-    overlay::Overlay,
-    setup::start_in_process_node,
+    overlay::MulticastGroup,
+    setup::{Fixture, start_cell_node, start_in_process_node},
     swarm::{SorgExt, Swarm},
     wait::wait_for,
 };
 
-use super::{start_full_node, start_with_class};
 use crate::integration::to_sri;
 
 const DUMMY_CELL_SRI: &str = "dummy_cell";
@@ -20,8 +18,10 @@ const DUMMY_CELL_SRI: &str = "dummy_cell";
 // Liveness cell: `cell-counter-logic` (already on the new SDK). Its fire-and-forget
 // `increment` command bumps an `i32` stored at `counter/count` in the cell's own KV space —
 // the observable effect we assert on now that commands don't return a value.
-pub(super) const COUNTER_LOGIC: &str = "../../tests/fixtures/cell-counter-logic";
-pub(super) const COUNTER_CLASS: &str = "counter";
+pub(super) const COUNTER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-counter-logic",
+    name: "counter",
+};
 pub(super) const COUNTER_SRI: &str = "counter_cell";
 // The cell's `Kv::new("counter/")` prefix already ends in `/`, and `Kv::full_key` inserts
 // another separator — so the actual stored key is `counter//count` (double slash). We read
@@ -55,7 +55,7 @@ async fn wait_for_count(swarm: &Swarm, want: i32) -> anyhow::Result<()> {
 
 /// A swarm with no runtime: nothing answers its sorg client.
 async fn start_empty_swarm() -> Swarm {
-    Swarm::new(&Overlay::new(&World::local()).new_multicast_group()).await
+    Swarm::new(&MulticastGroup::new_local()).await
 }
 
 // A freshly deployed wasm cell is not merely registered but actually loaded and executing
@@ -64,7 +64,7 @@ async fn start_empty_swarm() -> Swarm {
 #[test_framework::test(worker_threads = 1)]
 pub async fn deploy_cell() -> anyhow::Result<()> {
     // Arrange - register the counter cell
-    let t = start_with_class(COUNTER_LOGIC, COUNTER_CLASS).await?;
+    let t = start_cell_node([COUNTER]).await?;
     let sorg = t.swarm.get_sorg();
 
     // Act - deploy the counter cell
@@ -135,12 +135,12 @@ pub async fn load_error_no_orch() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn load_error_unregistered_class() -> anyhow::Result<()> {
     // Arrange - orch + exec, but no class registered
-    let (swarm, _node) = start_full_node().await?;
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Act - try to load a cell whose class was never registered
     let missing = BlobHash::of(b"nonexistent");
-    let result = swarm
-        .get_sorg()
+    let result = sorg
         .deploy_wasm_cell(
             Sri::from_target(DUMMY_CELL_SRI)?,
             missing,
@@ -164,7 +164,7 @@ const MISSING_CELL_SRI: &str = "a1b2c3d4-5e6f-7g8h-9i0j-k1l2m3n4o5p6";
 #[test_framework::test(worker_threads = 1)]
 pub async fn load_error_unregistered_class_does_not_affect_existing_cell() -> anyhow::Result<()> {
     // Arrange - deploy the counter cell successfully
-    let t = start_with_class(COUNTER_LOGIC, COUNTER_CLASS).await?;
+    let t = start_cell_node([COUNTER]).await?;
     let sorg = t.swarm.get_sorg();
     sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
 
@@ -199,7 +199,7 @@ pub async fn load_error_unregistered_class_does_not_affect_existing_cell() -> an
 #[test_framework::test(worker_threads = 1)]
 pub async fn undeploy_cell() -> anyhow::Result<()> {
     // Arrange - deploy the counter cell
-    let t = start_with_class(COUNTER_LOGIC, COUNTER_CLASS).await?;
+    let t = start_cell_node([COUNTER]).await?;
     let sorg = t.swarm.get_sorg();
     sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
 
@@ -252,10 +252,11 @@ pub async fn delete_error_no_orch() -> anyhow::Result<()> {
 #[test_framework::test(worker_threads = 1)]
 pub async fn delete_error_cell_not_deployed() -> anyhow::Result<()> {
     // Arrange - orch + exec, but no cell deployed
-    let (swarm, _node) = start_full_node().await?;
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
 
     // Act - try to delete a cell that was never deployed
-    let result = swarm.get_sorg().undeploy_cell(to_sri(DUMMY_CELL_SRI)).await;
+    let result = sorg.undeploy_cell(to_sri(DUMMY_CELL_SRI)).await;
 
     // Assert - should get an error about the cell not being deployed
     let err_msg = assert_err!(result).to_string();

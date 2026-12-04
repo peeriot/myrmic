@@ -17,8 +17,8 @@ use sorg_common::{
 };
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    World, myrmic,
-    overlay::Overlay,
+    myrmic,
+    overlay::MulticastGroup,
     swarm::{
         self, SorgExt, Swarm,
         rt::{Running, Stopped},
@@ -27,7 +27,7 @@ use test_framework::{
 };
 use zenoh::{Session, config::ZenohId};
 
-use super::lifecycle::{COUNT_KEY, COUNTER_CLASS, COUNTER_LOGIC, COUNTER_SRI, incr_payload};
+use super::lifecycle::{COUNT_KEY, COUNTER, COUNTER_SRI, incr_payload};
 use crate::integration::to_sri;
 
 /// How long the node gets to come up, sweep and lease.
@@ -100,7 +100,7 @@ async fn wait_for_lease(swarm: &Swarm, node: &NodeRt, after: Option<u64>) -> any
 /// Starts a swarm of one CLI runtime (orchestration, execution and the db) whose db survives a
 /// restart, and waits for its first lease.
 async fn start_node() -> anyhow::Result<(Swarm, NodeRt)> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let node = swarm
         .add(swarm.get_myrmic().runtime().persistent(true))
@@ -180,7 +180,7 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
     let sorg = swarm.get_sorg();
     let sri = to_sri(COUNTER_SRI);
 
-    let class = register_fixture_class_with(COUNTER_LOGIC, COUNTER_CLASS, session).await;
+    let class = register_fixture_class_with(COUNTER.dir, COUNTER.name, session).await;
     deploy_counter_root(&swarm, class).await?;
     let first_gen = placement_gen(session, sri)
         .await
@@ -242,7 +242,7 @@ async fn undeployed_root_stays_down_after_single_node_restart() -> anyhow::Resul
     let session = swarm.get_session();
     let sorg = swarm.get_sorg();
 
-    let class = register_fixture_class_with(COUNTER_LOGIC, COUNTER_CLASS, session).await;
+    let class = register_fixture_class_with(COUNTER.dir, COUNTER.name, session).await;
     deploy_counter_root(&swarm, class).await?;
     assert!(sorg.placement_exists(&to_sri(COUNTER_SRI)).await?);
     sorg.undeploy_cell(to_sri(COUNTER_SRI)).await?;

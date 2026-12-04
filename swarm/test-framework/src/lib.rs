@@ -6,8 +6,7 @@
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World,
-//!     overlay::Overlay,
+//!     overlay::MulticastGroup,
 //!     start_runtimes,
 //!     swarm::{Swarm, rt::Stopped},
 //! };
@@ -15,7 +14,7 @@
 //! #[test_framework::test] // a tokio test that also reports the swarm's plugin checks
 //! async fn a_killed_runtime_comes_back() -> anyhow::Result<()> {
 //!     // only the test's machine, and a multicast group that no other test uses
-//!     let group = Overlay::new(&World::local()).new_multicast_group();
+//!     let group = MulticastGroup::new_local();
 //!     let swarm = Swarm::new(&group).await;
 //!     // two runtimes on the test's machine, started with `myrmic runtimes start`
 //!     let a = swarm.add(swarm.get_myrmic().runtime());

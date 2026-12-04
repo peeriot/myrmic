@@ -15,7 +15,7 @@ use std::time::Duration;
 use ::sorg_client::EventQueue;
 use anyhow::Context as _;
 
-use crate::integration::Fixture;
+use test_framework::setup::Fixture;
 
 /// the room cell: keeps a temperature, publishes it on the `temperature` event
 const ROOM: Fixture = Fixture {
