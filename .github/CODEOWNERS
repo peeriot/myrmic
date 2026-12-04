@@ -15,8 +15,8 @@
 # /swarm/sorg-execution/                                        @Jezza
 # /swarm/sorg-execution/tests/                                  @hhornbacher @KnorrFG @Jezza
 # /swarm/sorg-orchestration/                                    @Jezza @KnorrFG
-# /swarm/sorg-tests/                                            @Jezza @Bergmann89 @KnorrFG
 # /swarm/swarm-cli/                                             @Jezza @Bergmann89
+# /swarm/test-fixtures/                                         @Jezza @Bergmann89 @KnorrFG
 # /swarm/test-framework/                                        @KnorrFG @Jezza
 # /swarm/tutorials/                                             @Bergmann89 @Lakier15 @Jezza
 # /swarm/zenoh-nano/                                            @Lakier15 @Jezza

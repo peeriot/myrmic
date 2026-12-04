@@ -1,5 +1,6 @@
 use std::{
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, TcpListener},
+    num::NonZeroU16,
     sync::{Arc, LazyLock},
 };
 
@@ -49,6 +50,16 @@ pub(crate) fn remove_local_address(network: &str) {
 pub struct Local;
 
 impl Local {
+    /// A TCP port that is free on this machine right now, e.g. for a service a test runs next to
+    /// its runtimes. Another process may take it before the service binds it.
+    pub fn get_free_port(&self) -> NonZeroU16 {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .expect("failed to find a free port")
+            .port();
+        NonZeroU16::new(port).expect("the system picks no port 0")
+    }
+
     /// The CLI on this machine, attached by `attachment`, running the locally built `myrmic` binary
     /// (see [`crate::resolve_binary!`]). The CLI keeps its state in directories of its own (runtime
     /// identities, databases, pid files), which are removed with the last clone of the shim.

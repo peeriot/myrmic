@@ -15,7 +15,7 @@ sorg-execution
 sorg-orchestration
 sorg-client
 sorg-common
-sorg-tests
+test-fixtures
 introspection-client
 myrmic-build
 myrmic-flash
@@ -67,6 +67,7 @@ swarm-gateway
 swarm-onboarding
 swarm-onboarding-request
 test-framework
+test-framework-macros
 zenoh-nano
 zenoh-traits
 aot-compiler

@@ -4625,12 +4625,12 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 name = "filestore-client"
 version = "0.7.1"
 dependencies = [
+ "anyhow",
  "claims",
  "db-client",
  "serde",
  "sorg-common",
- "sorg-tests",
- "swarm",
+ "test-framework",
  "thiserror 2.0.21",
  "tokio",
  "zenoh",
@@ -5913,7 +5913,6 @@ dependencies = [
  "futures",
  "introspection-common",
  "serde_json",
- "sorg-tests",
  "test-framework",
  "thiserror 2.0.21",
  "tokio",
@@ -10268,13 +10267,16 @@ dependencies = [
 name = "sorg-client"
 version = "0.7.1"
 dependencies = [
+ "anyhow",
  "cell-mailbox",
  "cell-protocol",
  "claims",
  "db-client",
  "myrmic-common",
  "sorg-common",
- "sorg-tests",
+ "swarm",
+ "test-fixtures",
+ "test-framework",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -10339,6 +10341,7 @@ dependencies = [
  "cell-mailbox",
  "cell-protocol",
  "claims",
+ "config 0.15.27",
  "dashmap",
  "db-client",
  "filestore-client",
@@ -10355,17 +10358,19 @@ dependencies = [
  "myrmic-tags",
  "opentelemetry",
  "postcard",
+ "rcgen",
  "reqwest 0.13.5",
  "rumqttc",
+ "rumqttd",
  "rustls",
  "serde",
  "serde_json",
  "signal-layer-ipc",
  "sorg-client",
  "sorg-common",
- "sorg-tests",
  "swarm-telemetry",
  "tempfile",
+ "test-fixtures",
  "test-framework",
  "thiserror 2.0.21",
  "tokio",
@@ -10388,19 +10393,24 @@ dependencies = [
  "anyhow",
  "cell-protocol",
  "claims",
+ "db-client",
  "db-commons",
  "filestore-client",
  "flume 0.11.1",
  "futures",
+ "introspection-common",
  "module-examples-common",
+ "myrmic-tags",
  "postcard",
  "serde",
  "serde_json",
  "sorg-client",
  "sorg-common",
  "sorg-execution",
- "sorg-tests",
+ "swarm",
+ "swarm-telemetry",
  "tempfile",
+ "test-fixtures",
  "test-framework",
  "thiserror 2.0.21",
  "tokio",
@@ -10410,43 +10420,9 @@ dependencies = [
  "uhlc",
  "uuid",
  "wasm-storage",
- "zenoh",
- "zenoh-protocol",
-]
-
-[[package]]
-name = "sorg-tests"
-version = "0.7.1"
-dependencies = [
- "cell-protocol",
- "claims",
- "config 0.15.27",
- "db-client",
- "env_logger",
- "filestore-client",
- "futures",
- "introspection-common",
- "log",
- "myrmic-common",
- "myrmic-tags",
- "postcard",
- "rcgen",
- "rumqttc",
- "rumqttd",
- "rustls",
- "serde",
- "sorg-client",
- "sorg-common",
- "swarm",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tracing",
- "tracing-subscriber",
- "uuid",
  "wiremock",
  "zenoh",
- "zenoh_backend_traits",
+ "zenoh-protocol",
 ]
 
 [[package]]
@@ -10805,6 +10781,7 @@ dependencies = [
  "swarm-telemetry",
  "swarm-telemetry-embedded",
  "sysinfo",
+ "test-framework",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -10943,6 +10920,7 @@ dependencies = [
  "swarm",
  "swarm-telemetry-embedded",
  "tempfile",
+ "test-framework",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -11149,6 +11127,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-fixtures"
+version = "0.7.1"
+dependencies = [
+ "cell-protocol",
+ "sorg-common",
+ "zenoh",
+]
+
+[[package]]
 name = "test-framework"
 version = "0.7.1"
 dependencies = [
@@ -11179,12 +11166,22 @@ dependencies = [
  "swarm-telemetry",
  "tar",
  "tempfile",
+ "test-framework-macros",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "uuid",
  "zenoh",
+]
+
+[[package]]
+name = "test-framework-macros"
+version = "0.7.1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

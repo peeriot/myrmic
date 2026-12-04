@@ -18,7 +18,7 @@ use db_client::replica_v1::Client as ReplicaClient;
 use db_commons::models;
 
 mod apply;
-mod config;
+pub mod config;
 mod handler;
 mod liveliness;
 mod load_from;

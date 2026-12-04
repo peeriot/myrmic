@@ -40,7 +40,7 @@ async fn three_runtimes() -> anyhow::Result<(Swarm, [CliRt; 3])> {
 }
 
 /// The swarm is really connected: the orchestrator places a cell on each of its runtimes.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn cells_are_placed_on_every_runtime() -> anyhow::Result<()> {
     let (swarm, runtimes) = three_runtimes().await?;
     let cell = new_cell(swarm.get_myrmic()).await?;
@@ -55,7 +55,7 @@ async fn cells_are_placed_on_every_runtime() -> anyhow::Result<()> {
 
 /// Two swarms started side by side don't see each other: each one's start checks that exactly
 /// its own runtimes answer, and neither can place a cell on the other's runtime.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn parallel_swarms_are_isolated() -> anyhow::Result<()> {
     let (one, other) = tokio::join!(three_runtimes(), three_runtimes());
     let (one, _one_runtimes) = one?;
@@ -85,7 +85,7 @@ async fn parallel_swarms_are_isolated() -> anyhow::Result<()> {
 }
 
 /// A killed runtime comes back under the same zid, and cells can be placed on it again.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_killed_runtime_restarts_under_the_same_zid() -> anyhow::Result<()> {
     let (swarm, [_a, b, _c]) = three_runtimes().await?;
     let zid = b.get_zid();
@@ -101,7 +101,7 @@ async fn a_killed_runtime_restarts_under_the_same_zid() -> anyhow::Result<()> {
 }
 
 /// A runtime's log outlives it: after a kill, its stopped handle still reads what it logged.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_killed_runtimes_log_stays_readable() -> anyhow::Result<()> {
     /// what every runtime logs at info level when it starts (`swarm/src/lib.rs`)
     const STARTED: &str = "Session created";
@@ -123,7 +123,7 @@ async fn a_killed_runtimes_log_stays_readable() -> anyhow::Result<()> {
 /// A field that a runtime's log call added is read from the line by its name: here the subject of
 /// the replicator that received a replication message, for the `sys` namespace, which every
 /// runtime replicates.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_log_lines_field_is_read_by_its_name() -> anyhow::Result<()> {
     /// where the replicator logs, at debug level, each message it receives
     /// (`db/src/replication.rs`)
@@ -172,7 +172,7 @@ async fn a_log_lines_field_is_read_by_its_name() -> anyhow::Result<()> {
 
 /// A runtime moved to a group of its own comes back cut off: the swarm's runtimes no longer
 /// reach it, and it reaches none of them.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_runtime_moved_to_its_own_group_is_cut_off() -> anyhow::Result<()> {
     let overlay = Overlay::new(&World::local());
     let group = overlay.new_multicast_group();
@@ -197,11 +197,9 @@ async fn a_runtime_moved_to_its_own_group_is_cut_off() -> anyhow::Result<()> {
     let status = wait_for(DEFAULT_TIMEOUT, "the cut-off runtime to answer", || async {
         lone.swarm_status()
             .await
-            .expect("failed to query the status on the lone group")
-            .into_iter()
-            .find(|status| status.id == b.get_zid())
+            .map(|statuses| statuses.into_iter().find(|status| status.id == b.get_zid()))
     })
-    .await?;
+    .await??;
     assert!(
         status.peers.is_empty() && status.routers.is_empty(),
         "the cut-off runtime is linked to {:?} and {:?}",
@@ -212,11 +210,11 @@ async fn a_runtime_moved_to_its_own_group_is_cut_off() -> anyhow::Result<()> {
 }
 
 /// A runtime attached by a connect links to its target: the target lists it as its peer.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_connected_runtime_links_to_its_target() -> anyhow::Result<()> {
     let overlay = Overlay::new(&World::local());
     let group = overlay.new_multicast_group();
-    let target = in_process::StoppedRt::new(&group).orchestration();
+    let target = in_process::StoppedRt::new(&group).orchestration(Default::default());
     let to_target = overlay.connect_to(&target);
     let target = target.start().await?;
     let connected = host::Local
@@ -230,54 +228,58 @@ async fn a_connected_runtime_links_to_its_target() -> anyhow::Result<()> {
         DEFAULT_TIMEOUT,
         "the target to list the connected runtime",
         || async {
-            let status = client
+            client
                 .own_status()
                 .await
-                .expect("failed to query the target's own status");
-            status.peers.contains(&connected.get_zid()).then_some(())
+                .map(|status| status.peers.contains(&connected.get_zid()).then_some(()))
         },
     )
-    .await?;
+    .await??;
     Ok(())
 }
 
 /// A runtime that connects to one member of a group ends up linked to all of the group: zenoh's
 /// gossip tells it about its target's links, and it connects to them. The swarm's check expects
 /// exactly that, so its start only returns when the links are there.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_connected_runtime_links_to_its_targets_whole_group() -> anyhow::Result<()> {
     let overlay = Overlay::new(&World::local());
     let group = overlay.new_multicast_group();
     let swarm = Swarm::new(&group).await;
-    let target = in_process::StoppedRt::new(&group).orchestration();
+    let target = in_process::StoppedRt::new(&group).orchestration(Default::default());
     let to_target = overlay.connect_to(&target);
     let target = swarm.add(target);
-    let other = swarm.add(in_process::StoppedRt::new(&group).orchestration());
-    let connected = swarm.add(in_process::StoppedRt::new(to_target).orchestration());
+    let other = swarm.add(in_process::StoppedRt::new(&group).orchestration(Default::default()));
+    let connected =
+        swarm.add(in_process::StoppedRt::new(to_target).orchestration(Default::default()));
     start_runtimes!(swarm; target, other, connected);
     Ok(())
 }
 
 /// A device reaches a runtime at the loopback address set for it, from outside the overlay.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_device_reaches_a_runtime_at_its_loopback_address() -> anyhow::Result<()> {
     device_reaches_runtime_at(Ipv4Addr::LOCALHOST).await
 }
 
 /// A device reaches a runtime at the test machine's LAN address set for it, the way a board with
 /// that address built into its firmware dials it.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_device_reaches_a_runtime_at_its_lan_address() -> anyhow::Result<()> {
     device_reaches_runtime_at(get_lan_address()?).await
 }
 
 /// A class registered with an AOT carries it: the class registry lists the AOT under its
 /// platform.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn a_class_is_registered_with_its_aots() -> anyhow::Result<()> {
     let group = Overlay::new(&World::local()).new_multicast_group();
     let swarm = Swarm::new(&group).await;
-    let runtime = swarm.add(in_process::StoppedRt::new(&group).orchestration().db());
+    let runtime = swarm.add(
+        in_process::StoppedRt::new(&group)
+            .orchestration(Default::default())
+            .db(),
+    );
     start_runtimes!(swarm; runtime);
     let dir = tempfile::tempdir()?;
     let wasm = dir.path().join("empty.wasm");
@@ -305,7 +307,7 @@ async fn a_class_is_registered_with_its_aots() -> anyhow::Result<()> {
 const EMPTY_WASM_MODULE: [u8; 8] = *b"\0asm\x01\0\0\0";
 
 /// Waiting for a runtime with the tags one of the swarm's runtimes has finds it.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn waiting_for_a_runtime_finds_one_with_its_tags() -> anyhow::Result<()> {
     let group = Overlay::new(&World::local()).new_multicast_group();
     let swarm = Swarm::new(&group).await;
@@ -317,7 +319,7 @@ async fn waiting_for_a_runtime_finds_one_with_its_tags() -> anyhow::Result<()> {
 }
 
 /// Waiting for a runtime with tags no runtime has gives up after its timeout.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn waiting_for_a_runtime_none_matches_times_out() -> anyhow::Result<()> {
     let group = Overlay::new(&World::local()).new_multicast_group();
     let swarm = Swarm::new(&group).await;
@@ -387,14 +389,13 @@ async fn wait_until_answers_at(address: SocketAddrV4, zid: ZenohId) -> anyhow::R
         DEFAULT_TIMEOUT,
         "the runtime to answer at its address",
         || async {
-            let statuses = client
+            client
                 .swarm_status()
                 .await
-                .expect("failed to query the swarm's status");
-            statuses.iter().any(|status| status.id == zid).then_some(())
+                .map(|statuses| statuses.iter().any(|status| status.id == zid).then_some(()))
         },
     )
-    .await?;
+    .await??;
     Ok(())
 }
 

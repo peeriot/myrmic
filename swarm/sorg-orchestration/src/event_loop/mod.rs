@@ -197,7 +197,7 @@ mod tests {
     };
 
     use sorg_common::{poison_channel, supervision::LeaseTracker};
-    use sorg_tests::test_session;
+    use test_framework::{World, overlay::Overlay};
     use tokio::time::timeout;
     use zenoh::config::ZenohId;
 
@@ -206,7 +206,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn orch_leave_then_rejoin_stays_known() {
-        let session = test_session().await;
+        let group = Overlay::new(&World::local()).new_multicast_group();
+        let session = zenoh::open(group.get_zenoh_config())
+            .await
+            .expect("failed to open a zenoh session");
         let state = init_state(&session);
         let (_poison_snd, poison_rcv) = poison_channel();
         let (client, _handle) = set_up_event_loop(

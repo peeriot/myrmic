@@ -1,11 +1,19 @@
 //! Embedded MQTT broker and subscription helpers for e2e tests.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
 
 use config::{File, FileFormat};
-use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Packet, QoS};
+use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Outgoing, Packet, QoS};
 use rumqttd::{Broker, Config};
-use tokio::sync::{Mutex, mpsc};
+use tokio::{
+    net::TcpStream,
+    sync::{Mutex, Semaphore, mpsc},
+};
+
+use crate::wait::wait_for;
+
+/// How long the broker gets to accept its first connection.
+const BROKER_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Raw MQTT message payload.
 pub type Payload = Vec<u8>;
@@ -20,10 +28,13 @@ pub struct MqttBroker {
     _broker_thread: std::thread::JoinHandle<()>,
     subscriptions: Subscriptions,
     client: AsyncClient,
+    /// one permit per publish the monitor client has sent out; closed when its connection ends
+    published: Arc<Semaphore>,
 }
 
 impl MqttBroker {
-    /// Start a broker listening on `port` and spawn the internal monitor client.
+    /// Start a broker listening on `port`, e.g. one from [`crate::host::Local::get_free_port`], and
+    /// spawn the internal monitor client. Returns once the broker accepts connections.
     pub async fn start(port: u16) -> Self {
         let config_toml = broker_config_toml(port);
         let config: Config = config::Config::builder()
@@ -38,13 +49,27 @@ impl MqttBroker {
             broker.start().expect("mqtt broker failed");
         });
 
-        // Give the broker a moment to bind.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The broker binds on a thread of its own, so there is no handle to await and no readiness
+        // signal to subscribe to: the port accepting a connection is the signal.
+        let Ok(()) = wait_for(
+            BROKER_START_TIMEOUT,
+            "the mqtt broker to accept connections",
+            || async {
+                Ok::<_, Infallible>(TcpStream::connect(("localhost", port)).await.ok().map(drop))
+            },
+        )
+        .await
+        .expect("the mqtt broker did not start");
 
         let subscriptions: Subscriptions = Arc::default();
+        let published = Arc::new(Semaphore::new(0));
 
         let (client, event_loop) = connect("mqtt_broker_monitor", port);
-        Self::spawn_event_loop(event_loop, Arc::clone(&subscriptions));
+        Self::spawn_event_loop(
+            event_loop,
+            Arc::clone(&subscriptions),
+            Arc::clone(&published),
+        );
 
         // Wait for the monitor connection to be acknowledged.
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -53,6 +78,7 @@ impl MqttBroker {
             _broker_thread: broker_thread,
             subscriptions,
             client,
+            published,
         }
     }
 
@@ -80,12 +106,18 @@ impl MqttBroker {
         MqttSubscription { receiver: rx }
     }
 
-    /// Publish a message to `topic`.
+    /// Publish a message to `topic`. Returns once the message has gone out to the broker, so a
+    /// test that then waits for its effect (or its absence) doesn't start waiting too early.
     pub async fn publish(&self, topic: impl Into<String>, payload: Vec<u8>) {
         self.client
             .publish(topic.into(), QoS::AtMostOnce, false, payload)
             .await
             .expect("mqtt publish failed");
+        self.published
+            .acquire()
+            .await
+            .expect("the monitor client's connection to the broker ended")
+            .forget();
     }
 
     /// Publish `payload` to `topic` every 500ms until `subscription` receives a
@@ -114,10 +146,15 @@ impl MqttBroker {
         }
     }
 
-    fn spawn_event_loop(mut event_loop: EventLoop, subscriptions: Subscriptions) {
+    fn spawn_event_loop(
+        mut event_loop: EventLoop,
+        subscriptions: Subscriptions,
+        published: Arc<Semaphore>,
+    ) {
         tokio::spawn(async move {
             loop {
                 match event_loop.poll().await {
+                    Ok(Event::Outgoing(Outgoing::Publish(_))) => published.add_permits(1),
                     Ok(Event::Incoming(Packet::Publish(publish))) => {
                         let mut subs = subscriptions.lock().await;
                         if let Some(senders) = subs.get_mut(&publish.topic) {
@@ -129,6 +166,7 @@ impl MqttBroker {
                     Err(_) => break,
                 }
             }
+            published.close();
         });
     }
 }

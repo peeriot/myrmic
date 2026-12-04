@@ -3,13 +3,14 @@
 //! is rolled back as part of a failed batch.
 
 use cell_protocol::BlobHash;
-use claims::{assert_err, assert_ok};
+use claims::assert_err;
 use sorg_common::gateway_config::{list_cell_assets, list_gateway_routes};
 use sorg_common::{CellConfig, CellDeployment, DeployRequest, DeploymentError};
-use sorg_tests::{register_fixture_class, swarm_config};
+use test_framework::swarm::SorgExt;
 use zenoh::Session;
 
-use crate::integration::{spawn_test_app_with_swarm, to_sri};
+use super::start_with_class;
+use crate::integration::to_sri;
 
 const GATEWAY_LOGIC: &str = "../../tests/fixtures/cell-gateway-mount-logic";
 const GATEWAY_CLASS: &str = "gateway_mount";
@@ -26,58 +27,55 @@ fn wasm_cell(sri: &str, class: BlobHash) -> CellDeployment {
     CellDeployment::new(to_sri(sri), CellConfig::Wasm { class })
 }
 
-async fn routes_owned_by(session: &Session, sri: &str) -> Vec<String> {
+async fn routes_owned_by(session: &Session, sri: &str) -> anyhow::Result<Vec<String>> {
     let owner = to_sri(sri);
-    assert_ok!(list_gateway_routes(session).await)
+    Ok(list_gateway_routes(session)
+        .await?
         .into_iter()
         .filter(|route| route.owner == owner)
         .map(|route| route.mount)
-        .collect()
+        .collect())
 }
 
-async fn assets_owned_by(session: &Session, sri: &str) -> Vec<String> {
-    assert_ok!(list_cell_assets(session, &to_sri(sri)).await)
+async fn assets_owned_by(session: &Session, sri: &str) -> anyhow::Result<Vec<String>> {
+    Ok(list_cell_assets(session, &to_sri(sri)).await?)
 }
 
 // A cell that mounts a route and uploads an asset in `#[init]` owns both once
 // deployed — the positive control for the rollback test below.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn deploy_keeps_gateway_resources() {
-    let swarm = swarm_config!("cells/cells.jsonnet");
-    register_fixture_class(GATEWAY_LOGIC, GATEWAY_CLASS, &swarm).await;
-    let test_app = spawn_test_app_with_swarm(swarm).await;
+#[test_framework::test(worker_threads = 1)]
+async fn deploy_keeps_gateway_resources() -> anyhow::Result<()> {
+    let t = start_with_class(GATEWAY_LOGIC, GATEWAY_CLASS).await?;
+    let sorg = t.swarm.get_sorg();
 
-    test_app
-        .deploy_wasm_cell("gateway_mount.wasm", GATEWAY_SRI)
-        .await;
+    sorg.deploy_by_name("gateway_mount.wasm", GATEWAY_SRI)
+        .await?;
 
-    assert!(test_app.is_cell_registered(GATEWAY_SRI).await);
+    assert!(sorg.placement_exists(&to_sri(GATEWAY_SRI)).await?);
     assert_eq!(
-        routes_owned_by(test_app.session(), GATEWAY_SRI).await,
+        routes_owned_by(t.swarm.get_session(), GATEWAY_SRI).await?,
         vec![MOUNT.to_owned()]
     );
     assert_eq!(
-        assets_owned_by(test_app.session(), GATEWAY_SRI).await,
+        assets_owned_by(t.swarm.get_session(), GATEWAY_SRI).await?,
         vec![INDEX.to_owned()]
     );
+    Ok(())
 }
 
 // A batch where one cell fails rolls the others back — including the routes
 // and assets a rolled-back cell already declared in its `#[init]`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn rollback_releases_gateway_resources() {
-    let swarm = swarm_config!("cells/cells.jsonnet");
-    register_fixture_class(GATEWAY_LOGIC, GATEWAY_CLASS, &swarm).await;
-    let test_app = spawn_test_app_with_swarm(swarm).await;
-    let failing = test_app
-        .register_raw_class(FAILING_CLASS, vec![0xFF, 0xFF])
-        .await;
-    let gateway = test_app.class_id("gateway_mount.wasm").await;
-    let sorg = sorg_client::Client::new(test_app.session().clone());
+#[test_framework::test(worker_threads = 1)]
+async fn rollback_releases_gateway_resources() -> anyhow::Result<()> {
+    let t = start_with_class(GATEWAY_LOGIC, GATEWAY_CLASS).await?;
+    let sorg = t.swarm.get_sorg();
+    let failing = sorg
+        .add_class(FAILING_CLASS, vec![0xFF, 0xFF], vec![])
+        .await?;
 
     let err = assert_err!(
         sorg.deploy_cells(DeployRequest::new(vec![
-            wasm_cell(GATEWAY_SRI, gateway),
+            wasm_cell(GATEWAY_SRI, t.class),
             wasm_cell(FAILING_SRI, failing),
         ]))
         .await,
@@ -88,18 +86,19 @@ async fn rollback_releases_gateway_resources() {
         "expected DeploymentFailed, got: {err:?}"
     );
 
-    assert!(!test_app.is_cell_registered(GATEWAY_SRI).await);
-    assert!(!test_app.is_cell_registered(FAILING_SRI).await);
+    assert!(!sorg.placement_exists(&to_sri(GATEWAY_SRI)).await?);
+    assert!(!sorg.placement_exists(&to_sri(FAILING_SRI)).await?);
     assert!(
-        routes_owned_by(test_app.session(), GATEWAY_SRI)
-            .await
+        routes_owned_by(t.swarm.get_session(), GATEWAY_SRI)
+            .await?
             .is_empty(),
         "rollback should release the rolled-back cell's routes"
     );
     assert!(
-        assets_owned_by(test_app.session(), GATEWAY_SRI)
-            .await
+        assets_owned_by(t.swarm.get_session(), GATEWAY_SRI)
+            .await?
             .is_empty(),
         "rollback should purge the rolled-back cell's assets"
     );
+    Ok(())
 }

@@ -28,8 +28,16 @@ async fn db_export_follows_runtime_retention() {
         .unwrap()
         .as_nanos();
 
+    let mut config = test_runtime::node_config();
     // We use a short GC interval so the test doesn't need to wait for the 60s default.
-    let test_runtime = test_runtime::TestRuntime::spawn("info", None, None, "100ms").await;
+    config
+        .plugins
+        .db
+        .as_mut()
+        .expect("the node config has a db")
+        .store
+        .gc_interval = Some(Duration::from_millis(100));
+    let test_runtime = test_runtime::TestRuntime::spawn(config).await;
     let guard = test_runtime
         .spawned
         .telemetry_guard()

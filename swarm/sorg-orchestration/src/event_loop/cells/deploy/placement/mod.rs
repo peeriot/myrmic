@@ -24,10 +24,6 @@ use crate::{
 /// deadline belongs to the client and this side never sees it: past that
 /// deadline the client answers its own caller with a timeout, and the precise
 /// list of why each cell could not be placed is discarded with the reply.
-///
-/// `sorg-tests` pins its client's query timeout to 3s, exactly this budget, so a
-/// test deploying through that client cannot assert an artifact-blocked
-/// `Infeasible` and has to bring a client of its own.
 const PLACEMENT_RETRY_STEP: Duration = Duration::from_millis(500);
 
 /// Placement attempts before the outcome is returned whatever it says.

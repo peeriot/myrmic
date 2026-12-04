@@ -20,18 +20,26 @@ const HANDLE_KEY: &str = "active";
 // Commands are fire-and-forget, so this event is the only way the host observes the result.
 const CANCEL_RESULT_EVENT: &str = "timer_cancel_result";
 
+// `start_periodic` and `start_invalid` report whether the host created their timer on this
+// event, with the same payloads: `b"ok"`, or `b"err"` when the host refused (e.g. the cell's
+// timer limit is reached, or the target export doesn't exist). They publish the refusal and
+// return `Ok`: returning the error would roll the handler back, the event with it.
+const START_RESULT_EVENT: &str = "timer_start_result";
+
 #[myrmic_sdk::init]
 fn init(_md: Metadata) -> Result<()> {
     Ok(())
 }
 
-/// Creates a periodic timer (period: 200ms, immediate start, infinite).
+/// Creates a periodic timer (period: 200ms, immediate start, infinite), reporting the outcome on
+/// [`START_RESULT_EVENT`].
 #[myrmic_sdk::cmd]
 fn start_periodic(_md: Metadata) -> Result<()> {
-    let handle =
-        myrmic_sdk::interval(Callback::of::<tick>(), Duration::from_millis(200)).build()?;
-    TIMERS.put(HANDLE_KEY, &handle)?;
-    Ok(())
+    let built = myrmic_sdk::interval(Callback::of::<tick>(), Duration::from_millis(200)).build();
+    if let Ok(handle) = &built {
+        TIMERS.put(HANDLE_KEY, handle)?;
+    }
+    publish_outcome(START_RESULT_EVENT, built.is_ok())
 }
 
 /// Creates a delayed one-shot (delay: 500ms).
@@ -64,13 +72,7 @@ fn cancel_timer(_md: Metadata) -> Result<()> {
         None => false,
     };
 
-    let outcome: &[u8] = if cancelled { b"ok" } else { b"err" };
-    publish_event(&EventPublishRequest {
-        event: CANCEL_RESULT_EVENT.try_into()?,
-        payload: Some(outcome.to_vec()),
-    })?;
-
-    Ok(())
+    publish_outcome(CANCEL_RESULT_EVENT, cancelled)
 }
 
 /// Creates a periodic timer with an initial delay (delay: 300ms, period: 200ms).
@@ -86,14 +88,25 @@ fn start_delayed_periodic(_md: Metadata) -> Result<()> {
     Ok(())
 }
 
-/// Tries to create a timer with a non-existent export name.
+/// Tries to create a timer with a non-existent export name, reporting the outcome on
+/// [`START_RESULT_EVENT`].
 #[myrmic_sdk::cmd]
 fn start_invalid(_md: Metadata) -> Result<()> {
-    let _handle = myrmic_sdk::interval(
+    let built = myrmic_sdk::interval(
         Callback::to("nonexistent_export")?,
         Duration::from_millis(200),
     )
-    .build()?;
+    .build();
+    publish_outcome(START_RESULT_EVENT, built.is_ok())
+}
+
+/// Publish on `event` whether an operation succeeded: `b"ok"` or `b"err"`.
+fn publish_outcome(event: &str, succeeded: bool) -> Result<()> {
+    let outcome: &[u8] = if succeeded { b"ok" } else { b"err" };
+    publish_event(&EventPublishRequest {
+        event: event.try_into()?,
+        payload: Some(outcome.to_vec()),
+    })?;
     Ok(())
 }
 

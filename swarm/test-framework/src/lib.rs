@@ -12,7 +12,7 @@
 //!     swarm::{Swarm, rt::Stopped},
 //! };
 //!
-//! #[tokio::test(flavor = "multi_thread")]
+//! #[test_framework::test] // a tokio test that also reports the swarm's plugin checks
 //! async fn a_killed_runtime_comes_back() -> anyhow::Result<()> {
 //!     // only the test's machine, and a multicast group that no other test uses
 //!     let group = Overlay::new(&World::local()).new_multicast_group();
@@ -32,7 +32,8 @@
 //! ```
 //!
 //! Tests clean up after themselves, also when they fail: dropping the handle of a running runtime
-//! deletes the runtime, and dropping a deployed cell deletes the cell.
+//! deletes the runtime, and dropping a deployed cell deletes the cell. Before the delete, the
+//! swarm checks that the runtime's plugins still answer ([`test`]).
 //!
 //! Tests can run in parallel without disturbing each other. Each test uses a multicast group of its
 //! own, and each CLI on the test's machine keeps its state in directories of its own.
@@ -109,6 +110,12 @@
 //! the runtimes the overlay links it to. So a test can rely on its setup being the one it
 //! described.
 //!
+//! When a test drops a running runtime of the swarm, the swarm first checks that the runtime's
+//! plugins still answer, so a plugin that died or hangs fails the test even if the test never asks
+//! it anything. The check reports its failures through the test attribute [`test`], which every
+//! test that runs a swarm uses instead of `#[tokio::test]`; code other than a test runs the swarm
+//! in [`run_checked`].
+//!
 //! A running runtime of the swarm dereferences to the handle of its own kind, so a test calls that
 //! kind's methods directly (`a.pause()`). To stop the runtime in a way only its kind supports, a
 //! test uses [`swarm::Rt::stop_with`].
@@ -162,7 +169,9 @@
 //! Faults that act on a host's network, disk or clock need the runtimes in docker containers. A
 //! docker network ([`host_set::Docker`]) creates the containers. The swarm is best attached
 //! through a router on a container of its own ([`host::Router`]), so that faults on the runtimes'
-//! hosts never cut the test off from the swarm.
+//! hosts never cut the test off from the swarm. The router has to outlive the running runtimes:
+//! dropping them checks their plugins through it (see [the swarm](#the-swarm)). As locals, it is
+//! declared first, as below; in a struct, it comes after the runtimes.
 //!
 //! ```ignore
 //! use test_framework::{docker, host_set, overlay::Overlay, start_runtimes, swarm::Swarm, world};
@@ -222,6 +231,11 @@
 //!   bridge.
 //! - [`docker`] holds the docker images, containers and networks behind [`host::Docker`] and
 //!   [`host_set::Docker`].
+//! - [`setup`] has ready-made setups that many tests share, e.g. a swarm of one in-process node.
+//! - [`swarm::SorgExt`] shortens what tests do through a swarm's sorg client: deploy, send and
+//!   subscribe by name.
+//! - [`enable_test_logging`] shows the test process's own log events, in-process nodes' included,
+//!   in the test's output, filtered.
 
 pub mod binary;
 pub mod docker;
@@ -229,11 +243,31 @@ pub mod host;
 pub mod in_process;
 pub mod myrmic;
 pub mod overlay;
+pub mod setup;
 pub mod swarm;
 pub mod wait;
 mod world;
 
 pub use wait::{wait_for, wait_until};
+
+/// Show the test process's log events in the test's output, filtered by `filter` (an env filter,
+/// e.g. `"info"` or `"my_crate=debug"`): the test's own, and those of in-process nodes. Call it
+/// before the first in-process node starts, which otherwise installs an unfiltered subscriber.
+/// Once a subscriber is installed, e.g. by an earlier test in the same process, later calls change
+/// nothing.
+pub fn enable_test_logging(filter: &str) {
+    if let Err(err) = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_test_writer()
+        .try_init()
+    {
+        // the only reason a test should meet: a subscriber is installed already, and it stays
+        assert!(
+            swarm_telemetry::TelemetryConfig::has_global(),
+            "failed to install a tracing subscriber for the test: {err}"
+        );
+    }
+}
 pub use world::*;
 
 /// Run the cleanup `command` of the drop guard `guard`. A failure is reported, not raised, because
@@ -253,6 +287,60 @@ fn run_cleanup(guard: &str, mut command: std::process::Command) {
 /// for [`start_runtimes!`], which expands to `futures::join!` in the caller's crate
 #[doc(hidden)]
 pub use futures as __futures;
+
+/// Mark an `async fn` without arguments that returns `anyhow::Result<()>` as a test, which runs on
+/// a multi-threaded tokio runtime, like `#[tokio::test(flavor = "multi_thread")]`. It takes one
+/// optional argument, `worker_threads = N`.
+///
+/// Every test that runs a [`swarm::Swarm`] uses it, because the swarm's plugin checks need it: it
+/// runs the test in [`run_checked`], and reports what the checks found when the test has returned.
+/// A test that failed with an error fails with that error, and the checks' failures are printed.
+/// A test that passed fails with the checks' failures.
+///
+/// Put it above other test attributes, e.g. `#[allure_test]`: it hands them the test as
+/// `#[tokio::test]` would, so the checks' failures happen inside what they record.
+pub use test_framework_macros::test;
+
+tokio::task_local! {
+    /// The failures of the plugin checks while [`run_checked`] runs. Set exactly while it runs, so
+    /// the checks also know whether they run in it.
+    static CHECK_FAILURES: std::cell::RefCell<Vec<String>>;
+}
+
+/// Run `work`, which drops running runtimes of a [`swarm::Swarm`], and return its output with
+/// the failures of the plugin checks those drops ran (see
+/// [`swarm::rt`'s design notes](swarm::rt#checking-the-plugins-on-drop)). Dropping a running
+/// runtime of a swarm anywhere else panics, also in a task that `work` spawns: the checks report
+/// their failures here, so that they don't hide the error `work` may end with.
+///
+/// A test runs in it through [`test`]. Other code that runs a swarm, e.g. a benchmark, calls it
+/// itself, within the task that drops the runtimes.
+pub async fn run_checked<T>(work: impl Future<Output = T>) -> (T, Vec<String>) {
+    CHECK_FAILURES
+        .scope(std::cell::RefCell::new(vec![]), async {
+            let output = work.await;
+            (output, CHECK_FAILURES.with(std::cell::RefCell::take))
+        })
+        .await
+}
+
+/// The outcome of a test of [`test`] that ended with `result`, while the plugin checks found
+/// `failures`.
+#[doc(hidden)]
+pub fn __get_test_outcome(result: anyhow::Result<()>, failures: &[String]) -> anyhow::Result<()> {
+    if failures.is_empty() {
+        result
+    } else {
+        let failures = failures.join("\n");
+        match result {
+            Ok(()) => Err(anyhow::anyhow!(failures)),
+            Err(err) => {
+                eprintln!("{failures}");
+                Err(err)
+            }
+        }
+    }
+}
 
 /// Resolve a binary by name, built for the host or for a target triple, in the target directory
 /// of the workspace test-framework is built in (see [`binary::resolve`]).

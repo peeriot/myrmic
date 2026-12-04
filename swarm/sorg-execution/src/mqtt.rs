@@ -8,6 +8,9 @@ use crate::Result;
 
 pub use sorg_common::MqttConnection;
 
+#[cfg(test)]
+mod tls_test_broker;
+
 /// Connects to the broker; an `mqtts` connection trusts the webpki roots only.
 pub(crate) async fn connect_to_broker(
     mqtt_connection: &MqttConnection,
@@ -69,10 +72,11 @@ mod tests {
     use std::time::Duration;
 
     use sorg_common::MqttBrokerAddress;
-    use sorg_tests::TlsTestBroker;
     use tokio::time::timeout;
 
-    use super::{MqttConnection, connect_to_broker, connect_with_roots};
+    use super::{
+        MqttConnection, connect_to_broker, connect_with_roots, tls_test_broker::TlsTestBroker,
+    };
 
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 

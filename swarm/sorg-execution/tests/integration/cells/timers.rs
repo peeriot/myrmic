@@ -1,98 +1,85 @@
 use std::time::Duration;
 
-use claims::{assert_none, assert_ok};
-use sorg_tests::{register_fixture_class, swarm_config};
-
-use crate::integration::spawn_test_app_with_swarm;
+use claims::assert_none;
+use sorg_execution::MAX_TIMERS;
+use test_framework::swarm::SorgExt;
 
 use super::mean_tick_gap_ms;
+use crate::integration::{Fixture, start_with_classes};
 
+const TIMER_INIT: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-timer-init-logic",
+    name: "timer_init",
+};
+const TIMER_CMD: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-timer-cmd-logic",
+    name: "timer_cmd",
+};
 const TIMER_INIT_SRI: &str = "timer_init_cell";
 const TIMER_CMD_SRI: &str = "timer_cmd_cell";
 const TICK_EVENT: &str = "timer_tick";
+/// the timer cell reports on it whether the host created a timer: `b"ok"` or `b"err"`
+const START_RESULT_EVENT: &str = "timer_start_result";
+/// the timer cell reports on it whether a cancel succeeded: `b"ok"` or `b"err"`
+const CANCEL_RESULT_EVENT: &str = "timer_cancel_result";
 
 /// Smoke test: cell sets up a periodic timer in init, test receives at least one event.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_init_smoke() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_init_smoke() -> anyhow::Result<()> {
     // Arrange - build the init-based timer cell and deploy it
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-init-logic",
-        "timer_init",
-        &swarm,
-    )
-    .await;
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
+    let t = start_with_classes([TIMER_INIT]).await?;
 
     // Subscribe before loading the cell
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    test_app
-        .deploy_wasm_cell("timer_init.wasm".to_owned(), TIMER_INIT_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_init.wasm", TIMER_INIT_SRI)
+        .await?;
 
     // Assert - we should receive at least one tick event
-    let received = assert_ok!(event_queue.receive().await);
+    let received = event_queue.receive().await?;
     assert!(!received.is_empty(), "tick event should have a payload");
+    Ok(())
 }
 
 /// Cell creates a periodic timer in response to a command. Test receives multiple events.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_periodic_via_command() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_periodic_via_command() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-cmd-logic",
-        "timer_cmd",
-        &swarm,
-    )
-    .await;
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
-
-    test_app
-        .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
 
     // Act - command the cell to start a periodic timer
-    test_app
-        .command_send(TIMER_CMD_SRI, "start_periodic", None)
-        .await;
+    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
 
     // Assert - receive at least two events to confirm periodicity
-    let first = assert_ok!(event_queue.receive().await);
+    let first = event_queue.receive().await?;
     assert!(!first.is_empty());
-    let second = assert_ok!(event_queue.receive().await);
+    let second = event_queue.receive().await?;
     assert!(!second.is_empty());
+    Ok(())
 }
 
 /// Cell creates a periodic timer. The mean gap between ticks, stamped in the cell, respects the configured period.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_respects_period() -> Result<(), String> {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_respects_period() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-cmd-logic",
-        "timer_cmd",
-        &swarm,
-    )
-    .await;
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
-
-    test_app
-        .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
 
     // Act - start a periodic timer (period: 200ms) and measure gaps
-    test_app
-        .command_send(TIMER_CMD_SRI, "start_periodic", None)
-        .await;
+    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
 
     // Discard the first event (timing of first tick may include setup overhead)
-    assert_ok!(event_queue.receive().await);
+    event_queue.receive().await?;
 
     // Assert - mean gap over 5 periods, stamped in the cell, is close to 200ms
     let gap_ms = mean_tick_gap_ms(&mut event_queue, 5).await?;
@@ -105,224 +92,160 @@ pub async fn timer_respects_period() -> Result<(), String> {
 }
 
 /// Cell creates a delayed one-shot. Event is not emitted immediately, arrives after delay.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_delayed_one_shot() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_delayed_one_shot() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-cmd-logic",
-        "timer_cmd",
-        &swarm,
-    )
-    .await;
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
-
-    test_app
-        .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
 
     // Act - command the cell to start a delayed one-shot (delay: 500ms)
-    test_app
-        .command_send(TIMER_CMD_SRI, "start_delayed", None)
-        .await;
+    t.sorg.send(TIMER_CMD_SRI, "start_delayed", None).await?;
 
     // Assert I - no event should be available shortly after triggering (delay is 500ms)
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_none!(assert_ok!(event_queue.try_receive().await));
+    assert_none!(event_queue.try_receive().await?);
 
     // Assert II - event should arrive after the delay
-    let received = assert_ok!(event_queue.receive().await);
+    let received = event_queue.receive().await?;
     assert!(!received.is_empty(), "delayed event should have a payload");
+    Ok(())
 }
 
 /// Cell creates a periodic timer with count=3. Exactly 3 events are received.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_finite_count() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_finite_count() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-cmd-logic",
-        "timer_cmd",
-        &swarm,
-    )
-    .await;
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
-
-    test_app
-        .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
 
     // Act - command the cell to start a timer with count=3, period=200ms
-    test_app
-        .command_send(TIMER_CMD_SRI, "start_counted", None)
-        .await;
+    t.sorg.send(TIMER_CMD_SRI, "start_counted", None).await?;
 
     // Assert I - receive exactly 3 events
     for i in 0..3 {
-        let received = assert_ok!(event_queue.receive().await);
+        let received = event_queue.receive().await?;
         assert!(!received.is_empty(), "tick {i} should have a payload");
     }
 
     // Assert II - no more events after that
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_none!(assert_ok!(event_queue.try_receive().await));
+    assert_none!(event_queue.try_receive().await?);
+    Ok(())
 }
 
 /// Cell creates a periodic timer, then cancels it via a second command. Events stop.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_cancellation() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_cancellation() -> anyhow::Result<()> {
     // Arrange - build and deploy the command-driven timer cell
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-cmd-logic",
-        "timer_cmd",
-        &swarm,
-    )
-    .await;
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
-
-    test_app
-        .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
 
     // Act I - start a periodic timer and confirm it's ticking
-    test_app
-        .command_send(TIMER_CMD_SRI, "start_periodic", None)
-        .await;
+    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
 
     // Act II - cancel the timer
-    test_app
-        .command_send(TIMER_CMD_SRI, "cancel_timer", None)
-        .await;
+    t.sorg.send(TIMER_CMD_SRI, "cancel_timer", None).await?;
 
     // The test is set to start a 200ms periodic timer.
     // So, 16 events is 200ms * 32 = 6_400ms, so as long as this test doesn't run for longer than that, we're fine,
     // and we just drained the event queue.
-    let received = assert_ok!(event_queue.receive_batch(32).await);
+    let received = event_queue.receive_batch(32).await?;
     assert!(!received.is_empty());
 
     // Assert - no more events after cancellation
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_none!(assert_ok!(event_queue.try_receive().await));
+    assert_none!(event_queue.try_receive().await?);
+    Ok(())
 }
 
 /// Cell creates a periodic timer with an initial delay via `interval_at`.
 /// No event during the delay, then periodic events after.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn timer_delayed_periodic() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_delayed_periodic() -> anyhow::Result<()> {
     // Arrange
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-timer-cmd-logic",
-        "timer_cmd",
-        &swarm,
-    )
-    .await;
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut event_queue = t.sorg.subscribe(TICK_EVENT).await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event(TICK_EVENT).await;
-
-    test_app
-        .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-        .await;
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
 
     // Act - start a delayed periodic timer (delay: 300ms, period: 200ms)
-    test_app
-        .command_send(TIMER_CMD_SRI, "start_delayed_periodic", None)
-        .await;
+    t.sorg
+        .send(TIMER_CMD_SRI, "start_delayed_periodic", None)
+        .await?;
 
     // Assert I - Wait until the first event
     // drain it as well.
-    let events = assert_ok!(event_queue.receive_batch(16).await);
+    let events = event_queue.receive_batch(16).await?;
     assert!(!events.is_empty());
 
     // Assert II - a second event arrives (proving it's periodic, not one-shot)
-    let events = assert_ok!(event_queue.receive_batch(16).await);
+    let events = event_queue.receive_batch(16).await?;
     assert!(!events.is_empty());
+    Ok(())
 }
 
-// PARKED(new-model): in-cell errors are invisible under fire-and-forget; needs an error-via-event redesign. Revisit.
-// /// Cell hits the per-cell timer limit. The 6th creation fails. After cancelling
-// /// one, creation succeeds again.
-// #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-// pub async fn timer_limit_exceeded() {
-//     // Arrange
-//     let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-//     register_fixture_class(
-//         "../../tests/fixtures/cell-timer-cmd-logic",
-//         "timer_cmd",
-//         &swarm,
-//     )
-//     .await;
-//
-//     let test_app = spawn_test_app_with_swarm(swarm).await;
-//
-//     test_app
-//         .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-//         .await;
-//
-//     let sri = Sri::new(TIMER_CMD_SRI);
-//
-//     // Act I - create 5 timers (the limit), all should succeed
-//     for _ in 0..5 {
-//         assert_ok!(
-//             test_app
-//                 .command_send_wait(sri.clone(), "start_periodic")
-//                 .await
-//         );
-//     }
-//
-//     // Assert I - the 6th should fail
-//     let result = test_app
-//         .command_send_wait(sri.clone(), "start_periodic")
-//         .await;
-//     assert_err!(result);
-//
-//     // Act II - cancel one timer to free a slot
-//     assert_ok!(
-//         test_app
-//             .command_send_wait(sri.clone(), "cancel_timer")
-//             .await
-//     );
-//
-//     // Assert II - creating a new timer should succeed again
-//     assert_ok!(
-//         test_app
-//             .command_send_wait(sri.clone(), "start_periodic")
-//             .await
-//     );
-// }
+/// Cell hits the per-cell timer limit: the creation past it is refused. After cancelling one,
+/// creation succeeds again.
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_limit_exceeded() -> anyhow::Result<()> {
+    // Arrange
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut start_results = t.sorg.subscribe(START_RESULT_EVENT).await?;
+    let mut cancel_results = t.sorg.subscribe(CANCEL_RESULT_EVENT).await?;
 
-// PARKED(new-model): in-cell errors are invisible under fire-and-forget; needs an error-via-event redesign. Revisit.
-// /// Cell tries to create a timer with a non-existent export name. The command errors.
-// #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-// pub async fn timer_invalid_export_errors() {
-//     // Arrange - build and deploy the command-driven timer cell
-//     let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-//     register_fixture_class(
-//         "../../tests/fixtures/cell-timer-cmd-logic",
-//         "timer_cmd",
-//         &swarm,
-//     )
-//     .await;
-//
-//     let test_app = spawn_test_app_with_swarm(swarm).await;
-//
-//     test_app
-//         .deploy_wasm_cell("timer_cmd.wasm".to_owned(), TIMER_CMD_SRI.to_owned())
-//         .await;
-//
-//     // Act - command the cell to create a timer with an invalid export name
-//     let result = test_app
-//         .command_send_wait(Sri::new(TIMER_CMD_SRI), "start_invalid")
-//         .await;
-//
-//     // Assert - the command should fail
-//     assert_err!(result);
-// }
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
+
+    // Act I - create timers up to the limit, all should succeed
+    for i in 0..MAX_TIMERS {
+        t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+        assert_eq!(start_results.receive().await?, b"ok", "timer {i}");
+    }
+
+    // Assert I - the one past the limit is refused
+    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    assert_eq!(start_results.receive().await?, b"err");
+
+    // Act II - cancel one timer to free a slot
+    t.sorg.send(TIMER_CMD_SRI, "cancel_timer", None).await?;
+    assert_eq!(cancel_results.receive().await?, b"ok");
+
+    // Assert II - creating a new timer should succeed again
+    t.sorg.send(TIMER_CMD_SRI, "start_periodic", None).await?;
+    assert_eq!(start_results.receive().await?, b"ok");
+    Ok(())
+}
+
+/// Cell tries to create a timer with a non-existent export name. The host refuses it.
+#[test_framework::test(worker_threads = 1)]
+pub async fn timer_invalid_export_errors() -> anyhow::Result<()> {
+    // Arrange - build and deploy the command-driven timer cell
+    let t = start_with_classes([TIMER_CMD]).await?;
+    let mut start_results = t.sorg.subscribe(START_RESULT_EVENT).await?;
+
+    t.sorg
+        .deploy_by_name("timer_cmd.wasm", TIMER_CMD_SRI)
+        .await?;
+
+    // Act - command the cell to create a timer with an invalid export name
+    t.sorg.send(TIMER_CMD_SRI, "start_invalid", None).await?;
+
+    // Assert - the host refused the timer
+    assert_eq!(start_results.receive().await?, b"err");
+    Ok(())
+}

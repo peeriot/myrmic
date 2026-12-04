@@ -23,7 +23,6 @@ members = [
     "swarm/sorg-orchestration",
     "swarm/sorg-common",
     "swarm/sorg-execution",
-    "swarm/sorg-tests",
     "swarm/filestore-client",
     "swarm/sorg-client",
     "swarm/introspection-client",
@@ -70,6 +69,8 @@ members = [
     "swarm/signal-layer/linux-spi-shim",
     "sdk/signal-layer/linux-codegen",
     "swarm/test-framework",
+    "swarm/test-framework-macros",
+    "swarm/test-fixtures",
     "sdk/tools/aot-compiler"
 ]
 exclude = [
@@ -97,7 +98,6 @@ default-members = [
     "swarm/sorg-orchestration",
     "swarm/sorg-common",
     "swarm/sorg-execution",
-    "swarm/sorg-tests",
     "swarm/filestore-client",
     "swarm/sorg-client",
     "swarm/introspection-client",
@@ -108,6 +108,8 @@ default-members = [
     "swarm/zenoh-traits",
     # Tests/Examples/etc
     "swarm/test-framework",
+    "swarm/test-framework-macros",
+    "swarm/test-fixtures",
     # Signal layer: host-side codegen, runtimes and shims
     "sdk/signal-layer/signal-layer-core",
     "sdk/signal-layer/signal-layer-ipc",
@@ -565,7 +567,6 @@ sorg-common = { path = "swarm/sorg-common" }
 sorg-client = { path = "swarm/sorg-client" }
 sorg-execution = { path = "swarm/sorg-execution" }
 sorg-orchestration = { path = "swarm/sorg-orchestration" }
-sorg-tests = { path = "swarm/sorg-tests" }
 swarm-onboarding-request = { path = "swarm/swarm-onboarding-request" }
 filestore-client = { path = "swarm/filestore-client" }
 
@@ -573,6 +574,8 @@ introspection-client = { path = "swarm/introspection-client" }
 introspection-common = { path = "swarm/introspection-common" }
 
 test-framework = { path = "swarm/test-framework" }
+test-framework-macros = { path = "swarm/test-framework-macros" }
+test-fixtures = { path = "swarm/test-fixtures" }
 
 swarm-telemetry = { path = "swarm/swarm-telemetry" }
 swarm-telemetry-embedded = { path = "swarm/swarm-telemetry-embedded", default-features = false }

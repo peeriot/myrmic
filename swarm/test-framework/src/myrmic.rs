@@ -325,10 +325,9 @@ where
         };
         // a failing `cells status` ends the wait with its error
         wait_for(DEFAULT_TIMEOUT, &waited_for, || async {
-            match self.is_sri_deployed(sri).await {
-                Ok(is_deployed) => (is_deployed == deployed).then_some(Ok(())),
-                Err(err) => Some(Err(err)),
-            }
+            self.is_sri_deployed(sri)
+                .await
+                .map(|is_deployed| (is_deployed == deployed).then_some(()))
         })
         .await?
     }

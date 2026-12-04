@@ -2,18 +2,23 @@
 //! and never takes the cell or the exec plugin down, in `#[init]` and in a
 //! command handler alike.
 
-use std::time::Duration;
-
-use cell_protocol::Sri;
-use claims::assert_ok;
+use cell_protocol::{Sri, scope_of_cell};
 use myrmic_common::types::error::{EFAULT, EINVAL};
-use sorg_client::Client;
-use sorg_tests::{TestApp, register_fixture_class, swarm_config};
+use test_framework::{
+    swarm::{SorgExt, Swarm},
+    wait::{DEFAULT_TIMEOUT, wait_for},
+};
 
-use crate::integration::spawn_test_app_with_swarm;
+use crate::integration::{Fixture, start_with_classes};
 
-const COUNTER_LOGIC: &str = "../../tests/fixtures/cell-counter-logic";
-const COUNTER_CLASS: &str = "counter";
+const OOB: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-oob-logic",
+    name: "oob",
+};
+const COUNTER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-counter-logic",
+    name: "counter",
+};
 const OOB_SRI: &str = "oob_cell";
 const COUNTER_SRI: &str = "oob_counter_cell";
 const OTHER_SRI: &str = "oob_other_cell";
@@ -31,78 +36,72 @@ const EXPECTED: [(&str, i32); 5] = [
 const COUNT_KEY: &str = "counter//count";
 const COMMANDS: i32 = 10;
 
-/// The codes the oob cell stored under `prefix`, once all of them are there.
-async fn codes(app: &TestApp, prefix: &str) -> Vec<(&'static str, i32)> {
-    for _ in 0..100 {
-        let mut found = Vec::new();
-        for (name, _) in EXPECTED {
-            let key = format!("oob/{prefix}_{name}");
-            let Some(raw) = app.read_cell_kv(OOB_SRI, &key).await else {
-                break;
-            };
-            found.push((name, assert_ok!(postcard::from_bytes::<i32>(&raw))));
-        }
-        if found.len() == EXPECTED.len() {
-            return found;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    Vec::new()
-}
-
-async fn count(app: &TestApp) -> Option<i32> {
-    let raw = app.read_cell_kv(COUNTER_SRI, COUNT_KEY).await?;
-    Some(assert_ok!(postcard::from_bytes(&raw)))
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn out_of_range_host_calls_are_refused_and_the_cell_runs_on() {
-    // Arrange - the oob cell, a counter cell and a class for a later deploy
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class("../../tests/fixtures/cell-oob-logic", "oob", &swarm).await;
-    register_fixture_class(COUNTER_LOGIC, COUNTER_CLASS, &swarm).await;
-    let app = spawn_test_app_with_swarm(swarm).await;
+#[test_framework::test(worker_threads = 1)]
+async fn out_of_range_host_calls_are_refused_and_the_cell_runs_on() -> anyhow::Result<()> {
+    // Arrange - the oob and counter classes
+    let t = start_with_classes([OOB, COUNTER]).await?;
 
     // Act - deploy the oob cell, whose init makes the bad calls, and the counter
-    app.deploy_wasm_cell("oob.wasm", OOB_SRI).await;
-    app.deploy_wasm_cell("counter.wasm", COUNTER_SRI).await;
+    t.sorg.deploy_by_name("oob.wasm", OOB_SRI).await?;
+    t.sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
 
     // Assert - init got the expected code for every bad call and the deploy succeeded
-    assert_eq!(codes(&app, "init").await, EXPECTED, "init codes");
+    assert_eq!(get_codes(&t.swarm, "init").await?, EXPECTED, "init codes");
 
     // Act - the same bad calls from a command handler
-    app.command_send(OOB_SRI, "probe_cmd", None).await;
+    t.sorg.send(OOB_SRI, "probe_cmd", None).await?;
 
     // Assert - the handler got the same codes and committed its writes
-    assert_eq!(codes(&app, "cmd").await, EXPECTED, "handler codes");
+    assert_eq!(get_codes(&t.swarm, "cmd").await?, EXPECTED, "handler codes");
 
     // Assert - the refused spawn deployed no child
-    let client = Client::new(app.session().clone());
-    let child = assert_ok!(assert_ok!(Sri::of_path(OOB_SRI)).child(CHILD_LOCAL));
-    assert!(
-        !assert_ok!(client.placement_exists(&child).await),
-        "orphan child"
-    );
+    let child = Sri::of_path(OOB_SRI)?.child(CHILD_LOCAL)?;
+    assert!(!t.sorg.placement_exists(&child).await?, "orphan child");
 
     // Act - ten commands to the counter cell
+    let one = serde_json::to_vec(&1i32)?;
     for _ in 0..COMMANDS {
-        app.command_send(
-            COUNTER_SRI,
-            "increment",
-            Some(assert_ok!(serde_json::to_vec(&1i32))),
-        )
-        .await;
+        t.sorg.send(COUNTER_SRI, "increment", Some(&one)).await?;
     }
 
     // Assert - all of them counted, and another deploy still works
-    let mut counted = None;
-    for _ in 0..100 {
-        counted = count(&app).await;
-        if counted == Some(COMMANDS) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(counted, Some(COMMANDS), "counter after the oob calls");
-    assert_ok!(app.try_deploy_wasm_cell("counter.wasm", OTHER_SRI).await);
+    wait_for(
+        DEFAULT_TIMEOUT,
+        &format!("the counter to count {COMMANDS} after the oob calls"),
+        || async {
+            let count = get_stored(&t.swarm, COUNTER_SRI, COUNT_KEY).await?;
+            anyhow::Ok((count == Some(COMMANDS)).then_some(()))
+        },
+    )
+    .await??;
+    t.sorg.deploy_by_name("counter.wasm", OTHER_SRI).await?;
+    Ok(())
+}
+
+/// The codes the oob cell stored after `prefix`, once it stored all of them.
+async fn get_codes(swarm: &Swarm, prefix: &str) -> anyhow::Result<Vec<(&'static str, i32)>> {
+    let codes = wait_for(
+        DEFAULT_TIMEOUT,
+        &format!("the oob cell to store its {prefix} codes"),
+        || async {
+            let mut codes = vec![];
+            for (name, _) in EXPECTED {
+                let key = format!("oob/{prefix}_{name}");
+                let code = get_stored(swarm, OOB_SRI, &key).await?;
+                codes.push(code.map(|code| (name, code)));
+            }
+            anyhow::Ok(codes.into_iter().collect::<Option<Vec<_>>>())
+        },
+    )
+    .await??;
+    Ok(codes)
+}
+
+/// An `i32` the cell `sri` stored under `key`, or `None` while it hasn't.
+async fn get_stored(swarm: &Swarm, sri: &str, key: &str) -> anyhow::Result<Option<i32>> {
+    let raw = swarm
+        .get_db()
+        .get(scope_of_cell(Sri::from_target(sri)?), key)
+        .await?;
+    Ok(raw.map(|raw| postcard::from_bytes(&raw)).transpose()?)
 }

@@ -21,6 +21,7 @@ use crate::{
 
 pub(crate) use commands::DropHandle;
 pub(crate) use message_handler::CellMessageHandler;
+pub use message_handler::MAX_TIMERS;
 
 #[cfg(feature = "ble-linux")]
 pub(crate) use ble::CellBle;
