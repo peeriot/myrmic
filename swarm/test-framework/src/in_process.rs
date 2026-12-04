@@ -11,12 +11,12 @@
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World, in_process,
-//!     overlay::Overlay,
+//!     in_process,
+//!     overlay::MulticastGroup,
 //!     swarm::rt::{Running, Stopped},
 //! };
 //!
-//! let group = Overlay::new(&World::local()).new_multicast_group();
+//! let group = MulticastGroup::new_local();
 //! let rt = in_process::StoppedRt::new(&group)
 //!     .orchestration(Default::default())
 //!     .db()

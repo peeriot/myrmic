@@ -186,6 +186,7 @@ async fn read(
 #[cfg(all(test, feature = "plugin-db"))]
 mod tests {
     use cell_protocol::RuntimeId;
+    use test_framework::assert_eventually;
 
     use super::*;
 
@@ -284,20 +285,11 @@ mod tests {
     /// Waits for the overlay row to be gone, which is the watcher reporting it
     /// finished the boot drop.
     async fn await_cleared(db: &db_client::v1::Client, node: RuntimeId) {
-        let deadline = tokio::time::Instant::now() + PATIENCE;
-
-        loop {
-            if let Ok(None) = read(db, node).await {
-                return;
-            }
-
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the overlay was still there after {PATIENCE:?}"
-            );
-
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        assert_eventually!(
+            PATIENCE,
+            matches!(read(db, node).await, Ok(None)),
+            "the overlay was still there after {PATIENCE:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

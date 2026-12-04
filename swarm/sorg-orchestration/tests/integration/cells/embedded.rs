@@ -24,8 +24,8 @@ use sorg_common::{
 };
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    World, in_process,
-    overlay::{MulticastGroup, Overlay},
+    in_process,
+    overlay::MulticastGroup,
     swarm::{self, Swarm, rt::Stopped},
     wait::wait_for,
 };
@@ -100,7 +100,7 @@ async fn start_with_mock(
     orchestration: ::swarm::OrchestrationConfig,
     mode: DeployResponseMode,
 ) -> anyhow::Result<MockSwarm> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let (swarm, orch) = start_orchestrator(&group, orchestration).await?;
     let mock = MockEmbeddedExec::spawn(Platform::Esp32c6, mode, group.get_zenoh_config()).await;
     Ok(MockSwarm {
@@ -649,7 +649,7 @@ async fn rollback_tears_down_embedded_cell() -> anyhow::Result<()> {
 async fn embedded_leave_deregisters_exec() -> anyhow::Result<()> {
     // Arrange — orch+db and a mock embedded runtime with a short lease so
     // liveliness expiry is detected quickly after kill.
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let (swarm, _orch) = start_orchestrator(&group, Default::default()).await?;
 
     let mock_zid = ZenohId::from_str("aabbccdd00112233aabbccdd00112233")

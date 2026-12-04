@@ -13,7 +13,6 @@ use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
 
 use super::{Id, Shared};
 use crate::{
-    World,
     myrmic::{self, Myrmic},
     overlay,
 };
@@ -70,14 +69,6 @@ impl Local {
         attachment: impl Into<overlay::Attachment>,
     ) -> Myrmic<myrmic::Local> {
         Myrmic::new(myrmic::Local::isolated(), local_binary(), attachment.into())
-    }
-
-    /// Like [`Self::myrmic_isolated`], but on a group of its own, in an overlay of its own on
-    /// [`World::local`]. For a test whose runtimes all run on this machine and that never needs the
-    /// group itself.
-    pub fn myrmic_isolated_alone(&self) -> Myrmic<myrmic::Local> {
-        let group = overlay::Overlay::new(&World::local()).new_multicast_group();
-        self.myrmic_isolated(&group)
     }
 }
 

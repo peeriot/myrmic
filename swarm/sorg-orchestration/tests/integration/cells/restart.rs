@@ -17,8 +17,8 @@ use sorg_common::{
 };
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    World, myrmic,
-    overlay::Overlay,
+    myrmic,
+    overlay::MulticastGroup,
     swarm::{
         self, SorgExt, Swarm,
         rt::{Running, Stopped},
@@ -100,7 +100,7 @@ async fn wait_for_lease(swarm: &Swarm, node: &NodeRt, after: Option<u64>) -> any
 /// Starts a swarm of one CLI runtime (orchestration, execution and the db) whose db survives a
 /// restart, and waits for its first lease.
 async fn start_node() -> anyhow::Result<(Swarm, NodeRt)> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let node = swarm
         .add(swarm.get_myrmic().runtime().persistent(true))

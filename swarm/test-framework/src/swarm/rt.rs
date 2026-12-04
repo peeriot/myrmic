@@ -36,12 +36,12 @@
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World, host,
-//!     overlay::Overlay,
+//!     host,
+//!     overlay::MulticastGroup,
 //!     swarm::rt::{Running, Stopped},
 //! };
 //!
-//! let group = Overlay::new(&World::local()).new_multicast_group();
+//! let group = MulticastGroup::new_local();
 //! let myrmic = host::Local.myrmic_isolated(&group);
 //! let rt = myrmic.runtime().tags(&["gpu"]).persistent(true).start().await?; // running
 //! let zid = rt.get_zid();

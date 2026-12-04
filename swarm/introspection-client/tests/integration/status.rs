@@ -1,8 +1,8 @@
 use introspection_client::v1::Client;
 use test_framework::enable_test_logging;
 use test_framework::{
-    World, in_process,
-    overlay::Overlay,
+    in_process,
+    overlay::MulticastGroup,
     swarm::rt::{Running, Stopped},
 };
 
@@ -13,7 +13,7 @@ async fn empty() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange - client with a session on a multicast group nothing else is on
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let session = zenoh::open(group.get_zenoh_config())
         .await
         .map_err(|err| anyhow::anyhow!("failed to open a zenoh session: {err}"))?;
@@ -32,7 +32,7 @@ async fn one_node() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange - one swarm node and a client
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let node = in_process::StoppedRt::new(&group)
         .orchestration(Default::default())
         .db()
@@ -74,7 +74,7 @@ async fn three_nodes() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange - two peers and a router on one group, and a client
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let peer = in_process::StoppedRt::new(&group)
         .orchestration(Default::default())
         .db()
@@ -149,7 +149,7 @@ async fn own_status() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange - one swarm node; client shares the node's session
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let node = in_process::StoppedRt::new(&group)
         .orchestration(Default::default())
         .db()

@@ -7,9 +7,13 @@
 //! # Using it
 //!
 //! ```ignore
-//! use test_framework::{World, docker, host, host_set, overlay::Overlay, world};
+//! use test_framework::{
+//!     docker, host, host_set,
+//!     overlay::{MulticastGroup, Overlay},
+//!     world,
+//! };
 //!
-//! let group = Overlay::new(&World::local()).new_multicast_group();
+//! let group = MulticastGroup::new_local();
 //! let myrmic = host::Local.myrmic_isolated(&group); // the CLI on the test's machine
 //!
 //! let host_set = host_set::Docker::new(&docker::Daemon::connect()).await;

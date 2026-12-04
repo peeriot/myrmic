@@ -12,9 +12,9 @@ use std::time::Duration;
 use anyhow::Context as _;
 use swarm_telemetry::TelemetryConfig;
 use test_framework::{
-    World, in_process,
+    in_process,
     myrmic::{self, log},
-    overlay::Overlay,
+    overlay::MulticastGroup,
     start_runtimes,
     swarm::{
         self, Swarm,
@@ -43,7 +43,7 @@ struct ThreeNodes {
 /// leadership, `c` an in-process orchestrator, and `a` an in-process node with whatever
 /// `a_plugins` adds. By `ZenohId`'s order, `a < b < c`.
 async fn three_nodes(a_plugins: fn(in_process::StoppedRt) -> in_process::StoppedRt) -> ThreeNodes {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let a = swarm.add(a_plugins(in_process::StoppedRt::new(&group)).zid(zid(ID_LOWEST)));
     let mut telemetry = TelemetryConfig::default();

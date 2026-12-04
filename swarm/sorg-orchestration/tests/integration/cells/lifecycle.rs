@@ -5,8 +5,7 @@ use claims::{assert_err, assert_matches};
 use sorg_common::{DeploymentError, RequirementTags};
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    World,
-    overlay::Overlay,
+    overlay::MulticastGroup,
     setup::start_in_process_node,
     swarm::{SorgExt, Swarm},
     wait::wait_for,
@@ -55,7 +54,7 @@ async fn wait_for_count(swarm: &Swarm, want: i32) -> anyhow::Result<()> {
 
 /// A swarm with no runtime: nothing answers its sorg client.
 async fn start_empty_swarm() -> Swarm {
-    Swarm::new(&Overlay::new(&World::local()).new_multicast_group()).await
+    Swarm::new(&MulticastGroup::new_local()).await
 }
 
 // A freshly deployed wasm cell is not merely registered but actually loaded and executing

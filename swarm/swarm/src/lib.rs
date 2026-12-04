@@ -463,7 +463,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{Started, plugin_ready, start_in_order};
-    use test_framework::{World, overlay::Overlay};
+    use test_framework::overlay::MulticastGroup;
 
     #[tokio::test]
     async fn ready_then_ok_is_ready() {
@@ -691,7 +691,7 @@ mod tests {
 
     /// A node with `plugins`, alone on a multicast group of its own.
     fn node_config(plugins: crate::config::PluginConfigs) -> super::SwarmConfig {
-        let group = Overlay::new(&World::local()).new_multicast_group();
+        let group = MulticastGroup::new_local();
         super::SwarmConfig {
             zenoh: group.get_zenoh_config(),
             telemetry: Default::default(),

@@ -16,21 +16,19 @@ impl crate::test_runtime::TestRuntime {
         FT: Fn(&T) -> R,
         FA: Fn(&R) -> bool,
     {
-        let interval = std::time::Duration::from_millis(50);
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let entries = self.query_table::<T>(table).await;
-            let results: Vec<R> = entries.iter().map(&transform).collect();
-
-            if results.iter().any(&any_fn) {
-                return results;
-            }
-
-            if tokio::time::Instant::now() + interval > deadline {
-                return vec![];
-            }
-            tokio::time::sleep(interval).await;
-        }
+        let found = test_framework::wait_for(
+            timeout,
+            &format!("a matching entry in `{table}`"),
+            || async {
+                let entries = self.query_table::<T>(table).await;
+                let results: Vec<R> = entries.iter().map(&transform).collect();
+                Ok::<_, std::convert::Infallible>(results.iter().any(&any_fn).then_some(results))
+            },
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{err}"));
+        let Ok(results) = found;
+        results
     }
 
     pub async fn query_table<T>(&self, table: &'static str) -> Vec<T>

@@ -1,8 +1,8 @@
 //! Ready-made setups that many tests share, built from the framework's own pieces.
 
 use crate::{
-    World, in_process,
-    overlay::Overlay,
+    in_process,
+    overlay::MulticastGroup,
     swarm::{self, Swarm, rt::Stopped},
 };
 
@@ -12,7 +12,7 @@ use crate::{
 pub async fn start_in_process_node(
     plugins: impl FnOnce(in_process::StoppedRt) -> in_process::StoppedRt,
 ) -> anyhow::Result<(Swarm, swarm::Rt<in_process::RunningRt>)> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let node = swarm
         .add(plugins(in_process::StoppedRt::new(&group)))

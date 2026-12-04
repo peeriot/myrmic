@@ -78,7 +78,7 @@ mod tests {
     use std::time::Duration;
 
     use sorg_common::Client;
-    use test_framework::{World, overlay::Overlay};
+    use test_framework::overlay::MulticastGroup;
     use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
     use zenoh::{Session, liveliness::LivelinessToken};
 
@@ -132,7 +132,7 @@ mod tests {
     }
 
     async fn connected_sessions() -> (Session, Session) {
-        let group = Overlay::new(&World::local()).new_multicast_group();
+        let group = MulticastGroup::new_local();
         let own = zenoh::open(group.get_zenoh_config())
             .await
             .expect("failed to open a zenoh session");

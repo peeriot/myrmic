@@ -12,9 +12,9 @@ use sorg_common::{
 };
 use test_fixtures::{prebuilt_cell_wasm, register_fixture_class_with};
 use test_framework::{
-    World, in_process,
+    in_process,
     myrmic::{self, Error},
-    overlay::Overlay,
+    overlay::MulticastGroup,
     start_runtimes,
     swarm::{
         RegisterError, Rt, Swarm,
@@ -53,7 +53,7 @@ type CliRt = Rt<myrmic::RunningRt<myrmic::Local>>;
 /// A swarm of two CLI runtimes on one group, tagged `first` and `second`, started; their handles
 /// in that order.
 async fn two_runtimes(first: &[&str], second: &[&str]) -> Result<(Swarm, [CliRt; 2]), Error> {
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let first = swarm.add(swarm.get_myrmic().runtime().tags(first));
     let second = swarm.add(swarm.get_myrmic().runtime().tags(second));
@@ -407,7 +407,7 @@ async fn deploy_pinned_to_a_peer_behind_the_leaders_clock_selects_that_peer() ->
     const RENEW_EVERY: Duration = Duration::from_secs(2);
 
     // Arrange - single orchestrating node plus a fake peer with no deploy handler
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let _orch = swarm
         .add(

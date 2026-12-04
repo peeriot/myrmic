@@ -17,6 +17,7 @@ revision = ["dep:revision"]
 criterion = { workspace = true }
 uhlc = {workspace = true, features = ["std"]}
 postcard = { workspace = true }
+test-framework = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 tokio = { workspace = true, features = [
     "rt-multi-thread",
