@@ -199,7 +199,23 @@ pub(crate) fn spawn_lease_watcher(
         let mut tick: u64 = 0;
         loop {
             tick += 1;
-            tokio::time::sleep(jittered(timing.verify, tick)).await;
+            let pause = jittered(timing.verify, tick);
+            let slept_from = Instant::now();
+            tokio::time::sleep(pause).await;
+            // Silence is measured on this process's own clock, which kept
+            // running while the process was frozen (or starved): every node,
+            // this one too, now looks silent for that long, and the db and the
+            // membership this pass would read may not have caught up yet.
+            // Forget what was observed, like a cold-started observer, and act
+            // from the next pass on.
+            let slept = slept_from.elapsed();
+            if stalled(pause, slept, timing.margin) {
+                warn!("lease watcher stalled for {slept:.0?}; starting over");
+                *lock_tracker(&tracker) = LeaseTracker::new();
+                gate = ExpiryGate::new(timing.margin);
+                absence_gate = ExpiryGate::new(timing.ttl + timing.margin);
+                continue;
+            }
 
             let local_now_ms = ClockSkewWatch::local_now_ms();
             let scan_at = Instant::now();
@@ -293,6 +309,12 @@ pub(crate) fn spawn_lease_watcher(
             process_root_restarts(&session, &mut budget, &mut sweep).await;
         }
     })
+}
+
+/// Whether a pass that meant to sleep `pause` but slept `slept` was held up
+/// by more than `margin`, i.e. the process was frozen or starved.
+fn stalled(pause: Duration, slept: Duration, margin: Duration) -> bool {
+    slept > pause + margin
 }
 
 async fn run_hygiene(
@@ -687,6 +709,20 @@ mod tests {
 
     fn no_ttls() -> HashMap<RuntimeId, Duration> {
         HashMap::new()
+    }
+
+    #[test]
+    fn a_pass_held_up_past_the_margin_counts_as_stalled() {
+        let pause = Duration::from_secs(10);
+        let margin = Duration::from_secs(15);
+
+        assert!(!stalled(pause, pause + margin, margin));
+        assert!(stalled(
+            pause,
+            pause + margin + Duration::from_millis(1),
+            margin
+        ));
+        assert!(stalled(pause, Duration::from_secs(90), margin));
     }
 
     #[test]

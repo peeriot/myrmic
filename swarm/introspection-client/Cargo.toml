@@ -22,6 +22,7 @@ tracing = { workspace = true }
 
 tokio = { workspace = true, features = ["macros"] }
 test-framework = { workspace = true }
+swarm = { workspace = true }
 
 [lints]
 workspace = true

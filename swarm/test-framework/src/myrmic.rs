@@ -589,7 +589,8 @@ where
                 self.name, output.stderr
             );
         };
-        // a CLI runtime is a zenoh peer
+        // A CLI runtime is a zenoh router, but it connects to what it scouts like a peer does, so
+        // the overlay links it like a peer.
         let ovl_up = self.ovl_member.come_up(zenoh::config::WhatAmI::Peer);
         Ok(RunningRt {
             delete_guard: DeleteGuard {
