@@ -1,7 +1,7 @@
 #![allow(unused_imports, dead_code, unused_variables)]
 use signal_layer_core::{
     ProcessingStep, EventSlot, Metric, OutletEntry, OutletRegistry, RetainedSlot, Signal,
-    SlotEntry, TapError, TapRegistry, Timestamp,
+    SlotEntry, SourceHealth, TapError, TapRegistry, Timestamp,
 };
 use signal_layer_types::{DriverHealth, HealthEvent};
 use tokio::time::{interval, Duration};
@@ -11,6 +11,8 @@ use tokio_stream::{StreamExt as _, wrappers::IntervalStream};
 type Spawner = ();
 use linux_i2c_shim::{LinuxI2cdev, SharedI2c};
 pub static TAP__SIGNAL_LAYER_HEALTH: EventSlot<HealthEvent> = EventSlot::new();
+pub static TAP__SIGNAL_LAYER_HEALTH_BME280: RetainedSlot<DriverHealth> = RetainedSlot::new();
+pub static TAP__SIGNAL_LAYER_HEALTH_VEML7700: RetainedSlot<DriverHealth> = RetainedSlot::new();
 pub static TAP_TEMPERATURE: RetainedSlot<f32, Metric> = RetainedSlot::new();
 pub static TAP_HUMIDITY: RetainedSlot<f32, Metric> = RetainedSlot::new();
 pub static TAP_LUX: RetainedSlot<f32, Metric> = RetainedSlot::new();
@@ -46,7 +48,12 @@ async fn bme280_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI2c
     let mut avg_temp_node = moving_average::MovingAverageState::new(moving_average::MovingAverageConfig {
         window: 4usize,
     });
-    let mut health = DriverHealth::Up;
+    let mut health = SourceHealth::new(
+        "bme280",
+        &TAP__SIGNAL_LAYER_HEALTH,
+        &TAP__SIGNAL_LAYER_HEALTH_BME280,
+        Timestamp(signal_layer_linux_rt::time::now_millis()),
+    );
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(1000u64)));
     loop {
@@ -55,13 +62,11 @@ async fn bme280_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI2c
             match driver.init(&mut bus).await {
                 Ok(()) => ready = true,
                 Err(_e) => {
-                    if health != DriverHealth::Down {
-                        health = DriverHealth::Down;
-                        TAP__SIGNAL_LAYER_HEALTH
-                            .emit(HealthEvent {
-                                source: 0u8,
-                                state: DriverHealth::Down,
-                            });
+                    if health
+                        .init_failed(
+                            Timestamp(signal_layer_linux_rt::time::now_millis()),
+                        )
+                    {
                         log::error!("[{}] init failed — sensor Down", "bme280");
                     }
                     continue;
@@ -70,16 +75,10 @@ async fn bme280_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI2c
         }
         match driver.sample(&mut bus).await {
             Ok(readings) => {
-                if health != DriverHealth::Up {
-                    health = DriverHealth::Up;
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 0u8,
-                            state: DriverHealth::Up,
-                        });
-                    log::info!("[{}] recovered — sensor Up", "bme280");
-                }
                 let ts = Timestamp(signal_layer_linux_rt::time::now_millis());
+                if health.sample_ok(ts) {
+                    log::info!("[{}] sample ok — sensor Up", "bme280");
+                }
                 TAP_TEMPERATURE.update(ts, readings.temperature);
                 TAP_HUMIDITY.update(ts, readings.humidity);
                 let avg_temp_out = avg_temp_node.step(readings.temperature);
@@ -89,16 +88,12 @@ async fn bme280_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI2c
             }
             Err(_e) => {
                 ready = false;
-                if health == DriverHealth::Up {
-                    health = DriverHealth::Degraded;
+                if health
+                    .sample_failed(Timestamp(signal_layer_linux_rt::time::now_millis()))
+                {
                     TAP_TEMPERATURE.clear();
                     TAP_HUMIDITY.clear();
                     TAP_AVG_TEMPERATURE.clear();
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 0u8,
-                            state: DriverHealth::Degraded,
-                        });
                     log::warn!("[{}] sample error — sensor Degraded", "bme280");
                 }
             }
@@ -112,7 +107,12 @@ async fn veml7700_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI
         integration_time: veml7700_driver::IntegrationTime::Ms100,
     };
     let mut driver = veml7700_driver::Veml7700::new(&cfg);
-    let mut health = DriverHealth::Up;
+    let mut health = SourceHealth::new(
+        "veml7700",
+        &TAP__SIGNAL_LAYER_HEALTH,
+        &TAP__SIGNAL_LAYER_HEALTH_VEML7700,
+        Timestamp(signal_layer_linux_rt::time::now_millis()),
+    );
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(2000u64)));
     loop {
@@ -121,13 +121,11 @@ async fn veml7700_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI
             match driver.init(&mut bus).await {
                 Ok(()) => ready = true,
                 Err(_e) => {
-                    if health != DriverHealth::Down {
-                        health = DriverHealth::Down;
-                        TAP__SIGNAL_LAYER_HEALTH
-                            .emit(HealthEvent {
-                                source: 1u8,
-                                state: DriverHealth::Down,
-                            });
+                    if health
+                        .init_failed(
+                            Timestamp(signal_layer_linux_rt::time::now_millis()),
+                        )
+                    {
                         log::error!("[{}] init failed — sensor Down", "veml7700");
                     }
                     continue;
@@ -136,28 +134,18 @@ async fn veml7700_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI
         }
         match driver.sample(&mut bus).await {
             Ok(readings) => {
-                if health != DriverHealth::Up {
-                    health = DriverHealth::Up;
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 1u8,
-                            state: DriverHealth::Up,
-                        });
-                    log::info!("[{}] recovered — sensor Up", "veml7700");
-                }
                 let ts = Timestamp(signal_layer_linux_rt::time::now_millis());
+                if health.sample_ok(ts) {
+                    log::info!("[{}] sample ok — sensor Up", "veml7700");
+                }
                 TAP_LUX.update(ts, readings.lux);
             }
             Err(_e) => {
                 ready = false;
-                if health == DriverHealth::Up {
-                    health = DriverHealth::Degraded;
+                if health
+                    .sample_failed(Timestamp(signal_layer_linux_rt::time::now_millis()))
+                {
                     TAP_LUX.clear();
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 1u8,
-                            state: DriverHealth::Degraded,
-                        });
                     log::warn!("[{}] sample error — sensor Degraded", "veml7700");
                 }
             }
@@ -173,6 +161,16 @@ pub fn spawn_sources(spawner: &Spawner, peripherals: BoardPeripherals) {
 pub fn register_taps(registry: &mut TapRegistry) -> Result<(), TapError> {
     registry
         .register("_signal_layer_health", SlotEntry::event(&TAP__SIGNAL_LAYER_HEALTH))?;
+    registry
+        .register(
+            "_signal_layer_health.bme280",
+            SlotEntry::retained(&TAP__SIGNAL_LAYER_HEALTH_BME280),
+        )?;
+    registry
+        .register(
+            "_signal_layer_health.veml7700",
+            SlotEntry::retained(&TAP__SIGNAL_LAYER_HEALTH_VEML7700),
+        )?;
     registry.register("temperature", SlotEntry::retained(&TAP_TEMPERATURE))?;
     registry.register("humidity", SlotEntry::retained(&TAP_HUMIDITY))?;
     registry.register("lux", SlotEntry::retained(&TAP_LUX))?;

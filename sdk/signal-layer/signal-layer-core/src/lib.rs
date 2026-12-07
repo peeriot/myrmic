@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 
 pub use signal_layer_types as types;
 pub use signal_layer_types::WireType;
+use signal_layer_types::{DriverHealth, HealthEvent};
 // portable_atomic_util::Arc is a drop-in for alloc::sync::Arc that emulates
 // atomics via critical-section on targets without hardware atomic support.
 pub use portable_atomic_util::Arc;
@@ -423,7 +424,73 @@ impl<T: AnyWritable + 'static> AnyWritable for &'static T {
     }
 }
 
-pub const MAX_TAPS: usize = 16;
+/// Health of one source, tracked by its source task.
+///
+/// A source starts [`DriverHealth::Unknown`]. Every change is retained on the
+/// source's own health tap, so a reader that starts later still finds the
+/// current state, and queued on the shared health event tap. The methods
+/// return `true` when the state changed.
+pub struct SourceHealth {
+    state: DriverHealth,
+    source: &'static str,
+    events: &'static EventSlot<HealthEvent>,
+    retained: &'static RetainedSlot<DriverHealth>,
+}
+
+impl SourceHealth {
+    /// Start tracking `source` and retain its initial `Unknown` state.
+    pub fn new(
+        source: &'static str,
+        events: &'static EventSlot<HealthEvent>,
+        retained: &'static RetainedSlot<DriverHealth>,
+        ts: Timestamp,
+    ) -> Self {
+        retained.update(ts, DriverHealth::Unknown);
+        Self {
+            state: DriverHealth::Unknown,
+            source,
+            events,
+            retained,
+        }
+    }
+
+    pub fn state(&self) -> DriverHealth {
+        self.state
+    }
+
+    /// The driver's `init()` failed: the source is `Down`.
+    pub fn init_failed(&mut self, ts: Timestamp) -> bool {
+        self.enter(DriverHealth::Down, ts)
+    }
+
+    /// A sample succeeded: the source is `Up`.
+    pub fn sample_ok(&mut self, ts: Timestamp) -> bool {
+        self.enter(DriverHealth::Up, ts)
+    }
+
+    /// A sample failed. A source that was `Up`, or had not sampled yet, becomes
+    /// `Degraded`; one that is already `Degraded` or `Down` stays as it is.
+    pub fn sample_failed(&mut self, ts: Timestamp) -> bool {
+        match self.state {
+            DriverHealth::Up | DriverHealth::Unknown => self.enter(DriverHealth::Degraded, ts),
+            DriverHealth::Degraded | DriverHealth::Down => false,
+        }
+    }
+
+    fn enter(&mut self, state: DriverHealth, ts: Timestamp) -> bool {
+        if self.state == state {
+            return false;
+        }
+        self.state = state;
+        self.retained.update(ts, state);
+        if let Some(event) = HealthEvent::new(self.source, state) {
+            self.events.emit(event);
+        }
+        true
+    }
+}
+
+pub const MAX_TAPS: usize = 32;
 
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,7 +566,7 @@ impl TapRegistry {
 
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "MAX_TAPS is 16, so len() never exceeds u32::MAX."
+        reason = "MAX_TAPS is 32, so len() never exceeds u32::MAX."
     )]
     pub fn register(&mut self, name: &'static str, slot: SlotEntry) -> Result<u32, TapError> {
         if self.resolve(name).is_some() {
@@ -515,7 +582,7 @@ impl TapRegistry {
     /// Linear scan — intended for init time only.
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "MAX_TAPS is 16, so the enumeration index never exceeds u32::MAX."
+        reason = "MAX_TAPS is 32, so the enumeration index never exceeds u32::MAX."
     )]
     pub fn resolve(&self, name: &str) -> Option<u32> {
         self.slots
@@ -664,7 +731,7 @@ impl Default for OutletRegistry {
 mod tests {
     use super::*;
     use postcard::from_bytes;
-    use signal_layer_types::{DriverHealth, HealthEvent, ThresholdAlarm};
+    use signal_layer_types::ThresholdAlarm;
 
     // f32 wire-format compatibility: postcard encodes f32 as 4 LE bytes,
     // identical to the old f32::to_le_bytes() path.
@@ -723,20 +790,120 @@ mod tests {
         assert_eq!(decoded.threshold.to_bits(), 20.0_f32.to_bits());
     }
 
+    struct HealthTaps {
+        events: &'static EventSlot<HealthEvent>,
+        retained: &'static RetainedSlot<DriverHealth>,
+    }
+
+    impl HealthTaps {
+        fn new() -> Self {
+            Self {
+                events: alloc::boxed::Box::leak(alloc::boxed::Box::new(EventSlot::new())),
+                retained: alloc::boxed::Box::leak(alloc::boxed::Box::new(RetainedSlot::new())),
+            }
+        }
+
+        fn track(&self, source: &'static str) -> SourceHealth {
+            SourceHealth::new(source, self.events, self.retained, Timestamp(0))
+        }
+
+        /// What a reader that starts now finds on the retained health tap,
+        /// decoded from the bytes a cell would get.
+        fn late_read(&self) -> (u64, DriverHealth) {
+            let mut ts = 0u64;
+            let mut buf = [0u8; 1];
+            let n = self.retained.read_bytes(&mut ts, &mut buf).unwrap();
+            (ts, from_bytes(&buf[..n]).unwrap())
+        }
+
+        fn drain_events(&self) -> alloc::vec::Vec<HealthEvent> {
+            core::iter::from_fn(|| self.events.take()).collect()
+        }
+    }
+
     #[test]
-    fn driver_health_round_trip() {
-        let slot: EventSlot<HealthEvent> = EventSlot::new();
-        slot.emit(HealthEvent {
-            source: 1,
-            state: DriverHealth::Degraded,
-        });
+    fn a_source_that_never_sampled_reads_unknown_without_an_event() {
+        let taps = HealthTaps::new();
+        let health = taps.track("bme280");
 
-        let mut buf = [0u8; 16];
-        let n = slot.take_bytes(&mut buf).unwrap();
+        assert_eq!(health.state(), DriverHealth::Unknown);
+        assert_eq!(taps.late_read(), (0, DriverHealth::Unknown));
+        assert!(taps.drain_events().is_empty());
+    }
 
-        let decoded: HealthEvent = from_bytes(&buf[..n]).unwrap();
-        assert_eq!(decoded.source, 1);
-        assert_eq!(decoded.state, DriverHealth::Degraded);
+    #[test]
+    fn the_first_successful_sample_reports_up() {
+        let taps = HealthTaps::new();
+        let mut health = taps.track("bme280");
+
+        assert!(health.sample_ok(Timestamp(5)));
+        assert!(!health.sample_ok(Timestamp(6)));
+
+        assert_eq!(taps.late_read(), (5, DriverHealth::Up));
+        assert_eq!(
+            taps.drain_events(),
+            [HealthEvent::new("bme280", DriverHealth::Up).unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_reader_that_starts_after_a_failed_init_reads_down() {
+        let taps = HealthTaps::new();
+        let mut health = taps.track("bme280");
+
+        assert!(health.init_failed(Timestamp(3)));
+        assert!(!health.init_failed(Timestamp(4)));
+        assert_eq!(taps.drain_events().len(), 1);
+
+        assert_eq!(taps.late_read(), (3, DriverHealth::Down));
+    }
+
+    #[test]
+    fn a_source_whose_first_sample_fails_is_degraded_not_up() {
+        let taps = HealthTaps::new();
+        let mut health = taps.track("bme280");
+
+        assert!(health.sample_failed(Timestamp(2)));
+
+        assert_eq!(taps.late_read(), (2, DriverHealth::Degraded));
+    }
+
+    #[test]
+    fn a_failing_sample_does_not_lift_a_down_source() {
+        let taps = HealthTaps::new();
+        let mut health = taps.track("bme280");
+        health.init_failed(Timestamp(1));
+
+        assert!(!health.sample_failed(Timestamp(2)));
+
+        assert_eq!(taps.late_read(), (1, DriverHealth::Down));
+    }
+
+    #[test]
+    fn a_health_event_names_the_source_by_its_id() {
+        let taps = HealthTaps::new();
+        let mut health = taps.track("bme280");
+        health.sample_ok(Timestamp(1));
+        health.sample_failed(Timestamp(2));
+        health.init_failed(Timestamp(3));
+        health.sample_ok(Timestamp(4));
+
+        let mut buf = [0u8; HealthEvent::MAX_ENCODED_LEN];
+        let mut seen = alloc::vec::Vec::new();
+        while let Ok(n) = taps.events.take_bytes(&mut buf) {
+            let event: HealthEvent = from_bytes(&buf[..n]).unwrap();
+            assert_eq!(event.source.as_str(), "bme280");
+            seen.push(event.state);
+        }
+        assert_eq!(
+            seen,
+            [
+                DriverHealth::Up,
+                DriverHealth::Degraded,
+                DriverHealth::Down,
+                DriverHealth::Up
+            ]
+        );
     }
 
     /// The ticket's concrete case (swarm#1315): `PwmDuty { duty: 0.5 }`

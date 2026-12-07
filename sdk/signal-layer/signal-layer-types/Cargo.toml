@@ -21,6 +21,7 @@ postcard = ["dep:postcard"]
 [dependencies]
 serde    = { workspace = true, default-features = false, features = ["derive"] }
 postcard = { workspace = true, optional = true }
+heapless = { workspace = true, features = ["serde"] }
 
 [lints]
 workspace = true

@@ -34,6 +34,9 @@ signal-layer-types    = { path = "../../../sdk/signal-layer/signal-layer-types",
 signal-layer-core     = { path = "../../../sdk/signal-layer/signal-layer-core" }
 moving-average        = { path = "../../../signal-modules/steps/moving-average" }
 
+# The slots in signal-layer-core lock through critical-section.
+critical-section = { version = "1.2.0", features = ["std"] }
+
 postcard  = { version = "1.1.3", default-features = false, features = ["alloc"] }
 tokio     = { version = "1.44.2", default-features = false, features = ["net", "io-util", "rt-multi-thread", "macros", "time", "sync"] }
 wasmtime  = "51.0.1"

@@ -22,7 +22,7 @@ Binds a device from the board file and runs it.
 
 | Key | Required | Meaning |
 |---|---|---|
-| `id` | yes | Name used to refer to this source's readings |
+| `id` | yes | Name used to refer to this source's readings and its health, at most 32 bytes |
 | `device` | yes | A device `id` from the board file |
 | `config` | no | Settings the driver declared as `scope: application` |
 
@@ -102,7 +102,8 @@ These are the type names accepted in a tap's or outlet's `type` field.
 | `PwmDuty` | value for a duty-cycle output |
 | `ThresholdAlarm` | event from a threshold step |
 | `OutletFault` | event from an outlet's `.error` |
-| `HealthEvent`, `DriverHealth` | source health, on `_signal_layer_health` |
+| `HealthEvent` | a change of source health, on `_signal_layer_health` |
+| `DriverHealth` | current health of a source, on `_signal_layer_health.<source id>` |
 
 A tap's declared type is checked twice: against what produces it during generation, and against
 what a cell asks for at runtime. The typed SDK calls compare their type with the declared one
@@ -113,11 +114,13 @@ trailing bytes. Only the raw byte reads and writes bypass the cell-side check.
 
 | Limit | Value |
 |---|---|
-| Taps per pipeline | 16, of which 1 is reserved for `_signal_layer_health` when the pipeline has any source |
+| Taps per pipeline | 32. A pipeline with sources uses 1 of them for `_signal_layer_health` and 1 per source for its health |
+| Length of a source `id` | 32 bytes |
 | Outlets per pipeline | 8 |
 | Events held per event tap | 8, oldest dropped when full |
 
 ## Reserved names
 
-Names beginning with `_` are reserved for taps the generator injects. Today that is
-`_signal_layer_health`, added automatically to any pipeline with at least one source.
+Names beginning with `_` are reserved for taps the generator injects. Today those are the health
+taps, added automatically to any pipeline with at least one source: the event tap
+`_signal_layer_health`, and one retained tap `_signal_layer_health.<source id>` per source.

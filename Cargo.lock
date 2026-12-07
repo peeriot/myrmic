@@ -7093,6 +7093,7 @@ dependencies = [
 name = "myrmic-signal-layer-types"
 version = "0.7.1"
 dependencies = [
+ "heapless 0.9.4",
  "postcard",
  "serde",
 ]

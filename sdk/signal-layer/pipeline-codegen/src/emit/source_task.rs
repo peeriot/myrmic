@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use indexmap::IndexMap;
-use proc_macro2::{Ident, Literal, Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 
 use crate::ChipBackend;
@@ -11,7 +11,8 @@ use crate::manifest::{BoardManifest, BusConfig, BusTransport, DeviceEntry};
 use crate::pipeline::{PipelineFile, Source, TapKind};
 
 use super::helpers::{
-    config_value_tokens, owned_outlets_for_source, pascal_case, snake_ident, tap_static_ident,
+    config_value_tokens, health_static_ident, owned_outlets_for_source, pascal_case, snake_ident,
+    tap_static_ident,
 };
 
 const DEFAULT_SAMPLE_INTERVAL_MS: u64 = 1000;
@@ -23,7 +24,6 @@ const DEFAULT_SAMPLE_INTERVAL_MS: u64 = 1000;
 )]
 pub(crate) fn emit_source_task(
     source: &Source,
-    source_idx: u8,
     device: &DeviceEntry,
     bus_cfg: &BusConfig,
     driver_schema: &DriverSchema,
@@ -453,7 +453,7 @@ pub(crate) fn emit_source_task(
         }
     }
 
-    let src_idx_lit = Literal::u8_suffixed(source_idx);
+    let health_static = health_static_ident(&source.id);
     let source_id_str = &source.id;
     let task_attr = backend.emit_task_attribute();
 
@@ -464,9 +464,14 @@ pub(crate) fn emit_source_task(
             let mut driver = #construct_expr;
             #step_state_inits
             #outlet_driver_inits
-            // `health` starts Up (no event = healthy, by convention); `ready`
-            // tracks whether the sensor has been brought up via `init`.
-            let mut health = DriverHealth::Up;
+            // `health` is Unknown until the first sample; `ready` tracks whether
+            // the sensor has been brought up via `init`.
+            let mut health = SourceHealth::new(
+                #source_id_str,
+                &TAP__SIGNAL_LAYER_HEALTH,
+                &#health_static,
+                Timestamp(#now_millis_expr),
+            );
             let mut ready = false;
             let mut ticker = #interval_expr;
             loop {
@@ -477,12 +482,7 @@ pub(crate) fn emit_source_task(
                     match driver.init(&mut bus).await {
                         Ok(()) => ready = true,
                         Err(_e) => {
-                            if health != DriverHealth::Down {
-                                health = DriverHealth::Down;
-                                TAP__SIGNAL_LAYER_HEALTH.emit(HealthEvent {
-                                    source: #src_idx_lit,
-                                    state: DriverHealth::Down,
-                                });
+                            if health.init_failed(Timestamp(#now_millis_expr)) {
                                 log::error!("[{}] init failed — sensor Down", #source_id_str);
                             }
                             continue;
@@ -491,30 +491,20 @@ pub(crate) fn emit_source_task(
                 }
                 match driver.sample(&mut bus).await {
                     Ok(readings) => {
-                        if health != DriverHealth::Up {
-                            health = DriverHealth::Up;
-                            TAP__SIGNAL_LAYER_HEALTH.emit(HealthEvent {
-                                source: #src_idx_lit,
-                                state: DriverHealth::Up,
-                            });
-                            log::info!("[{}] recovered — sensor Up", #source_id_str);
-                        }
                         let ts = Timestamp(#now_millis_expr);
+                        if health.sample_ok(ts) {
+                            log::info!("[{}] sample ok — sensor Up", #source_id_str);
+                        }
                         #tap_writes
                         #dsp_chain
                     }
                     Err(_e) => {
                         // Drop to bring-up mode so the next tick re-runs init().
                         ready = false;
-                        if health == DriverHealth::Up {
-                            health = DriverHealth::Degraded;
+                        if health.sample_failed(Timestamp(#now_millis_expr)) {
                             // Invalidate retained taps so consumers read no value
                             // rather than a stale one while the sensor is faulted.
                             #retained_clears
-                            TAP__SIGNAL_LAYER_HEALTH.emit(HealthEvent {
-                                source: #src_idx_lit,
-                                state: DriverHealth::Degraded,
-                            });
                             log::warn!("[{}] sample error — sensor Degraded", #source_id_str);
                         }
                     }

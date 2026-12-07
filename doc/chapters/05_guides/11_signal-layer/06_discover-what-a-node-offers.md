@@ -85,7 +85,9 @@ event tap has. Either know the type from the name, or take the raw bytes with `t
 decode them yourself.
 
 The one event tap whose type is always known is the health tap: `_signal_layer_health` carries a
-`HealthEvent`, on every pipeline that has sources.
+`HealthEvent`, on every pipeline that has sources. The retained taps whose names start with
+`_signal_layer_health.` are known too: each holds the `DriverHealth` of the source named after
+the dot.
 
 ## Outlets enumerate the same way
 
