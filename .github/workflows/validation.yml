@@ -93,7 +93,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     name: MSRV
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-    container: ghcr.io/peeriot/rust:1.97.0
+    container: ghcr.io/peeriot/rust:1.97.0-1
     steps:
       - uses: peeriot/actions/setup-rust@a83fea7814b7cf873fd153a725c4889ecfa76a2c
       - uses: actions/checkout@v6
