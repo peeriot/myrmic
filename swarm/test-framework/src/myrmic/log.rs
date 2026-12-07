@@ -144,6 +144,18 @@ where
     }
 }
 
+/// Create the directory the runtime `runtime` that `myrmic` starts logs into: in the directory
+/// [`crate::KEPT_LOGS_DIR`] names, if it names one, else a temporary one.
+pub(super) async fn create_dir<B: MyrmicBackend>(
+    myrmic: &Myrmic<B>,
+    runtime: &str,
+) -> TargetTempDir<B> {
+    match crate::get_kept_logs_dir() {
+        Some(test_dir) => TargetTempDir::create_kept(myrmic, &test_dir, runtime).await,
+        None => TargetTempDir::create(myrmic, "myrmic-runtime-logs").await,
+    }
+}
+
 impl<B> Cursor<B>
 where
     B: MyrmicBackend,
