@@ -216,7 +216,7 @@ default-members = [
 # cut, and a release tag that disagrees with it is rejected.
 version = "0.7.1"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.97"
 # Zone A (platform). Crates outside this zone declare their own license;
 # see REUSE.toml for the authoritative per-path declarations.
 license = "GPL-2.0-only WITH LicenseRef-Myrmic-exception-1.0"
@@ -291,6 +291,8 @@ missing_errors_doc = "allow"
 module_name_repetitions = "allow"
 no_effect_underscore_binding = "allow"
 implicit_hasher = "allow"
+# Rewrites `assert!(x.is_empty())` into `assert_eq!(x, [] as [T; 0])`, which reads worse.
+assert_is_empty = "allow"
 
 cast_possible_truncation = "warn"
 uninlined_format_args = "allow"
@@ -454,7 +456,7 @@ libc = "0.2.186"
 
 tryhard = "0.5.2"
 # The defaults minus `cache`: nothing uses the on-disk module cache, and it is the only path to `zstd`.
-wasmtime = { version = "49.0.6", default-features = false, features = [
+wasmtime = { version = "51.0.1", default-features = false, features = [
     "anyhow", "async", "backtrace", "gc", "gc-copying", "gc-drc", "gc-null", "wat", "profiling",
     "parallel-compilation", "cranelift", "pooling-allocator", "demangle", "addr2line", "coredump",
     "debug-builtins", "runtime", "component-model", "component-model-async", "threads",

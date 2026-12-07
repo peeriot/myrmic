@@ -21,7 +21,7 @@ const TARGET: &str = "wasm32v1-none";
 /// new` ships a `rust-toolchain.toml` pinning this channel and declaring the
 /// `wasm32v1-none` target (see the `new` template); the pin is rendered from here to keep a
 /// single source of truth.
-pub const TOOLCHAIN: &str = "1.98.1";
+pub const TOOLCHAIN: &str = "1.100.1";
 
 const DEFAULT_STACK_SIZE: usize = 32 * 1024;
 const DEFAULT_INITIAL_MEMORY: usize = 64 * 1024;
@@ -431,13 +431,13 @@ mod tests {
 
     #[test]
     fn host_linker_var_uppercases_the_triple_and_underscores_its_dashes() {
-        let version = "rustc 1.98.1 (abcdef 2026-01-01)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.1\n";
+        let version = "rustc 1.100.1 (abcdef 2026-01-01)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\n";
 
         assert_eq!(
             host_linker_var(version).as_deref(),
             Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER")
         );
-        assert_eq!(host_linker_var("rustc 1.98.1\n"), None);
+        assert_eq!(host_linker_var("rustc 1.100.1\n"), None);
     }
 
     fn memory_config_from(manifest: &str) -> MemoryConfig {
