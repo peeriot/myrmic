@@ -111,8 +111,9 @@ pub(crate) fn get_source_address(destination: Ipv4Addr) -> Ipv4Addr {
         .expect("failed to send a route query to the kernel");
 
     let mut reply = vec![0; 8192];
+    let mut buf = &mut reply[..];
     let size = socket
-        .recv(&mut &mut reply[..], 0)
+        .recv(&mut buf, 0)
         .expect("failed to receive the kernel's route");
     let reply = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&reply[..size])
         .expect("the kernel answers with a netlink message");

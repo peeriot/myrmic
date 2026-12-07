@@ -7,7 +7,7 @@ use super::model::{AliasModel, KeyDef, KeyModel, Segment, SegmentKind, TreeDsl, 
 use super::util::{
     alias_terminal_ty, child_keys, child_target_state_index, collect_fields, decode_steps,
     encode_steps, field_slice_matches, fields_prefix, kind_to_arg_ty, kind_to_assign_expr,
-    kind_to_storage_ty, resolve_aliases, state_ident,
+    kind_to_field_init, kind_to_storage_ty, resolve_aliases, state_ident,
 };
 
 /// Converts the parsed DSL model into generated key/builder Rust code.
@@ -152,10 +152,7 @@ pub fn expand(input: TreeDsl) -> syn::Result<TokenStream> {
             let full_inits: Vec<TokenStream> = model
                 .fields
                 .iter()
-                .map(|(name, kind)| {
-                    let assign_expr = kind_to_assign_expr(kind, quote::quote!(#name));
-                    quote::quote_spanned!(name.span()=> #name: #assign_expr)
-                })
+                .map(|(name, kind)| kind_to_field_init(kind, name))
                 .collect();
 
             let ts = if model.has_borrowed_fields {
@@ -295,7 +292,7 @@ pub fn expand(input: TreeDsl) -> syn::Result<TokenStream> {
                     let ts = if child_target < child.fields.len() {
                         let (arg_name, arg_kind) = &child.fields[child_target];
                         let arg_ty = kind_to_arg_ty(arg_kind, child.has_borrowed_fields);
-                        let assign_expr = kind_to_assign_expr(arg_kind, quote::quote!(#arg_name));
+                        let field_init = kind_to_field_init(arg_kind, arg_name);
                         let child_next_ident = state_ident(&child.name, child_target + 1);
                         let child_only_name = format_ident!("only_{}", child_name);
 
@@ -311,7 +308,7 @@ pub fn expand(input: TreeDsl) -> syn::Result<TokenStream> {
                                 pub fn #child_name(self, #arg_name: #arg_ty) -> #child_next_ident<'a> {
                                     #child_next_ident {
                                         #( #move_shared, )*
-                                        #arg_name: #assign_expr,
+                                        #field_init,
                                         _marker: ::core::marker::PhantomData,
                                     }
                                 }
@@ -327,7 +324,7 @@ pub fn expand(input: TreeDsl) -> syn::Result<TokenStream> {
                                 pub fn #child_name(self, #arg_name: #arg_ty) -> #child_next_ident {
                                     #child_next_ident {
                                         #( #move_shared, )*
-                                        #arg_name: #assign_expr,
+                                        #field_init,
                                     }
                                 }
                             }
