@@ -112,8 +112,8 @@ where
         }
     }
 
-    /// Every line the runtime logged so far, in order, as it wrote it. Empty before its first
-    /// start. Reads the whole file on each call.
+    /// Every line the runtime logged so far, in order, as it wrote it, but for a line it is still
+    /// writing. Empty before its first start. Reads the whole file on each call.
     pub async fn get_lines(&self) -> Vec<String> {
         // a runtime that never started logged nothing
         let Some(dir) = self.dir.get() else {
@@ -134,7 +134,13 @@ where
             "failed to read the log of `{}`: {}",
             self.runtime, output.stderr
         );
-        output.stdout.lines().map(str::to_owned).collect()
+        // the runtime may be writing its last line: only a line that ends in `\n` is complete
+        output
+            .stdout
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n'))
+            .map(str::to_owned)
+            .collect()
     }
 }
 
@@ -156,10 +162,15 @@ where
         }
     }
 
-    /// the next line within `timeout`, or `None` if none comes
+    /// the next line within `timeout`, or `None` if none comes. A line already read comes at once,
+    /// even with no time left.
     pub async fn get_next_timeout(&mut self, timeout: Duration) -> Option<Line> {
         let deadline = Instant::now() + timeout;
-        self.read_new_lines().await;
+        // Each read takes every log whole, so the lines of one read are handed out before the
+        // next: a read per line falls behind busy logs.
+        if self.pending.is_empty() {
+            self.read_new_lines().await;
+        }
         while self.pending.is_empty() && Instant::now() < deadline {
             tokio::time::sleep(POLL_INTERVAL).await;
             self.read_new_lines().await;
@@ -250,5 +261,46 @@ fn take_text(
         Some(serde_json::Value::String(text)) => Some(text),
         Some(other) => panic!("a log line's `{name}` is no text but {other}: {line}"),
         None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context;
+
+    use super::*;
+    use crate::{host, overlay::MulticastGroup};
+
+    /// a line as a runtime's JSON appender writes it, logging `message`
+    fn json_line(message: &str) -> String {
+        format!(
+            r#"{{"timestamp":"2026-12-08T10:00:00Z","level":"INFO","target":"test","message":"{message}"}}"#
+        )
+    }
+
+    /// Bug reproduction and regression test: a cursor that started while the runtime was writing
+    /// a line counted the half line as read, so it never handed the line out once complete.
+    #[tokio::test]
+    async fn a_line_read_half_written_is_handed_out_once_complete() -> anyhow::Result<()> {
+        let myrmic = host::Local.myrmic_isolated(&MulticastGroup::new_local());
+        let dir = TargetTempDir::create(&myrmic, "log-test").await;
+        let (first, second) = (json_line("first"), json_line("second"));
+        dir.write(LOG_FILE, &format!("{first}\n{}", &second[..10]))
+            .await;
+        let log = Handle::new(
+            myrmic,
+            Arc::new(OnceCell::new_with(Some(dir))),
+            "test".to_owned(),
+        );
+        let mut cursor = Cursor::start([log.clone()]).await;
+
+        let dir = log.dir.get().context("the log has its directory")?;
+        dir.write(LOG_FILE, &format!("{first}\n{second}\n")).await;
+        let line = cursor
+            .get_next_timeout(Duration::from_secs(1))
+            .await
+            .context("the completed line wasn't handed out")?;
+        assert_eq!(line.message.as_deref(), Some("second"));
+        Ok(())
     }
 }
