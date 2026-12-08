@@ -460,7 +460,10 @@ async fn e2e_late_cell_reads_down_after_the_event_was_taken() {
         &mut store, &instance, "tap_resolve",
         (0i32, SOURCE_HEALTH_TAP.len() as i32) -> i32
     );
-    assert!(handle >= 1, "source health tap should resolve, got {handle}");
+    assert!(
+        handle >= 1,
+        "source health tap should resolve, got {handle}"
+    );
 
     let n: i32 = call_tap!(
         &mut store, &instance, "tap_read_retained",
