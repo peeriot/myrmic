@@ -8168,6 +8168,7 @@ version = "0.7.1"
 dependencies = [
  "anyhow",
  "indexmap 2.14.2",
+ "myrmic-signal-layer-types",
  "pipeline-backend-api",
  "prettyplease",
  "proc-macro2",

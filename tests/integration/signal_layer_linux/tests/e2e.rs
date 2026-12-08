@@ -86,7 +86,8 @@ impl E2eStore {
     fn new() -> Self {
         let health_events: &'static EventSlot<HealthEvent> = Box::leak(Box::default());
         let source_health: &'static RetainedSlot<DriverHealth> = Box::leak(Box::default());
-        let mut health = SourceHealth::new(SOURCE_ID, health_events, source_health, Timestamp(0));
+        let mut health = SourceHealth::new(SOURCE_ID, health_events, source_health, Timestamp(0))
+            .expect("source id fits a health event");
         health.init_failed(Timestamp(DOWN_SINCE_MS));
 
         Self {

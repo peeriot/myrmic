@@ -3,10 +3,9 @@
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
 
-use crate::pipeline::{Outlet, PipelineFile, TapStreamKind};
+use signal_layer_types::HEALTH_TAP_PREFIX;
 
-/// Must stay in sync with `signal_layer_types::HEALTH_TAP_PREFIX`.
-const HEALTH_TAP_PREFIX: &str = "_signal_layer_health.";
+use crate::pipeline::{Outlet, PipelineFile, TapStreamKind};
 
 pub(crate) fn snake_ident(s: &str) -> Ident {
     let snake = s.replace('-', "_");

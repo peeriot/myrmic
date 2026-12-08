@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use signal_layer_types::MAX_SOURCE_ID_LEN;
 
 use crate::descriptor::{ConfigField, DriverSchema, OutputMode, Scope};
 use crate::manifest::BoardManifest;
@@ -44,10 +45,6 @@ pub fn validate_rust_ident(s: &str) -> Result<(), String> {
 /// Capacity of the tap registry in the Signal Layer runtime.
 /// Must stay in sync with `signal_layer_core::MAX_TAPS`.
 const MAX_TAPS: usize = 32;
-
-/// Longest source id a health event can carry.
-/// Must stay in sync with `signal_layer_types::MAX_SOURCE_ID_LEN`.
-const MAX_SOURCE_ID_LEN: usize = 32;
 
 /// Number of taps codegen injects for `pipeline`: the shared
 /// `_signal_layer_health` event tap plus one retained health tap per source.

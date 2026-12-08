@@ -74,11 +74,12 @@ async fn probe1_task(
         },
     );
     let mut health = SourceHealth::new(
-        "probe1",
-        &TAP__SIGNAL_LAYER_HEALTH,
-        &TAP__SIGNAL_LAYER_HEALTH_PROBE1,
-        Timestamp(signal_layer_linux_rt::time::now_millis()),
-    );
+            "probe1",
+            &TAP__SIGNAL_LAYER_HEALTH,
+            &TAP__SIGNAL_LAYER_HEALTH_PROBE1,
+            Timestamp(signal_layer_linux_rt::time::now_millis()),
+        )
+        .expect("source id fits a health event");
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(1000u64)));
     loop {

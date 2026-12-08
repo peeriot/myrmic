@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 
 pub use signal_layer_types as types;
 pub use signal_layer_types::WireType;
-use signal_layer_types::{DriverHealth, HealthEvent};
+use signal_layer_types::{DriverHealth, HealthEvent, SourceId};
 // portable_atomic_util::Arc is a drop-in for alloc::sync::Arc that emulates
 // atomics via critical-section on targets without hardware atomic support.
 pub use portable_atomic_util::Arc;
@@ -432,28 +432,34 @@ impl<T: AnyWritable + 'static> AnyWritable for &'static T {
 /// return `true` when the state changed.
 pub struct SourceHealth {
     state: DriverHealth,
-    source: &'static str,
+    source: SourceId,
     events: &'static EventSlot<HealthEvent>,
     retained: &'static RetainedSlot<DriverHealth>,
 }
 
 impl SourceHealth {
     /// Start tracking `source` and retain its initial `Unknown` state.
+    ///
+    /// `None` if `source` is longer than [`types::MAX_SOURCE_ID_LEN`] bytes, the
+    /// longest id a health event can carry; nothing is retained then.
     pub fn new(
-        source: &'static str,
+        source: &str,
         events: &'static EventSlot<HealthEvent>,
         retained: &'static RetainedSlot<DriverHealth>,
         ts: Timestamp,
-    ) -> Self {
+    ) -> Option<Self> {
+        let source = SourceId::try_from(source).ok()?;
         retained.update(ts, DriverHealth::Unknown);
-        Self {
+
+        Some(Self {
             state: DriverHealth::Unknown,
             source,
             events,
             retained,
-        }
+        })
     }
 
+    /// The state the source is in now.
     pub fn state(&self) -> DriverHealth {
         self.state
     }
@@ -483,9 +489,10 @@ impl SourceHealth {
         }
         self.state = state;
         self.retained.update(ts, state);
-        if let Some(event) = HealthEvent::new(self.source, state) {
-            self.events.emit(event);
-        }
+        self.events.emit(HealthEvent {
+            source: self.source.clone(),
+            state,
+        });
         true
     }
 }
@@ -805,6 +812,7 @@ mod tests {
 
         fn track(&self, source: &'static str) -> SourceHealth {
             SourceHealth::new(source, self.events, self.retained, Timestamp(0))
+                .expect("source id fits a health event")
         }
 
         /// What a reader that starts now finds on the retained health tap,
@@ -829,6 +837,15 @@ mod tests {
         assert_eq!(health.state(), DriverHealth::Unknown);
         assert_eq!(taps.late_read(), (0, DriverHealth::Unknown));
         assert!(taps.drain_events().is_empty());
+    }
+
+    #[test]
+    fn a_source_id_too_long_for_an_event_is_refused() {
+        let taps = HealthTaps::new();
+        let id: &'static str =
+            alloc::boxed::Box::leak("s".repeat(types::MAX_SOURCE_ID_LEN + 1).into_boxed_str());
+
+        assert!(SourceHealth::new(id, taps.events, taps.retained, Timestamp(0)).is_none());
     }
 
     #[test]

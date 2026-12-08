@@ -75,11 +75,12 @@ async fn bme280_task(
         log::error!("[{}] outlet init failed", "fan1");
     }
     let mut health = SourceHealth::new(
-        "bme280",
-        &TAP__SIGNAL_LAYER_HEALTH,
-        &TAP__SIGNAL_LAYER_HEALTH_BME280,
-        Timestamp(signal_layer_linux_rt::time::now_millis()),
-    );
+            "bme280",
+            &TAP__SIGNAL_LAYER_HEALTH,
+            &TAP__SIGNAL_LAYER_HEALTH_BME280,
+            Timestamp(signal_layer_linux_rt::time::now_millis()),
+        )
+        .expect("source id fits a health event");
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(1000u64)));
     loop {

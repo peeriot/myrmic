@@ -49,11 +49,12 @@ async fn bme280_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI2c
         window: 4usize,
     });
     let mut health = SourceHealth::new(
-        "bme280",
-        &TAP__SIGNAL_LAYER_HEALTH,
-        &TAP__SIGNAL_LAYER_HEALTH_BME280,
-        Timestamp(signal_layer_linux_rt::time::now_millis()),
-    );
+            "bme280",
+            &TAP__SIGNAL_LAYER_HEALTH,
+            &TAP__SIGNAL_LAYER_HEALTH_BME280,
+            Timestamp(signal_layer_linux_rt::time::now_millis()),
+        )
+        .expect("source id fits a health event");
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(1000u64)));
     loop {
@@ -108,11 +109,12 @@ async fn veml7700_task(mut bus: linux_i2c_shim::SharedI2c<linux_i2c_shim::LinuxI
     };
     let mut driver = veml7700_driver::Veml7700::new(&cfg);
     let mut health = SourceHealth::new(
-        "veml7700",
-        &TAP__SIGNAL_LAYER_HEALTH,
-        &TAP__SIGNAL_LAYER_HEALTH_VEML7700,
-        Timestamp(signal_layer_linux_rt::time::now_millis()),
-    );
+            "veml7700",
+            &TAP__SIGNAL_LAYER_HEALTH,
+            &TAP__SIGNAL_LAYER_HEALTH_VEML7700,
+            Timestamp(signal_layer_linux_rt::time::now_millis()),
+        )
+        .expect("source id fits a health event");
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(2000u64)));
     loop {

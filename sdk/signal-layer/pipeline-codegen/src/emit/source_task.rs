@@ -471,7 +471,8 @@ pub(crate) fn emit_source_task(
                 &TAP__SIGNAL_LAYER_HEALTH,
                 &#health_static,
                 Timestamp(#now_millis_expr),
-            );
+            )
+            .expect("source id fits a health event");
             let mut ready = false;
             let mut ticker = #interval_expr;
             loop {
