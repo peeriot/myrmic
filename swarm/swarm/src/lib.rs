@@ -437,7 +437,10 @@ async fn plugin_ready(
         () = ready.notified() => Ok(()),
         result = task => match result {
             Ok(Ok(())) => Err(anyhow::anyhow!("plugin {name} stopped before it was ready")),
-            Ok(Err(err)) => Err(anyhow::anyhow!("plugin {name} failed to start: {err}")),
+            Ok(Err(err)) => Err(anyhow::anyhow!(
+                "plugin {name} failed to start: {}",
+                plugins::with_causes(err.as_ref())
+            )),
             Err(err) => Err(anyhow::anyhow!("plugin {name} failed to start: {err}")),
         },
     }
@@ -519,6 +522,20 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("plugin test failed to start: boom"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn err_before_ready_names_its_cause() {
+        let mut handle = task(async { Err(anyhow::anyhow!("inner").context("outer").into()) });
+
+        let err = plugin_ready("test", swarm_api::Ready::default(), &mut handle)
+            .await
+            .expect_err("task failed before ready");
+        assert!(
+            err.to_string()
+                .contains("plugin test failed to start: outer: inner"),
             "{err}"
         );
     }
@@ -686,6 +703,41 @@ mod tests {
 
         let message = format!("{err:#}");
         assert!(message.contains("plugin mqtt failed"), "{message}");
+        assert!(message.contains("Address already in use"), "{message}");
+    }
+
+    #[cfg(feature = "plugin-gateway")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_gateway_on_a_taken_port_says_the_port_is_in_use() {
+        let taken = std::net::TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))
+            .expect("failed to take a port");
+        let port = taken.local_addr().expect("taken port").port();
+        let config = node_config(crate::config::PluginConfigs {
+            gateway: Some(swarm_gateway::Config {
+                port: Some(port),
+                over_https: false,
+                session_inactivity_timer_secs: None,
+                routing: None,
+            }),
+            ..Default::default()
+        });
+
+        let result = timeout(
+            Duration::from_secs(10),
+            super::Swarm::new(config).wait_in_place(),
+        )
+        .await
+        .expect("startup must fail fast, not run into a timeout");
+
+        let Err(err) = result else {
+            panic!("startup must fail when the gateway's port is taken");
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("plugin gateway failed to start"),
+            "{message}"
+        );
+        assert!(message.contains(&format!(":{port}")), "{message}");
         assert!(message.contains("Address already in use"), "{message}");
     }
 
