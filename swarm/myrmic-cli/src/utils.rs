@@ -75,6 +75,27 @@ pub fn determine_name<'a>(
         .context("cannot create a new cell with a non-unicode name")
 }
 
+/// The name a `.wasm` file is deployed under: `name` if given, else the file
+/// name without its extension.
+pub fn determine_wasm_name<'a>(
+    name: Option<&'a str>,
+    path: &'a std::path::Path,
+) -> anyhow::Result<&'a str> {
+    if let Some(name) = name {
+        return Ok(name);
+    }
+
+    let stem = path.file_stem().with_context(|| {
+        format!(
+            "Cannot auto-detect name from {}. (use --name to override)",
+            path.display()
+        )
+    })?;
+
+    stem.to_str()
+        .context("cannot deploy a cell with a non-unicode name")
+}
+
 /// Checks that `name` can name a crate: a Unicode XID start character or `_`,
 /// then XID characters or `-`.
 pub fn validate_name(name: &str) -> anyhow::Result<()> {
@@ -422,6 +443,39 @@ mod tests {
     fn ping_window_honours_its_floor() {
         // a tiny --timeout still leaves room for a local round-trip
         assert_eq!(ping_window(Duration::from_millis(50)), MIN_PING_WINDOW);
+    }
+
+    #[test]
+    fn a_wasm_cell_is_named_after_its_file_stem() {
+        let path = std::path::Path::new("./target/cam_interface.wasm");
+        assert_eq!(
+            determine_wasm_name(None, path).expect("a name"),
+            "cam_interface"
+        );
+    }
+
+    #[test]
+    fn a_wasm_cell_name_keeps_dots_before_the_extension() {
+        let path = std::path::Path::new("cam.interface.wasm");
+        assert_eq!(
+            determine_wasm_name(None, path).expect("a name"),
+            "cam.interface"
+        );
+    }
+
+    #[test]
+    fn an_explicit_name_wins_over_the_wasm_file_name() {
+        let path = std::path::Path::new("cam_interface.wasm");
+        assert_eq!(
+            determine_wasm_name(Some("camera"), path).expect("a name"),
+            "camera"
+        );
+    }
+
+    #[test]
+    fn a_project_name_keeps_a_dot_in_its_directory_name() {
+        let path = std::path::Path::new("./my.project");
+        assert_eq!(determine_name(None, path).expect("a name"), "my.project");
     }
 
     fn locator_json(config: &zenoh::Config, key: &str) -> serde_json::Value {
