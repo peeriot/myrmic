@@ -51,7 +51,8 @@ pub struct Evidence {
     pub parent_row: RowRead<RowFacts>,
     /// Whether the parent's node lease is stale past this edge's grace.
     /// `None` = the parent's node has no lease row (not fenceable from this
-    /// vantage — a purged row is hygiene's death evidence, not the child's).
+    /// vantage — a purged row is hygiene's death evidence, not the child's),
+    /// or its read failed (no evidence).
     pub parent_lease_expired: Option<bool>,
 }
 
@@ -281,9 +282,12 @@ impl LeaseTracker {
 
     /// Folds one point-read of a node's lease row into the tracker and
     /// judges staleness against `grace_ms`, defaulting to the node's
-    /// declared ttl when no per-edge grace is given. `Absent` means the
-    /// node's lease is gone (not fenceable → `None`); `Failed` is no
-    /// evidence — a prior observation keeps aging.
+    /// declared ttl when no per-edge grace is given. `None` without a
+    /// judgement: `Absent` means the node's lease is gone (not fenceable),
+    /// `Failed` that this read learned nothing about the node. Judging only
+    /// on a successful read means an observer that couldn't read for a while
+    /// (radio down, stalled) never counts that time against a live node,
+    /// whose seq has moved on by the next read that works.
     pub fn judge_read(
         &mut self,
         id: RuntimeId,
@@ -292,12 +296,18 @@ impl LeaseTracker {
         now_ms: u64,
     ) -> Option<bool> {
         match read {
-            RowRead::Ok((seq, ttl_ms)) => self.observe(id, seq, ttl_ms, now_ms),
-            RowRead::Absent => return None,
-            RowRead::Failed => {}
+            RowRead::Ok((seq, ttl_ms)) => {
+                self.observe(id, seq, ttl_ms, now_ms);
+                let tolerance = grace_ms
+                    .or_else(|| self.ttl_ms_of(id))
+                    .expect("the node was just observed");
+                let stale = self
+                    .stale_for(id, now_ms)
+                    .expect("the node was just observed");
+                Some(stale > tolerance)
+            }
+            RowRead::Absent | RowRead::Failed => None,
         }
-        let tolerance = grace_ms.or_else(|| self.ttl_ms_of(id)).unwrap_or(u64::MAX);
-        Some(self.stale_for(id, now_ms).is_some_and(|s| s > tolerance))
     }
 
     /// Every observed node whose lease has been silent past its declared ttl.
@@ -660,14 +670,12 @@ mod tests {
     }
 
     #[test]
-    fn judge_read_failed_is_no_evidence_but_prior_observation_ages() {
+    fn a_failed_lease_read_past_the_grace_judges_nothing() {
         let mut t = LeaseTracker::new();
-        assert_eq!(t.judge_read(rt(9), RowRead::Failed, None, 0), Some(false));
-        t.observe(rt(1), 7, 45_000, 0);
-        // The stored declared ttl judges the aging observation.
+        t.judge_read(rt(1), RowRead::Ok((7, 45_000)), Some(75_000), 0);
         assert_eq!(
-            t.judge_read(rt(1), RowRead::Failed, None, 46_000),
-            Some(true)
+            t.judge_read(rt(1), RowRead::Failed, Some(75_000), 90_000),
+            None
         );
     }
 

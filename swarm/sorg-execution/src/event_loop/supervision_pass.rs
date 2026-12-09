@@ -2,10 +2,10 @@
 //! child-side fencing verification pass.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cell_protocol::{Gen, RuntimeId, Sri};
-use sorg_common::supervision::ClockSkewWatch;
+use sorg_common::supervision::{ClockSkewWatch, LeaseTracker};
 use sorg_common::{LostReason, node_lease, report_cell_death};
 use tracing::{debug, warn};
 
@@ -81,17 +81,11 @@ impl Runtime {
         let my_exec = self.info.id();
         let local_now_ms = ClockSkewWatch::local_now_ms();
         let scan_at = Instant::now();
-        match node_lease::list_leases(&self.session).await {
+        let scan = node_lease::list_leases(&self.session).await;
+        let scanned_at = Instant::now();
+        match scan {
             Ok(leases) => {
-                let now = Instant::now();
-                for (id, lease) in &leases {
-                    self.lease_tracker.observe(
-                        *id,
-                        lease.seq,
-                        std::time::Duration::from_millis(lease.ttl_ms),
-                        now,
-                    );
-                }
+                self.lease_tracker.observe_scan(&leases, scanned_at);
                 if let Some(report) = self.skew.sample(
                     my_exec,
                     local_now_ms,
@@ -109,7 +103,11 @@ impl Runtime {
                     );
                 }
             }
-            Err(err) => debug!("fencing: lease scan failed: {err}"),
+            Err(err) => {
+                // the parents' leases are judged below even without a fresh scan
+                self.lease_tracker.forget_if_frozen(scanned_at);
+                debug!("fencing: lease scan failed: {err}");
+            }
         }
 
         let now = Instant::now();
@@ -123,22 +121,13 @@ impl Runtime {
                     (Some(parent), false) => {
                         let row = self.read_row(&mut row_cache, &parent, my_exec).await;
                         let expired = match row {
-                            RowRead::Ok((node, _)) => {
-                                // The edge's grace overrides the parent
-                                // node's declared ttl: this cell's personal
-                                // tolerance for parent silence.
-                                let tolerance = cell
-                                    .lineage
-                                    .grace_ms
-                                    .map(std::time::Duration::from_millis)
-                                    .or_else(|| self.lease_tracker.ttl_of(node))
-                                    .unwrap_or(self.timing.ttl);
-                                Some(
-                                    self.lease_tracker
-                                        .stale_for(node, now)
-                                        .is_some_and(|stale| stale > tolerance),
-                                )
-                            }
+                            RowRead::Ok((node, _)) => Some(parent_lease_expired(
+                                &self.lease_tracker,
+                                node,
+                                cell.lineage.grace_ms.map(Duration::from_millis),
+                                self.timing.ttl,
+                                now,
+                            )),
                             _ => None,
                         };
                         (row, expired)
@@ -289,12 +278,95 @@ impl Runtime {
     }
 }
 
+/// Whether the lease of `node`, which hosts a cell's parent, is stale past that cell's tolerance
+/// for parent silence at `now`. The edge's `grace` overrides the node's declared ttl, which
+/// overrides `default_ttl`.
+fn parent_lease_expired(
+    tracker: &LeaseTracker,
+    node: RuntimeId,
+    grace: Option<Duration>,
+    default_ttl: Duration,
+    now: Instant,
+) -> bool {
+    let tolerance = grace
+        .or_else(|| tracker.ttl_of(node))
+        .unwrap_or(default_ttl);
+    tracker
+        .stale_for(node, now)
+        .is_some_and(|stale| stale > tolerance)
+}
+
 #[cfg(test)]
 mod tests {
+    use cell_protocol::{NodeLease, SpawnLineage};
+    use sorg_common::supervision::{FreezeWatch, SupervisionTiming};
+
     use super::*;
+    use crate::supervision::fencing::FencingState;
 
     fn g(time: u64) -> Gen {
         Gen::from_parts(time, 1)
+    }
+
+    fn rt(n: u8) -> RuntimeId {
+        zenoh_protocol::core::ZenohIdProto::try_from(&[n; 8][..])
+            .unwrap()
+            .into()
+    }
+
+    fn sri(name: &str) -> Sri {
+        cell_protocol::sri_of_path(name).unwrap().into()
+    }
+
+    /// Bug reproduction and regression test: an exec that resumed from a freeze used to judge the
+    /// lease of a parent's node across its own freeze, so its first pass killed a child whose
+    /// parent's node kept renewing its lease all along. Keep it.
+    ///
+    /// Two passes of one exec hosting the child: the first sees the parent node's lease, the
+    /// second runs 50 s later (past the lease's 45 s ttl) with no sign of life of the exec in
+    /// between (it was frozen) and reads the same lease, as an exec that hasn't received the
+    /// renewals of its freeze yet does. The second pass keeps the child.
+    #[tokio::test]
+    async fn a_pass_after_the_execs_own_freeze_keeps_a_live_parents_child() {
+        let (me, parent_node) = (rt(1), rt(2));
+        let ttl = SupervisionTiming::DEFAULT.ttl;
+        let child = WatchedCell {
+            sri: sri("child"),
+            gen_id: g(1),
+            lineage: SpawnLineage {
+                parent: Some(sri("parent")),
+                parent_gen_id: Some(g(2)),
+                ..Default::default()
+            },
+        };
+        let leases = vec![(
+            parent_node,
+            NodeLease {
+                device_id: "parent".into(),
+                seq: 7,
+                ttl_ms: 45_000,
+            },
+        )];
+        let mut tracker = LeaseTracker::new(FreezeWatch::start());
+        let mut fencing = FencingState::new();
+
+        let before_freeze = Instant::now();
+        tracker.observe_scan(&leases, before_freeze);
+
+        let after_freeze = before_freeze + Duration::from_secs(50);
+        tracker.observe_scan(&leases, after_freeze);
+        let evidence = Evidence {
+            self_row: RowRead::Ok((me, g(1))),
+            parent_row: RowRead::Ok((parent_node, g(2))),
+            parent_lease_expired: Some(parent_lease_expired(
+                &tracker,
+                parent_node,
+                None,
+                ttl,
+                after_freeze,
+            )),
+        };
+        assert_eq!(fencing.evaluate(me, &child, &evidence), Verdict::Keep);
     }
 
     #[test]

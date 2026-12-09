@@ -196,7 +196,10 @@ mod tests {
         time::Duration,
     };
 
-    use sorg_common::{poison_channel, supervision::LeaseTracker};
+    use sorg_common::{
+        poison_channel,
+        supervision::{FreezeWatch, LeaseTracker},
+    };
     use test_framework::overlay::MulticastGroup;
     use tokio::time::timeout;
     use zenoh::config::ZenohId;
@@ -216,7 +219,7 @@ mod tests {
             session.clone(),
             state.clone(),
             Config::default(),
-            Arc::new(Mutex::new(LeaseTracker::new())),
+            Arc::new(Mutex::new(LeaseTracker::new(FreezeWatch::start()))),
             poison_rcv,
         );
         let orch = ZenohId::from_str("37c72f467bc9c77f41b73fe16f054741").expect("valid zid");

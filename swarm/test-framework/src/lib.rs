@@ -249,15 +249,84 @@ mod world;
 
 pub use wait::{wait_for, wait_until};
 
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
+/// The environment variable naming a directory that keeps the logs of a test's processes after the
+/// test, e.g. for CI to upload when a run fails: each CLI runtime's and router's, on their hosts,
+/// and the test process's own ([`enable_test_logging`]). They go into `<dir>/<test binary>/<test>/`,
+/// named after the test as nextest gives it (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`), so it
+/// needs the tests run by nextest. Each `::` in those names is a directory level, e.g.
+/// `e2e-tests/docker/cells_are_placed_on_every_runtime`: CI artifacts take no `:` in their paths.
+/// In there, each runtime and router logs into a directory of its own, and the test process into
+/// `test.log`.
+/// Unset, a runtime logs into a temporary directory that goes with its handle, a router into the
+/// test's output, and the test process only into the test's output.
+///
+/// The hosts of the docker backend reach the directory only if it is one of
+/// [`crate::world::host_set::CONTAINER_SHARED_DIRS`]. An SSH host's logs stay on the host, in the
+/// directory of that path there.
+pub const KEPT_LOGS_DIR: &str = "MYRMIC_TEST_LOG_DIR";
+
+/// [`ZENOH_LINK_LOG_FILTER`] as a literal, which `concat!` takes into [`MYRMIC_LOG_FILTER`]
+macro_rules! zenoh_link_log_filter {
+    () => {
+        "zenoh=warn,zenoh::net::runtime::interface_monitor=debug,\
+        zenoh::net::runtime::orchestrator=trace,zenoh::net::protocol::gossip=trace,\
+        zenoh_transport::unicast::manager=debug,zenoh_transport::unicast::universal::transport=debug"
+    };
+}
+
+/// The log filter of a test's processes: Myrmic's own crates at `debug`, the other crates at
+/// `info` but for a few noisy ones, which are off, and how zenoh links the process
+/// ([`ZENOH_LINK_LOG_FILTER`]). A failed test's logs then show what the runtimes decided and why,
+/// and how their sessions found each other. A CLI runtime logs with it unless its test gives it a
+/// filter of its own ([`myrmic::StoppedRt::telemetry`]).
+pub const MYRMIC_LOG_FILTER: &str = concat!(
+    "info,swarm=debug,sorg_orchestration=debug,sorg_execution=debug,sorg_common=debug,\
+    cell_mailbox=debug,cell_protocol=debug,db=debug,db_client=debug,h2=warn,wasmtime=off,\
+    cranelift_codegen=off,swarm_telemetry=off,opentelemetry_sdk=off,hyper_util=off,rustls=off,",
+    zenoh_link_log_filter!()
+);
+
+/// The log filter for how zenoh links a process to its peers: the interfaces it scouts on, every
+/// scout and hello it receives with its sender, the peers it learns of from another peer's gossip,
+/// and its transports opening and closing. It shows how a process reached a peer, also one of
+/// another test's swarm. The rest of zenoh logs its warnings and errors, e.g. why it couldn't
+/// listen. Routers log with it ([`host::Router`]).
+pub const ZENOH_LINK_LOG_FILTER: &str = zenoh_link_log_filter!();
+
 /// Show the test process's log events in the test's output, filtered by `filter` (an env filter,
-/// e.g. `"info"` or `"my_crate=debug"`): the test's own, and those of in-process nodes. Call it
-/// before the first in-process node starts, which otherwise installs an unfiltered subscriber.
-/// Once a subscriber is installed, e.g. by an earlier test in the same process, later calls change
-/// nothing.
+/// e.g. `"info"` or `"my_crate=debug"`): the test's own, and those of in-process nodes. With
+/// [`KEPT_LOGS_DIR`] set, they also go into the test's `test.log` there, one JSON object per line
+/// as the runtimes log them. Call it before the first in-process node starts, which otherwise
+/// installs an unfiltered subscriber. Once a subscriber is installed, e.g. by an earlier test in
+/// the same process, later calls change nothing.
 pub fn enable_test_logging(filter: &str) {
-    if let Err(err) = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_test_writer()
+    let kept_log = get_kept_logs_dir().map(|dir| {
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|err| panic!("failed to create {}: {err}", dir.display()));
+        let path = dir.join("test.log");
+        // appended: a test nextest retries runs again in a new process, and the earlier
+        // attempt's lines stay
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap_or_else(|err| panic!("failed to open {}: {err}", path.display()));
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_thread_ids(true)
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_file(true)
+            .with_line_number(true)
+            .flatten_event(true)
+            .with_writer(std::sync::Arc::new(file))
+    });
+    if let Err(err) = tracing_subscriber::registry()
+        .with(tracing_subscriber::EnvFilter::new(filter))
+        .with(tracing_subscriber::fmt::layer().with_test_writer())
+        .with(kept_log)
         .try_init()
     {
         // the only reason a test should meet: a subscriber is installed already, and it stays
@@ -268,6 +337,31 @@ pub fn enable_test_logging(filter: &str) {
     }
 }
 pub use world::*;
+
+/// The directory that keeps the current test's logs: the test's directory in the one
+/// [`KEPT_LOGS_DIR`] names, if it names one. On every host the same path, e.g. for a setup that
+/// fetches what its SSH hosts kept there.
+pub fn get_kept_logs_dir() -> Option<std::path::PathBuf> {
+    match std::env::var(KEPT_LOGS_DIR) {
+        Ok(kept) => {
+            let binary = get_nextest_var("NEXTEST_BINARY_ID");
+            let test = get_nextest_var("NEXTEST_TEST_NAME");
+            let mut dir = std::path::PathBuf::from(kept);
+            dir.extend(binary.split("::").chain(test.split("::")));
+            Some(dir)
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => panic!("invalid ${KEPT_LOGS_DIR}: {err}"),
+    }
+}
+
+/// The variable `name` that nextest gives each test it runs. Panics without it: [`KEPT_LOGS_DIR`]
+/// is for runs of nextest.
+fn get_nextest_var(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|err| {
+        panic!("${KEPT_LOGS_DIR} needs the tests run by nextest, which sets ${name}: {err}")
+    })
+}
 
 /// Run the cleanup `command` of the drop guard `guard`. A failure is reported, not raised, because
 /// a panic during unwinding aborts the process and hides the original panic.
