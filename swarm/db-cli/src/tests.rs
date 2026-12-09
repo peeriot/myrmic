@@ -3,7 +3,7 @@ use crate::{Context, DbResponse};
 const TEST_CONFIG: &str = r#"
 local z = import "zenoh.libsonnet";
 
-z.peer()
+z.router()
 + z.plugins.dev({ db: {} })
 "#;
 

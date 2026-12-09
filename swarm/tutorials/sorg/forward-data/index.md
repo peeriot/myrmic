@@ -52,7 +52,7 @@ In the context of the sorg layer, the two relevant types of plugins are:
 - The **execution plugin (exec.)** which is responsible for starting, stopping, and monitoring the tasks which are deployed/deleted as part of deploying/deleting applications
 
 ### Configuration for the minimal example
-For the minimal application example, we will use the swarm configuration described by the file `./forward-data/swarm-config.jsonnet`. With this configuration, we define a system consisting of a single swarm node, which is configured as a peer and hosts an orchestration plugin with the default configuration, as well as an execution plugin which has a configuration setting its name to "runtime".
+For the minimal application example, we will use the swarm configuration described by the file `./forward-data/swarm-config.jsonnet`. With this configuration, we define a system consisting of a single swarm node, which is configured as a zenoh router and hosts an orchestration plugin with the default configuration, as well as an execution plugin which has a configuration setting its name to "runtime".
 
 ### Deploying the swarm specified by the config
 Given that you have checked out and built the `swarm` repository as described in the "Prerequisites" section, you can start up the swarm node we will use for the minimal example by running:
