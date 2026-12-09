@@ -368,6 +368,54 @@ fn dropping_with_a_full_outgoing_queue_frees_the_slot() {
     });
 }
 
+/// Dropping the future of a declaration that waits for room in a full queue of outgoing messages
+/// frees the dispatcher slot it claimed, so that a session that opens afterwards does not declare
+/// the consumer. No transport is needed, so this is fully deterministic.
+#[test]
+fn dropping_a_declaration_with_a_full_outgoing_queue_frees_the_slot() {
+    let res: SessionResources = SessionResources::new();
+    let pool: SubscriberPool = SubscriberPool::new();
+
+    block_on_without_runner(async {
+        let (sess, _runner) = Session::new(&res, &pool);
+
+        // The 5 outgoing messages the queue holds
+        let _a = Subscriber::declare(sess, "a").await.unwrap();
+        let _b = Subscriber::declare(sess, "b").await.unwrap();
+        let _c = Subscriber::declare(sess, "c").await.unwrap();
+        let _d = Subscriber::declare(sess, "d").await.unwrap();
+        let _e = Subscriber::declare(sess, "e").await.unwrap();
+
+        let subscriber = with_timeout(
+            Duration::from_millis(100),
+            Subscriber::declare(sess, "late/subscriber"),
+        )
+        .await;
+        assert!(
+            subscriber.is_err(),
+            "the queue has room for the declaration"
+        );
+        let queryable = with_timeout(
+            Duration::from_millis(100),
+            Queryable::declare(sess, "late/queryable"),
+        )
+        .await;
+        assert!(queryable.is_err(), "the queue has room for the declaration");
+
+        assert_eq!(
+            redeclared(&pool),
+            [
+                ("subscriber", "a".to_string()),
+                ("subscriber", "b".to_string()),
+                ("subscriber", "c".to_string()),
+                ("subscriber", "d".to_string()),
+                ("subscriber", "e".to_string()),
+            ],
+            "a consumer whose declaration was dropped is declared again"
+        );
+    });
+}
+
 /// Undeclaring a subscriber on a session other than the one it was declared on would free its
 /// slot on one dispatcher and queue the undeclaration on the other session, so debug builds
 /// reject it. Nothing waits on the outgoing queues, so this cannot hang.

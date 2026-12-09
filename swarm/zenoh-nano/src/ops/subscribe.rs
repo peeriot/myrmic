@@ -76,11 +76,10 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
             redeclare: msg.clone(),
         })?;
 
-        // Send the initial declare to the router. Re-declaration after a reconnect is handled
-        // centrally by the dispatcher via the `redeclare` message stored above.
-        publisher.publish(msg).await;
-
-        Ok(Self {
+        // Built before the declaration is sent, so that dropping the future while it waits for
+        // room frees the slot. Dropping it undeclares it all the same: the runner may have
+        // declared it again from its slot meanwhile
+        let subscriber = Self {
             dispatch,
             outgoing: session.immediate_publisher(),
             sid,
@@ -89,7 +88,12 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
             undeclared: false,
             receiver,
             key,
-        })
+        };
+        // Send the initial declare to the router. Re-declaration after a reconnect is handled
+        // centrally by the dispatcher via the `redeclare` message stored above.
+        publisher.publish(msg).await;
+
+        Ok(subscriber)
     }
 
     /// Undeclares the subscriber to the router on `session`, the one it was declared on, so that

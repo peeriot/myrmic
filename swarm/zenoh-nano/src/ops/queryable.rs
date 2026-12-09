@@ -93,10 +93,10 @@ impl<'a, M: RawMutex> Queryable<'a, M> {
             redeclare: msg.clone(),
         })?;
 
-        // Send the initial declare; re-declaration after a reconnect is handled centrally.
-        publisher.publish(msg).await;
-
-        Ok(Self {
+        // Built before the declaration is sent, so that dropping the future while it waits for
+        // room frees the slot. Dropping it undeclares it all the same: the runner may have
+        // declared it again from its slot meanwhile
+        let queryable = Self {
             session,
             publisher,
             dispatch,
@@ -106,7 +106,11 @@ impl<'a, M: RawMutex> Queryable<'a, M> {
             undeclared: false,
             receiver,
             key_expr,
-        })
+        };
+        // Send the initial declare; re-declaration after a reconnect is handled centrally.
+        queryable.publisher.publish(msg).await;
+
+        Ok(queryable)
     }
 
     /// Returns the queryable's key
