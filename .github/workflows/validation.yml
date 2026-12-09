@@ -55,14 +55,30 @@ jobs:
       - uses: peeriot/actions/setup-rust@a83fea7814b7cf873fd153a725c4889ecfa76a2c
       - uses: actions/checkout@v6
 
+      # Every runtime, router and test process the tests start logs into
+      # test-logs/<test binary>/<test>/, which outlives the test, so a failed run
+      # can be investigated afterwards. The docker hosts write into it at the same
+      # path.
       - name: Test
-        run: .ci/check/check
+        run: |
+          export MYRMIC_TEST_LOG_DIR="$PWD/test-logs"
+          export MYRMIC_CONTAINER_SHARED_DIRS="$MYRMIC_TEST_LOG_DIR"
+          .ci/check/check
         env:
           SKIP_CHECKS: "true"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           # test-framework's docker tests attach this job's container to their networks, so
           # the test can reach the containers it starts
           MYRMIC_TEST_CONTAINER: ${{ job.container.id }}
+
+      - name: Upload the test logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-${{ github.run_attempt }}
+          path: test-logs
+          if-no-files-found: ignore
+          retention-days: 1
 
   # License, advisory and source checks, the WASM host-interface doc-drift
   # check, and the coverage-check self-test.

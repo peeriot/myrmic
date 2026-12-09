@@ -156,7 +156,9 @@ impl Runtime {
             timing,
             meta: HashMap::new(),
             fencing: crate::supervision::fencing::FencingState::new(),
-            lease_tracker: sorg_common::supervision::LeaseTracker::new(),
+            lease_tracker: sorg_common::supervision::LeaseTracker::new(
+                sorg_common::supervision::FreezeWatch::start(),
+            ),
             skew: sorg_common::supervision::ClockSkewWatch::new(),
             cleanup: Vec::new(),
             sweep_done: false,
