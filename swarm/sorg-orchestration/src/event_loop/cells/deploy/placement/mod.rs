@@ -81,12 +81,9 @@ impl PlacementContext {
         // back. Drop execs whose liveness lease has gone silent past the same
         // deadline hygiene uses, and execs with no lease row at all — every
         // live node leases, so absence means dead or not yet ready.
-        let leases: HashMap<RuntimeId, (u64, u64)> = node_lease::list_leases(session)
+        let leases = node_lease::list_leases(session)
             .await
-            .map_err(|err| sorg_common::custom_err!("failed to read node leases: {err}"))?
-            .into_iter()
-            .map(|(id, lease)| (id, (lease.seq, lease.ttl_ms)))
-            .collect();
+            .map_err(|err| sorg_common::custom_err!("failed to read node leases: {err}"))?;
         let now_ms = u64::try_from(
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -99,9 +96,11 @@ impl PlacementContext {
         let execs = {
             let now = Instant::now();
             let mut tracker = lock_tracker(lease_tracker);
-            for (id, (seq, ttl_ms)) in &leases {
-                tracker.observe(*id, *seq, Duration::from_millis(*ttl_ms), now);
-            }
+            tracker.observe_scan(&leases, now);
+            let leases: HashMap<RuntimeId, (u64, u64)> = leases
+                .into_iter()
+                .map(|(id, lease)| (id, (lease.seq, lease.ttl_ms)))
+                .collect();
             drop_stale_execs(execs, &leases, &tracker, now, now_ms, margin_ms)
         };
 
@@ -338,6 +337,7 @@ fn decide_cell_placement(
 #[cfg(test)]
 mod tests {
     use cell_protocol::ExecutionCapabilities;
+    use sorg_common::supervision::FreezeWatch;
 
     use super::*;
 
@@ -354,8 +354,8 @@ mod tests {
     /// An observed node silent past its declared ttl (plus margin) is
     /// dropped; a freshly observed node is kept; a node with no lease row at
     /// all is dropped - every live node leases, so absence is death evidence.
-    #[test]
-    fn drops_stale_and_leaseless_execs() {
+    #[tokio::test]
+    async fn drops_stale_and_leaseless_execs() {
         let (live, dead, leaseless) = (rt(1), rt(2), rt(3));
         let ttl = Duration::from_secs(45);
         let t0 = Instant::now();
@@ -382,8 +382,8 @@ mod tests {
 
     /// A slow-renewing node declaring a larger ttl stays placeable through
     /// silence that would drop a default-ttl node.
-    #[test]
-    fn per_node_ttl_extends_the_freshness_deadline() {
+    #[tokio::test]
+    async fn per_node_ttl_extends_the_freshness_deadline() {
         let node = rt(1);
         let t0 = Instant::now();
         let tracker = tracker_at(t0, &[(node, 1, Duration::from_secs(90))]);
@@ -403,15 +403,15 @@ mod tests {
 
     /// An unobserved lease `seq` ahead of the reader's clock (skew) is
     /// treated as fresh, so clock skew never wrongly drops a live node.
-    #[test]
-    fn future_lease_seq_counts_as_fresh() {
+    #[tokio::test]
+    async fn future_lease_seq_counts_as_fresh() {
         let node = rt(1);
         let leases = HashMap::from([(node, (130_000, 45_000))]); // 30s ahead of now
 
         let kept = drop_stale_execs(
             vec![exec(node)],
             &leases,
-            &LeaseTracker::new(),
+            &LeaseTracker::new(FreezeWatch::start()),
             Instant::now(),
             100_000,
             MARGIN_MS,
@@ -422,8 +422,8 @@ mod tests {
 
     /// The writer's `seq` is its own wall clock; an observed node is judged
     /// on the observer's monotonic clock, so a `seq` 5 min behind is fine.
-    #[test]
-    fn an_observed_peer_is_fresh_whatever_its_seq_says() {
+    #[tokio::test]
+    async fn an_observed_peer_is_fresh_whatever_its_seq_says() {
         let node = rt(1);
         let t0 = Instant::now();
         let tracker = tracker_at(t0, &[(node, 1, Duration::from_secs(45))]);
@@ -443,15 +443,15 @@ mod tests {
 
     /// Before the lease watcher's first scan nothing is observed, so the
     /// wall-clock rule applies unchanged (cold-start behaviour).
-    #[test]
-    fn an_unobserved_peer_falls_back_to_the_wall_clock_rule() {
+    #[tokio::test]
+    async fn an_unobserved_peer_falls_back_to_the_wall_clock_rule() {
         let node = rt(1);
         let leases = HashMap::from([(node, (20_000, 45_000))]); // 80s behind now_ms
 
         let kept = drop_stale_execs(
             vec![exec(node)],
             &leases,
-            &LeaseTracker::new(),
+            &LeaseTracker::new(FreezeWatch::start()),
             Instant::now(),
             100_000,
             MARGIN_MS,
@@ -462,11 +462,11 @@ mod tests {
 
     /// First sight is not an advance: a node seen once with an old seq could
     /// be long dead, so the wall-clock rule still drops it.
-    #[test]
-    fn a_peer_observed_once_without_advancing_is_judged_by_its_seq() {
+    #[tokio::test]
+    async fn a_peer_observed_once_without_advancing_is_judged_by_its_seq() {
         let node = rt(1);
         let t0 = Instant::now();
-        let mut tracker = LeaseTracker::new();
+        let mut tracker = LeaseTracker::new(FreezeWatch::start());
         tracker.observe(node, 20_000, Duration::from_secs(45), t0);
         let leases = HashMap::from([(node, (20_000, 45_000))]); // 80s behind now_ms
 
@@ -487,7 +487,7 @@ mod tests {
     /// A tracker that saw each of `observations` (id, seq, ttl) advance to
     /// its seq at `t0`.
     fn tracker_at(t0: Instant, observations: &[(RuntimeId, u64, Duration)]) -> LeaseTracker {
-        let mut tracker = LeaseTracker::new();
+        let mut tracker = LeaseTracker::new(FreezeWatch::start());
         for (id, seq, ttl) in observations {
             tracker.observe(*id, seq.saturating_sub(1), *ttl, t0);
             tracker.observe(*id, *seq, *ttl, t0);

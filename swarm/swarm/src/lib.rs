@@ -718,6 +718,7 @@ mod tests {
                 over_https: false,
                 session_inactivity_timer_secs: None,
                 routing: None,
+                anonymous: false,
             }),
             ..Default::default()
         });
