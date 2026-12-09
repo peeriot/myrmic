@@ -14,6 +14,8 @@ use embassy_futures::block_on;
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Timer, with_timeout};
+use zenoh_protocol::core::ZenohIdProto;
+use zenoh_protocol::network::{DeclareBody, NetworkBody, NetworkMessage};
 
 use zenoh_nano::dispatch::{Dispatch, SubscriberPool};
 use zenoh_nano::link::{PipeLink, PipeLinkReceive, PipeLinkSend, PipeRead, PipeWrite};
@@ -24,7 +26,6 @@ use zenoh_nano::ops::queryable::Queryable;
 use zenoh_nano::ops::subscribe::Subscriber;
 use zenoh_nano::rng::{RandomSource, RngCore};
 use zenoh_nano::session::{Session, SessionError, SessionResources};
-use zenoh_protocol::core::ZenohIdProto;
 
 struct TestRng;
 
@@ -42,6 +43,40 @@ impl RngCore for TestRng {
 
 fn bytes(buf: &zenoh_nano::buffers::ZBuf) -> Vec<u8> {
     buf.to_zslice().as_slice().to_vec()
+}
+
+/// Runs `test`, a test with no session runner, and fails it rather than hang if it sends more
+/// outgoing messages than their queue holds
+fn block_on_without_runner<T>(test: impl Future<Output = T>) -> T {
+    block_on(with_timeout(NO_RUNNER_PATIENCE, test))
+        .expect("the test waits for room in the queue of outgoing messages, which nothing drains")
+}
+
+/// The kind and the key of the consumer that `redeclare` declares
+fn declared(redeclare: &NetworkMessage) -> (&'static str, String) {
+    let NetworkBody::Declare(declare) = &redeclare.body else {
+        panic!("not a declaration: {redeclare:?}");
+    };
+
+    match &declare.body {
+        DeclareBody::DeclareSubscriber(subscriber) => {
+            ("subscriber", subscriber.wire_expr.suffix.to_string())
+        }
+        DeclareBody::DeclareQueryable(queryable) => {
+            ("queryable", queryable.wire_expr.suffix.to_string())
+        }
+        other => panic!("not the declaration of a consumer: {other:?}"),
+    }
+}
+
+/// The kinds and the keys of the consumers re-declared on `pool`, sorted
+fn redeclared(pool: &SubscriberPool) -> Vec<(&'static str, String)> {
+    let mut redeclares = Vec::new();
+    pool.collect_redeclares(&mut redeclares);
+    let mut consumers: Vec<_> = redeclares.iter().map(declared).collect();
+    consumers.sort();
+
+    consumers
 }
 
 /// `RandomSource` is a process-wide singleton that panics on double-init, so tests that build a
@@ -192,7 +227,7 @@ fn collect_redeclares_covers_registered_consumers() {
     let res: SessionResources = SessionResources::new();
     let pool: SubscriberPool = SubscriberPool::new();
 
-    block_on(async {
+    block_on_without_runner(async {
         let (sess, _runner) = Session::new(&res, &pool);
 
         let sub_a = Subscriber::declare(sess, "a/*").await.unwrap();
@@ -213,6 +248,147 @@ fn collect_redeclares_covers_registered_consumers() {
     });
 }
 
+/// The session runner publishes the re-declares it collected after awaiting, so after each one it
+/// checks with `is_declared` whether the consumer is still registered. A consumer that claims the
+/// freed slot afterwards is declared with another id, so it does not count. No transport is
+/// needed, so this is fully deterministic.
+#[test]
+fn is_declared_tells_apart_a_consumer_that_took_the_slot_over() {
+    let res: SessionResources = SessionResources::new();
+    let pool: SubscriberPool = SubscriberPool::new();
+
+    block_on_without_runner(async {
+        let (sess, _runner) = Session::new(&res, &pool);
+
+        // With no runner, nothing drains the 5 outgoing messages this test queues
+        let subscriber = Subscriber::declare(sess, "a").await.unwrap();
+        let queryable = Queryable::declare(sess, "q").await.unwrap();
+        let mut old = Vec::new();
+        pool.collect_redeclares(&mut old);
+        assert!(old.iter().all(|redeclare| pool.is_declared(redeclare)));
+
+        drop(subscriber);
+        drop(queryable);
+        assert!(!old.iter().any(|redeclare| pool.is_declared(redeclare)));
+
+        // Same key, in the slot the first subscriber freed
+        let _subscriber = Subscriber::declare(sess, "a").await.unwrap();
+        let mut new = Vec::new();
+        pool.collect_redeclares(&mut new);
+        assert!(new.iter().all(|redeclare| pool.is_declared(redeclare)));
+        assert!(
+            !old.iter().any(|redeclare| pool.is_declared(redeclare)),
+            "a consumer in a reused slot counts as the one undeclared"
+        );
+    });
+}
+
+/// Undeclaring a subscriber or a queryable frees its dispatcher slot, so that it is not
+/// re-declared on a session that opens afterwards. No transport is needed, so this is fully
+/// deterministic.
+#[test]
+fn undeclaring_frees_the_slot_and_the_redeclare() {
+    let res: SessionResources = SessionResources::new();
+    let pool: SubscriberPool = SubscriberPool::new();
+
+    block_on_without_runner(async {
+        let (sess, _runner) = Session::new(&res, &pool);
+
+        // 4 of the 5 outgoing messages the queue holds
+        let subscriber = Subscriber::declare(sess, "a/*").await.unwrap();
+        let queryable = Queryable::declare(sess, "q/x").await.unwrap();
+
+        subscriber.undeclare(sess).await.unwrap();
+        assert_eq!(
+            redeclared(&pool),
+            [("queryable", "q/x".to_string())],
+            "the undeclared subscriber is declared again"
+        );
+
+        queryable.undeclare().await;
+        assert!(
+            redeclared(&pool).is_empty(),
+            "the undeclared queryable is declared again"
+        );
+    });
+}
+
+/// Dropping a subscriber or a queryable when the queue of outgoing messages is full neither waits
+/// for room nor panics, and still frees its dispatcher slot, so that a session that opens
+/// afterwards does not declare it again. Neither does dropping the future of an undeclaration
+/// that waits for room. No transport is needed, so this is fully deterministic.
+#[test]
+fn dropping_with_a_full_outgoing_queue_frees_the_slot() {
+    let res: SessionResources = SessionResources::new();
+    let pool: SubscriberPool = SubscriberPool::new();
+
+    block_on_without_runner(async {
+        let (sess, _runner) = Session::new(&res, &pool);
+
+        // The 5 outgoing messages the queue holds
+        let dropped = Subscriber::declare(sess, "a").await.unwrap();
+        let _b = Subscriber::declare(sess, "b").await.unwrap();
+        let _c = Subscriber::declare(sess, "c").await.unwrap();
+        let _d = Subscriber::declare(sess, "d").await.unwrap();
+        let queryable = Queryable::declare(sess, "q").await.unwrap();
+        let mut old = Vec::new();
+        pool.collect_redeclares(&mut old);
+
+        let undeclared = with_timeout(Duration::from_millis(100), queryable.undeclare()).await;
+        assert!(
+            undeclared.is_err(),
+            "the queue of outgoing messages has room for the undeclaration"
+        );
+        drop(dropped);
+
+        assert_eq!(
+            redeclared(&pool),
+            [
+                ("subscriber", "b".to_string()),
+                ("subscriber", "c".to_string()),
+                ("subscriber", "d".to_string()),
+            ],
+            "a consumer dropped with a full queue is declared again"
+        );
+        let mut still_declared: Vec<_> = old
+            .iter()
+            .filter(|redeclare| pool.is_declared(redeclare))
+            .map(declared)
+            .collect();
+        still_declared.sort();
+        assert_eq!(
+            still_declared,
+            [
+                ("subscriber", "b".to_string()),
+                ("subscriber", "c".to_string()),
+                ("subscriber", "d".to_string()),
+            ],
+            "a consumer dropped with a full queue counts as declared"
+        );
+    });
+}
+
+/// Undeclaring a subscriber on a session other than the one it was declared on would free its
+/// slot on one dispatcher and queue the undeclaration on the other session, so debug builds
+/// reject it. Nothing waits on the outgoing queues, so this cannot hang.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "not declared on")]
+fn undeclaring_on_another_session_panics() {
+    let res: SessionResources = SessionResources::new();
+    let pool: SubscriberPool = SubscriberPool::new();
+    let other_res: SessionResources = SessionResources::new();
+    let other_pool: SubscriberPool = SubscriberPool::new();
+
+    block_on_without_runner(async {
+        let (sess, _runner) = Session::new(&res, &pool);
+        let (other_sess, _other_runner) = Session::new(&other_res, &other_pool);
+
+        let subscriber = Subscriber::declare(sess, "a").await.unwrap();
+        let _ = subscriber.undeclare(other_sess).await;
+    });
+}
+
 /// A single-shot `Get` (`.await`) must not hang forever if no response (or a dropped `Final`) ever
 /// arrives — it bounds its wait with the configured timeout and returns an empty `Ok`. No responder
 /// is registered here, so the get can only complete via the local timeout backstop. No transport is
@@ -222,7 +398,7 @@ fn single_shot_get_times_out_without_a_responder() {
     let res: SessionResources = SessionResources::new();
     let pool: SubscriberPool = SubscriberPool::new();
 
-    block_on(async {
+    block_on_without_runner(async {
         let (sess, _runner) = Session::new(&res, &pool);
 
         let result = Get::new(sess, "nowhere")
@@ -319,3 +495,10 @@ fn subscription_survives_reconnect() {
         }
     });
 }
+
+/// How long a test with no session runner may take
+///
+/// Nothing drains the queue of outgoing messages without a runner, so it holds the first 5 a test
+/// queues, and sending one more waits forever. Each declaration and each undeclaration queues
+/// one, so these tests count them against the capacity of the queue.
+const NO_RUNNER_PATIENCE: Duration = Duration::from_secs(5);

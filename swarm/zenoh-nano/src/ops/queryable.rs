@@ -11,11 +11,13 @@ use zenoh_buffers::ZBuf;
 use zenoh_protocol::core::key_expr::OwnedKeyExpr;
 use zenoh_protocol::core::{Encoding, Reliability, WireExpr};
 use zenoh_protocol::network::declare::QueryableId;
+use zenoh_protocol::network::declare::common::ext::WireExprType;
 use zenoh_protocol::network::declare::queryable::ext::QueryableInfoType;
 use zenoh_protocol::network::ext::EntityGlobalIdType;
 use zenoh_protocol::network::request::ext::{NodeIdType, QoSType as NQoSType};
 use zenoh_protocol::network::{
     Declare, DeclareBody, DeclareQueryable, Mapping, NetworkBody, Response, ResponseFinal,
+    UndeclareQueryable,
 };
 use zenoh_protocol::zenoh::reply::ReplyBody;
 use zenoh_protocol::zenoh::{ConsolidationMode, Err, Put, Reply, ResponseBody};
@@ -47,11 +49,26 @@ pub struct Query {
 }
 
 /// Zenoh Queryable
+///
+/// Dropping it frees its dispatcher slot and undeclares it to the router if the queue of outgoing
+/// messages has room, which it does not wait for. When it has none, the router still routes
+/// queries to it until the transport session ends, and it is not re-declared on the next one.
+/// [`Self::undeclare`] waits for room instead.
+///
+/// The queue outlives the transport session, so an undeclaration queued while disconnected or
+/// around a reconnect can reach the router on a transport session the queryable was not declared
+/// on. The router then logs an `Unknown id` error, which is harmless.
 pub struct Queryable<'a, M: RawMutex = NoopRawMutex> {
     session: Session<'a, M>,
     publisher: DynPublisher<'a, OutgoingMessage>,
     dispatch: &'a dyn Dispatch,
+    /// The id the queryable is declared with
+    qid: QueryableId,
     slot: usize,
+    /// Whether the dispatcher slot is still claimed
+    registered: bool,
+    /// Whether the undeclaration is in the queue of outgoing messages
+    undeclared: bool,
     receiver: DynamicReceiver<'a, Routed>,
     key_expr: OwnedKeyExpr,
 }
@@ -83,7 +100,10 @@ impl<'a, M: RawMutex> Queryable<'a, M> {
             session,
             publisher,
             dispatch,
+            qid,
             slot,
+            registered: true,
+            undeclared: false,
             receiver,
             key_expr,
         })
@@ -199,6 +219,23 @@ impl<'a, M: RawMutex> Queryable<'a, M> {
         self.finish_query(query).await
     }
 
+    /// Undeclares the queryable to the router, which stops routing queries to it, and frees its
+    /// dispatcher slot
+    ///
+    /// Unlike dropping it, this waits for room in the queue of outgoing messages, so the
+    /// undeclaration is sent even when the queue is full. If the future is dropped before that,
+    /// the queryable is undeclared as when it is dropped.
+    pub async fn undeclare(mut self) {
+        debug!("Queryable undeclare on: {}", self.key_expr.as_str());
+
+        // Freed first, so that a transport session opening meanwhile does not leave the queryable
+        // declared
+        self.dispatch.unregister(self.slot);
+        self.registered = false;
+        self.publisher.publish(build_undeclare_msg(self.qid)).await;
+        self.undeclared = true;
+    }
+
     /// Produces a final response without any data being returned
     ///
     /// # Warning
@@ -225,7 +262,26 @@ impl<'a, M: RawMutex> Queryable<'a, M> {
 
 impl<M: RawMutex> Drop for Queryable<'_, M> {
     fn drop(&mut self) {
-        self.dispatch.unregister(self.slot);
+        if self.registered {
+            // Freed first, so that a transport session opening meanwhile does not leave the
+            // queryable declared
+            self.dispatch.unregister(self.slot);
+        }
+        if !self.undeclared {
+            debug!("Queryable undeclare on: {}", self.key_expr.as_str());
+
+            if self
+                .publisher
+                .try_publish(build_undeclare_msg(self.qid))
+                .is_err()
+            {
+                warn!(
+                    "No room to undeclare the queryable on {}: it stays declared until the \
+                     transport session ends",
+                    self.key_expr.as_str()
+                );
+            }
+        }
     }
 }
 
@@ -242,6 +298,23 @@ fn build_declare_msg(qid: QueryableId, key: &str) -> OutgoingMessage {
                 id: qid,
                 wire_expr: WireExpr::empty().with_suffix(key).to_owned(),
                 ext_info: QueryableInfoType::default(),
+            }),
+        }),
+        reliability: Reliability::Reliable,
+    }
+}
+
+/// Builds the `UndeclareQueryable` network message for the queryable `qid`
+pub(crate) fn build_undeclare_msg(qid: QueryableId) -> OutgoingMessage {
+    OutgoingMessage {
+        body: NetworkBody::Declare(Declare {
+            interest_id: None,
+            ext_qos: NQoSType::DECLARE,
+            ext_tstamp: None,
+            ext_nodeid: NodeIdType::DEFAULT,
+            body: DeclareBody::UndeclareQueryable(UndeclareQueryable {
+                id: qid,
+                ext_wire_expr: WireExprType::null(),
             }),
         }),
         reliability: Reliability::Reliable,
