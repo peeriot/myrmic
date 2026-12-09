@@ -195,7 +195,7 @@ const STATUS_FAILED: u8 = 1;
 /// Starts the runtime as a daemon and returns once it is ready. Fails if the daemon reports a
 /// failure or exits without a status, and kills it if it isn't ready within [`STARTUP_TIMEOUT`].
 ///
-/// The daemon's stdio goes to /dev/null, so it reports its status through a pipe this process
+/// The daemon has no terminal to print to, so it reports its status through a pipe this process
 /// waits on.
 fn start_detached(
     ctx: Ctx,
@@ -248,11 +248,11 @@ fn start_detached(
         fork::Fork::Child => {
             drop(reader);
             let status = StatusPipe::install_hook(writer);
-            let result =
-                become_daemon().and_then(|()| run(ctx, pid, swarm, name, zid, Some(&status)));
+            let result = become_daemon(log_dir)
+                .and_then(|()| run(ctx, pid, swarm, name, zid, Some(&status)));
             if let Err(err) = result {
-                // Not returned to main, whose error print would only reach /dev/null; the status
-                // carries it unless the runtime was already ready.
+                // Not returned to main, whose error print only reaches the daemon's stderr file;
+                // the status carries it unless the runtime was already ready.
                 status.send(Err(crate::format_error(&err)));
                 std::process::exit(1);
             }
@@ -295,8 +295,9 @@ type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static>;
 
 /// The daemon's end of the readiness pipe, which carries one status to the starting process.
 ///
-/// Until that status is sent, a panic hook sends the panic as a failure, since the daemon's stderr
-/// is /dev/null, and ends the daemon: a runtime that panicked while starting is not one to keep.
+/// Until that status is sent, a panic hook sends the panic as a failure, since the starting
+/// process does not read the daemon's stderr file, and ends the daemon: a runtime that panicked
+/// while starting is not one to keep.
 struct StatusPipe {
     writer: Arc<Mutex<Option<std::io::PipeWriter>>>,
     previous_hook: Mutex<Option<PanicHook>>,
@@ -359,16 +360,47 @@ fn send_status(writer: &Mutex<Option<std::io::PipeWriter>>, status: Result<(), S
 /// terminal (SIGHUP) or Ctrl+C there no longer reaches the runtime. That makes the child a session
 /// leader, which would acquire a controlling terminal again by opening a terminal device (a serial
 /// port, say); the second fork's child is not a session leader, so it can't.
-fn become_daemon() -> anyhow::Result<()> {
+///
+/// stderr goes to [`STDERR_FILE`] in `log_dir`: what the runtime cannot log itself ends up there,
+/// a panic once the runtime is ready, a stack overflow or an abort, say.
+fn become_daemon(log_dir: &Path) -> anyhow::Result<()> {
     fork::setsid().context("unable to start a new session")?;
     fork::chdir().context("unable to change to the root directory")?;
     fork::redirect_stdio().context("unable to redirect stdio to /dev/null")?;
+    redirect_stderr(&log_dir.join(STDERR_FILE))?;
 
     match fork::fork().context("unable to fork the daemon")? {
-        // stdio already goes to /dev/null, so exiting flushes nothing anywhere
+        // stdio already goes to /dev/null or the stderr file, so exiting flushes nothing anywhere
         fork::Fork::Parent(_) => std::process::exit(0),
         fork::Fork::Child => Ok(()),
     }
+}
+
+/// The file in a detached runtime's log directory its stderr goes to. Not a `*.log`:
+/// `myrmic runtimes logs` shows the newest of those, which would be this one after a crash.
+const STDERR_FILE: &str = "stderr.txt";
+
+/// Points stderr at `path`, appended to, so a restart keeps what the previous run left there.
+fn redirect_stderr(path: &Path) -> anyhow::Result<()> {
+    use std::os::fd::AsRawFd as _;
+
+    let dir = path
+        .parent()
+        .expect("the file is joined onto the log directory");
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("unable to create the log directory {}", dir.display()))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("unable to open {}", path.display()))?;
+    // SAFETY: both are open file descriptors; dup2 only replaces what fd 2 refers to.
+    if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("unable to redirect stderr to {}", path.display()));
+    }
+    // `file` closes its own descriptor; fd 2 stays open on the file
+    Ok(())
 }
 
 /// Runs the runtime until a shutdown signal. `status` is the daemon's status pipe of a detached
@@ -430,7 +462,7 @@ async fn serve(
         result = &mut shutdown => result,
         err = spawned.plugin_failure() => {
             let err = err.context(format!("runtime {name:?} stopped"));
-            // a detached runtime's stderr is /dev/null and its status was sent as ready
+            // a detached runtime's stderr is a file nobody reads and its status was sent as ready
             tracing::error!("{}", crate::format_error(&err));
             Err(err)
         }
