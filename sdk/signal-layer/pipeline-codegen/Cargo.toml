@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 pipeline-backend-api = { workspace = true }
+signal-layer-types = { workspace = true }
 anyhow       = { workspace = true }
 prettyplease = "0.2"
 proc-macro2  = { workspace = true }

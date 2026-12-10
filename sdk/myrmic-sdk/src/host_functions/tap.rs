@@ -243,7 +243,7 @@ impl Tap {
         &self,
     ) -> ApiResult<Option<(u64, T)>> {
         self.check_type::<T>()?;
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; TYPED_SCRATCH_LEN];
         match self.read_retained(&mut buf)? {
             None => Ok(None),
             Some((n, ts)) => {
@@ -285,13 +285,21 @@ impl Tap {
         &self,
     ) -> ApiResult<Option<T>> {
         self.check_type::<T>()?;
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; TYPED_SCRATCH_LEN];
         match self.take_event(&mut buf)? {
             None => Ok(None),
             Some(n) => Ok(Some(decode_strict::<T>(&buf[..n])?)),
         }
     }
 }
+
+/// Size of the scratch buffer behind the typed reads.
+const TYPED_SCRATCH_LEN: usize = 64;
+
+const _: () = assert!(
+    crate::signal_layer::HealthEvent::MAX_ENCODED_LEN <= TYPED_SCRATCH_LEN,
+    "a health event with the longest source id must fit a typed read"
+);
 
 /// Postcard decode that refuses trailing bytes: a payload with a remainder
 /// was produced for a different type whose prefix happened to parse.

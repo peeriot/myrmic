@@ -3,6 +3,8 @@
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::quote;
 
+use signal_layer_types::HEALTH_TAP_PREFIX;
+
 use crate::pipeline::{Outlet, PipelineFile, TapStreamKind};
 
 pub(crate) fn snake_ident(s: &str) -> Ident {
@@ -26,6 +28,20 @@ pub(crate) fn pascal_case(s: &str) -> String {
 pub(crate) fn tap_static_ident(name: &str) -> Ident {
     let upper = name.to_uppercase().replace('-', "_");
     Ident::new(&format!("TAP_{upper}"), Span::call_site())
+}
+
+/// The static behind the retained health tap of source `source_id`.
+pub(crate) fn health_static_ident(source_id: &str) -> Ident {
+    let upper = source_id.to_uppercase().replace('-', "_");
+    Ident::new(
+        &format!("TAP__SIGNAL_LAYER_HEALTH_{upper}"),
+        Span::call_site(),
+    )
+}
+
+/// The name of the retained health tap of source `source_id`.
+pub(crate) fn health_tap_name(source_id: &str) -> String {
+    format!("{HEALTH_TAP_PREFIX}{source_id}")
 }
 
 pub(crate) fn bus_static_ident(bus_id: &str) -> Ident {

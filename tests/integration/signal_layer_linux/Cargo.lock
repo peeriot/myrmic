@@ -2131,6 +2131,7 @@ dependencies = [
 name = "myrmic-signal-layer-types"
 version = "0.7.1"
 dependencies = [
+ "heapless",
  "postcard",
  "serde",
 ]
@@ -3429,6 +3430,7 @@ dependencies = [
 name = "signal-layer-linux-e2e"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "moving-average",
  "myrmic-signal-layer-types",
  "postcard",

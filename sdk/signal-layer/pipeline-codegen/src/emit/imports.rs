@@ -13,7 +13,7 @@ pub(crate) fn emit_common_imports(backend: &dyn ChipBackend) -> TokenStream {
 
         use signal_layer_core::{
             ProcessingStep, EventSlot, Metric, OutletEntry, OutletRegistry, RetainedSlot, Signal,
-            SlotEntry, TapError, TapRegistry, Timestamp,
+            SlotEntry, SourceHealth, TapError, TapRegistry, Timestamp,
         };
         use signal_layer_types::{DriverHealth, HealthEvent};
         #runtime_imports
