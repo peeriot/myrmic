@@ -12,6 +12,7 @@ anyhow = { workspace = true }
 bollard = { workspace = true }
 bytes = { workspace = true }
 config = { workspace = true }
+rand = { workspace = true }
 rumqttc = { workspace = true }
 rumqttd = { workspace = true }
 cell-protocol = { workspace = true, default-features = true }

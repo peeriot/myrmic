@@ -179,6 +179,11 @@
 //! the check only prints its failure: the test won't return, and a panic during a panic would
 //! abort the test process.
 //!
+//! The overlay can count a runtime as reached while zenoh doesn't reach it yet: one that moved to
+//! another address (or whose link went silent otherwise) keeps its dead link until the link's
+//! lease runs out, and dials the session's side again only at its next scout. So a check that
+//! fails is retried until that time has passed, and the last failure counts.
+//!
 //! A runtime the swarm's session doesn't reach, by the overlay's record, can't answer, so it isn't
 //! checked: that is the same rule by which the swarm's connectivity check doesn't expect it to
 //! answer. A runtime a transition stopped isn't checked either, whatever the transition was: e.g.
