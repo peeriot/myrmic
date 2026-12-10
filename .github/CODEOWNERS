@@ -1,57 +1,58 @@
 # Reviewers
 # ---
-# /                                                             @Jezza @Bergmann89
+# /                                                             @Bergmann89
 
 # /doc/                                                         @azziti @cviolbarbosa
 
-# /swarm/                                                       @Jezza
-# /swarm/introspection-client/                                  @Jezza @Bergmann89
-# /swarm/myrmic-build/                                          @Jezza @Lakier15
-# /swarm/myrmic-cli/                                            @Jezza @hhornbacher
-# /swarm/myrmic-flash/                                          @Lakier15 @Jezza
-# /swarm/myrmic-tags/                                           @Lakier15 @Jezza
+# /swarm/                                                       @Bergmann89
+# /swarm/introspection-client/                                  @Bergmann89
+# /swarm/myrmic-build/                                          @Bergmann89 @Lakier15
+# /swarm/myrmic-cli/                                            @Bergmann89 @hhornbacher
+# /swarm/myrmic-flash/                                          @Lakier15 @Bergmann89
+# /swarm/myrmic-tags/                                           @Lakier15 @Bergmann89
 # /swarm/signal-layer/                                          @hhornbacher
-# /swarm/sorg-client/                                           @KnorrFG @Jezza
-# /swarm/sorg-execution/                                        @Jezza
-# /swarm/sorg-execution/tests/                                  @hhornbacher @KnorrFG @Jezza
-# /swarm/sorg-orchestration/                                    @Jezza @KnorrFG
-# /swarm/sorg-tests/                                            @Jezza @Bergmann89 @KnorrFG
-# /swarm/swarm-cli/                                             @Jezza @Bergmann89
-# /swarm/test-framework/                                        @KnorrFG @Jezza
-# /swarm/tutorials/                                             @Bergmann89 @Lakier15 @Jezza
-# /swarm/zenoh-nano/                                            @Lakier15 @Jezza
-# /swarm/zenoh-traits/                                          @Lakier15 @Jezza
+# /swarm/sorg-client/                                           @KnorrFG @Bergmann89
+# /swarm/sorg-execution/                                        @Bergmann89
+# /swarm/sorg-execution/tests/                                  @hhornbacher @KnorrFG @Bergmann89
+# /swarm/sorg-orchestration/                                    @Bergmann89 @KnorrFG
+# /swarm/sorg-tests/                                            @Bergmann89 @KnorrFG
+# /swarm/swarm-cli/                                             @Bergmann89
+# /swarm/test-fixtures/                                         @KnorrFG @Bergmann89
+# /swarm/test-framework/                                        @KnorrFG @Bergmann89
+# /swarm/tutorials/                                             @Bergmann89 @Lakier15
+# /swarm/zenoh-nano/                                            @Lakier15 @Bergmann89
+# /swarm/zenoh-traits/                                          @Lakier15 @Bergmann89
 
-# /sdk/myrmic-common/                                           @Jezza @Bergmann89 @Lakier15
-# /sdk/myrmic-sdk/                                              @Jezza @Lakier15
-# /sdk/myrmic-sdk-macros/                                       @Jezza @Bergmann89
+# /sdk/myrmic-common/                                           @Bergmann89 @Lakier15
+# /sdk/myrmic-sdk/                                              @Bergmann89 @Lakier15
+# /sdk/myrmic-sdk-macros/                                       @Bergmann89
 # /sdk/signal-layer/                                            @hhornbacher
-# /sdk/tools/                                                   @Lakier15 @KnorrFG @Jezza
+# /sdk/tools/                                                   @Lakier15 @KnorrFG @Bergmann89
 # /signal-modules/                                              @hhornbacher
 # /signal-modules/drivers/lsm6dso32/                            @Lakier15 @hhornbacher
 
-# /embedded/                                                    @Lakier15 @Jezza @hhornbacher
-# /embedded/esp-hal/crates/cell-db-service/                     @Jezza @Lakier15
-# /embedded/esp-hal/crates/esp-common/                          @Jezza @hhornbacher
-# /embedded/esp-hal/crates/esp-firmware/                        @Jezza @hhornbacher
-# /embedded/esp-hal/crates/esp-firmware-build/                  @Jezza @hhornbacher
-# /embedded/esp-hal/crates/esp-firmware-macros/                 @Jezza
+# /embedded/                                                    @Lakier15 @Bergmann89 @hhornbacher
+# /embedded/esp-hal/crates/cell-db-service/                     @Bergmann89 @Lakier15
+# /embedded/esp-hal/crates/esp-common/                          @Bergmann89 @hhornbacher
+# /embedded/esp-hal/crates/esp-firmware/                        @Bergmann89 @hhornbacher
+# /embedded/esp-hal/crates/esp-firmware-build/                  @Bergmann89 @hhornbacher
+# /embedded/esp-hal/crates/esp-firmware-macros/                 @Bergmann89
 # /embedded/esp-hal/crates/esp-heap/                            @hhornbacher
 # /embedded/esp-hal/crates/esp-mmu/                             @Lakier15
 # /embedded/esp-hal/crates/esp-mmu-consts/                      @Lakier15
 # /embedded/esp-hal/crates/esp-watchdog/                        @hhornbacher
-# /embedded/esp-hal/crates/wasm-runtime/                        @Lakier15 @Jezza
+# /embedded/esp-hal/crates/wasm-runtime/                        @Lakier15 @Bergmann89
 # /embedded/esp-hal/crates/wasm-runtime-macros/                 @Lakier15
 # /embedded/esp-hal/crates/wasm-storage/                        @Lakier15
-# /embedded/esp-hal/firmware-examples/                          @Jezza
-# /embedded/esp-hal/modem-esp32/                                @hhornbacher @Lakier15  @Jezza
+# /embedded/esp-hal/firmware-examples/                          @Bergmann89
+# /embedded/esp-hal/modem-esp32/                                @hhornbacher @Lakier15  @Bergmann89
 # /embedded/esp-hal/signal-layer/                               @hhornbacher
 
-# /examples/                                                    @Jezza @Lakier15 @hhornbacher
+# /examples/                                                    @Bergmann89 @Lakier15 @hhornbacher
 # /examples/greenhouse/                                         @azziti
 # /examples/site-control/                                       @azziti
 
-# /tests/                                                       @Lakier15 @hhornbacher @Jezza
+# /tests/                                                       @Lakier15 @hhornbacher @Bergmann89
 # /tests/integration/                                           @Lakier15 @hhornbacher
 
 # /.github/CODEOWNERS      @peeriot/devops-maintainers @Bergmann89

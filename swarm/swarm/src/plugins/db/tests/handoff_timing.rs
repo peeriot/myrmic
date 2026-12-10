@@ -25,6 +25,7 @@ use cell_protocol::replication::{
 use db_client::v1::Client;
 use db_commons::models::locate::HolderState;
 use db_commons::models::{self, NodeId, Scope, Subject, Version, rendezvous_hash};
+use test_framework::assert_eventually;
 
 const PROBE_EVERY: Duration = Duration::from_millis(50);
 const RUN_CAP: Duration = Duration::from_mins(10);
@@ -249,54 +250,50 @@ async fn probe(replica: db_client::replica_v1::Client, scope: Scope, tx: flume::
 /// when the routed draw picks that node. Placement can't be forced, so a
 /// begin landing elsewhere is rolled back and retried.
 async fn write_entry_on(client: &Client, node: NodeId, entry: &ReplicaEntry) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-
-    loop {
-        let tx = client
-            .send(models::tx_begin::Request {
-                constraint: models::tx_begin::Constraint::Routed(replication_scope()),
-                ..Default::default()
-            })
-            .await
-            .expect("send failed")
-            .expect("tx begin failed");
-
-        if tx.id.2 == node {
-            client
-                .send(models::tb_insert::Request {
-                    id: tx.id,
-                    op: models::tb_insert::Op {
-                        scope: replication_scope(),
-                        table: REPLICATION_TABLE.into(),
-                        eid: Some(entry.key().into_bytes()),
-                        value: postcard::to_allocvec(entry).expect("entry should serialise"),
-                    },
+    assert_eventually!(
+        Duration::from_secs(30),
+        {
+            let tx = client
+                .send(models::tx_begin::Request {
+                    constraint: models::tx_begin::Constraint::Routed(replication_scope()),
+                    ..Default::default()
                 })
                 .await
                 .expect("send failed")
-                .expect("insert failed");
+                .expect("tx begin failed");
 
-            client
-                .send(models::tx_commit::Request { id: tx.id })
-                .await
-                .expect("send failed")
-                .expect("commit failed");
+            let landed = tx.id.2 == node;
+            if landed {
+                client
+                    .send(models::tb_insert::Request {
+                        id: tx.id,
+                        op: models::tb_insert::Op {
+                            scope: replication_scope(),
+                            table: REPLICATION_TABLE.into(),
+                            eid: Some(entry.key().into_bytes()),
+                            value: postcard::to_allocvec(entry).expect("entry should serialise"),
+                        },
+                    })
+                    .await
+                    .expect("send failed")
+                    .expect("insert failed");
 
-            return;
-        }
-
-        client
-            .send(models::tx_rollback::Request { id: tx.id })
-            .await
-            .expect("send failed")
-            .expect("rollback failed");
-
-        assert!(
-            Instant::now() < deadline,
-            "the replication entry never landed on the source"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+                client
+                    .send(models::tx_commit::Request { id: tx.id })
+                    .await
+                    .expect("send failed")
+                    .expect("commit failed");
+            } else {
+                client
+                    .send(models::tx_rollback::Request { id: tx.id })
+                    .await
+                    .expect("send failed")
+                    .expect("rollback failed");
+            }
+            landed
+        },
+        "the replication entry never landed on the source"
+    );
 }
 
 /// When `session` hears a replication-table event: what the membership

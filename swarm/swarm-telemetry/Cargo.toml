@@ -49,6 +49,7 @@ tonic = { workspace = true, features = ["transport"] }
 zenoh = { workspace = true, default-features = true, features = ["unstable", "internal"] }
 swarm = { workspace = true, features = ["plugin-embedded-log"] }
 swarm-telemetry-embedded = { workspace = true }
+test-framework = { workspace = true }
 heapless = { workspace = true }
 
 [lints]

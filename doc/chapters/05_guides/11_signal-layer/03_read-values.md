@@ -146,10 +146,10 @@ you last drained it.
 None of these is an error, and all three are ordinary. An `Err` is different: it means the read
 itself could not be served.
 
-If you need to know *why* a value is missing, read the health tap. Every pipeline with at least
-one source publishes `_signal_layer_health` as an event tap carrying which source changed state
-and what it changed to, so a cell can tell "the sensor is down" from "the sensor has not
-reported yet".
+If you need to know *why* a value is missing, read the source's health. Every source has a
+retained tap `_signal_layer_health.<source id>` holding its current state, so a cell can tell
+"the sensor is down" from "the sensor has not reported yet", and the event tap
+`_signal_layer_health` carries every change.
 
 ## Timestamps are not a clock
 

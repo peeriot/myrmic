@@ -130,7 +130,7 @@ fn set(fact: u8, up: bool) {
 /// Applies `change` to the state and publishes the rung it now reaches.
 fn update(change: impl Fn(u8) -> u8) {
     let previous = STATE
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
             Some(change(state))
         })
         .unwrap_or_else(|state| state);

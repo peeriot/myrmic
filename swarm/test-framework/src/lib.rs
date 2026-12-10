@@ -6,16 +6,15 @@
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World,
-//!     overlay::Overlay,
+//!     overlay::MulticastGroup,
 //!     start_runtimes,
 //!     swarm::{Swarm, rt::Stopped},
 //! };
 //!
-//! #[tokio::test(flavor = "multi_thread")]
+//! #[test_framework::test] // a tokio test that also reports the swarm's plugin checks
 //! async fn a_killed_runtime_comes_back() -> anyhow::Result<()> {
 //!     // only the test's machine, and a multicast group that no other test uses
-//!     let group = Overlay::new(&World::local()).new_multicast_group();
+//!     let group = MulticastGroup::new_local();
 //!     let swarm = Swarm::new(&group).await;
 //!     // two runtimes on the test's machine, started with `myrmic runtimes start`
 //!     let a = swarm.add(swarm.get_myrmic().runtime());
@@ -32,7 +31,8 @@
 //! ```
 //!
 //! Tests clean up after themselves, also when they fail: dropping the handle of a running runtime
-//! deletes the runtime, and dropping a deployed cell deletes the cell.
+//! deletes the runtime, and dropping a deployed cell deletes the cell. Before the delete, the
+//! swarm checks that the runtime's plugins still answer ([`test`]).
 //!
 //! Tests can run in parallel without disturbing each other. Each test uses a multicast group of its
 //! own, and each CLI on the test's machine keeps its state in directories of its own.
@@ -109,6 +109,12 @@
 //! the runtimes the overlay links it to. So a test can rely on its setup being the one it
 //! described.
 //!
+//! When a test drops a running runtime of the swarm, the swarm first checks that the runtime's
+//! plugins still answer, so a plugin that died or hangs fails the test even if the test never asks
+//! it anything. The check reports its failures through the test attribute [`test`], which every
+//! test that runs a swarm uses instead of `#[tokio::test]`; code other than a test runs the swarm
+//! in [`run_checked`].
+//!
 //! A running runtime of the swarm dereferences to the handle of its own kind, so a test calls that
 //! kind's methods directly (`a.pause()`). To stop the runtime in a way only its kind supports, a
 //! test uses [`swarm::Rt::stop_with`].
@@ -162,7 +168,9 @@
 //! Faults that act on a host's network, disk or clock need the runtimes in docker containers. A
 //! docker network ([`host_set::Docker`]) creates the containers. The swarm is best attached
 //! through a router on a container of its own ([`host::Router`]), so that faults on the runtimes'
-//! hosts never cut the test off from the swarm.
+//! hosts never cut the test off from the swarm. The router has to outlive the running runtimes:
+//! dropping them checks their plugins through it (see [the swarm](#the-swarm)). As locals, it is
+//! declared first, as below; in a struct, it comes after the runtimes.
 //!
 //! ```ignore
 //! use test_framework::{docker, host_set, overlay::Overlay, start_runtimes, swarm::Swarm, world};
@@ -222,6 +230,11 @@
 //!   bridge.
 //! - [`docker`] holds the docker images, containers and networks behind [`host::Docker`] and
 //!   [`host_set::Docker`].
+//! - [`setup`] has ready-made setups that many tests share, e.g. a swarm of one in-process node.
+//! - [`swarm::SorgExt`] shortens what tests do through a swarm's sorg client: deploy, send and
+//!   subscribe by name.
+//! - [`enable_test_logging`] shows the test process's own log events, in-process nodes' included,
+//!   in the test's output, filtered.
 
 pub mod binary;
 pub mod docker;
@@ -229,12 +242,126 @@ pub mod host;
 pub mod in_process;
 pub mod myrmic;
 pub mod overlay;
+pub mod setup;
 pub mod swarm;
 pub mod wait;
 mod world;
 
 pub use wait::{wait_for, wait_until};
+
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+
+/// The environment variable naming a directory that keeps the logs of a test's processes after the
+/// test, e.g. for CI to upload when a run fails: each CLI runtime's and router's, on their hosts,
+/// and the test process's own ([`enable_test_logging`]). They go into `<dir>/<test binary>/<test>/`,
+/// named after the test as nextest gives it (`NEXTEST_BINARY_ID`, `NEXTEST_TEST_NAME`), so it
+/// needs the tests run by nextest. Each `::` in those names is a directory level, e.g.
+/// `e2e-tests/docker/cells_are_placed_on_every_runtime`: CI artifacts take no `:` in their paths.
+/// In there, each runtime and router logs into a directory of its own, and the test process into
+/// `test.log`.
+/// Unset, a runtime logs into a temporary directory that goes with its handle, a router into the
+/// test's output, and the test process only into the test's output.
+///
+/// The hosts of the docker backend reach the directory only if it is one of
+/// [`crate::world::host_set::CONTAINER_SHARED_DIRS`]. An SSH host's logs stay on the host, in the
+/// directory of that path there.
+pub const KEPT_LOGS_DIR: &str = "MYRMIC_TEST_LOG_DIR";
+
+/// [`ZENOH_LINK_LOG_FILTER`] as a literal, which `concat!` takes into [`MYRMIC_LOG_FILTER`]
+macro_rules! zenoh_link_log_filter {
+    () => {
+        "zenoh=warn,zenoh::net::runtime::interface_monitor=debug,\
+        zenoh::net::runtime::orchestrator=trace,zenoh::net::protocol::gossip=trace,\
+        zenoh_transport::unicast::manager=debug,zenoh_transport::unicast::universal::transport=debug"
+    };
+}
+
+/// The log filter of a test's processes: Myrmic's own crates at `debug`, the other crates at
+/// `info` but for a few noisy ones, which are off, and how zenoh links the process
+/// ([`ZENOH_LINK_LOG_FILTER`]). A failed test's logs then show what the runtimes decided and why,
+/// and how their sessions found each other. A CLI runtime logs with it unless its test gives it a
+/// filter of its own ([`myrmic::StoppedRt::telemetry`]).
+pub const MYRMIC_LOG_FILTER: &str = concat!(
+    "info,swarm=debug,sorg_orchestration=debug,sorg_execution=debug,sorg_common=debug,\
+    cell_mailbox=debug,cell_protocol=debug,db=debug,db_client=debug,h2=warn,wasmtime=off,\
+    cranelift_codegen=off,swarm_telemetry=off,opentelemetry_sdk=off,hyper_util=off,rustls=off,",
+    zenoh_link_log_filter!()
+);
+
+/// The log filter for how zenoh links a process to its peers: the interfaces it scouts on, every
+/// scout and hello it receives with its sender, the peers it learns of from another peer's gossip,
+/// and its transports opening and closing. It shows how a process reached a peer, also one of
+/// another test's swarm. The rest of zenoh logs its warnings and errors, e.g. why it couldn't
+/// listen. Routers log with it ([`host::Router`]).
+pub const ZENOH_LINK_LOG_FILTER: &str = zenoh_link_log_filter!();
+
+/// Show the test process's log events in the test's output, filtered by `filter` (an env filter,
+/// e.g. `"info"` or `"my_crate=debug"`): the test's own, and those of in-process nodes. With
+/// [`KEPT_LOGS_DIR`] set, they also go into the test's `test.log` there, one JSON object per line
+/// as the runtimes log them. Call it before the first in-process node starts, which otherwise
+/// installs an unfiltered subscriber. Once a subscriber is installed, e.g. by an earlier test in
+/// the same process, later calls change nothing.
+pub fn enable_test_logging(filter: &str) {
+    let kept_log = get_kept_logs_dir().map(|dir| {
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|err| panic!("failed to create {}: {err}", dir.display()));
+        let path = dir.join("test.log");
+        // appended: a test nextest retries runs again in a new process, and the earlier
+        // attempt's lines stay
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap_or_else(|err| panic!("failed to open {}: {err}", path.display()));
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_thread_ids(true)
+            .with_current_span(true)
+            .with_span_list(true)
+            .with_file(true)
+            .with_line_number(true)
+            .flatten_event(true)
+            .with_writer(std::sync::Arc::new(file))
+    });
+    if let Err(err) = tracing_subscriber::registry()
+        .with(tracing_subscriber::EnvFilter::new(filter))
+        .with(tracing_subscriber::fmt::layer().with_test_writer())
+        .with(kept_log)
+        .try_init()
+    {
+        // the only reason a test should meet: a subscriber is installed already, and it stays
+        assert!(
+            swarm_telemetry::TelemetryConfig::has_global(),
+            "failed to install a tracing subscriber for the test: {err}"
+        );
+    }
+}
 pub use world::*;
+
+/// The directory that keeps the current test's logs: the test's directory in the one
+/// [`KEPT_LOGS_DIR`] names, if it names one. On every host the same path, e.g. for a setup that
+/// fetches what its SSH hosts kept there.
+pub fn get_kept_logs_dir() -> Option<std::path::PathBuf> {
+    match std::env::var(KEPT_LOGS_DIR) {
+        Ok(kept) => {
+            let binary = get_nextest_var("NEXTEST_BINARY_ID");
+            let test = get_nextest_var("NEXTEST_TEST_NAME");
+            let mut dir = std::path::PathBuf::from(kept);
+            dir.extend(binary.split("::").chain(test.split("::")));
+            Some(dir)
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => panic!("invalid ${KEPT_LOGS_DIR}: {err}"),
+    }
+}
+
+/// The variable `name` that nextest gives each test it runs. Panics without it: [`KEPT_LOGS_DIR`]
+/// is for runs of nextest.
+fn get_nextest_var(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|err| {
+        panic!("${KEPT_LOGS_DIR} needs the tests run by nextest, which sets ${name}: {err}")
+    })
+}
 
 /// Run the cleanup `command` of the drop guard `guard`. A failure is reported, not raised, because
 /// a panic during unwinding aborts the process and hides the original panic.
@@ -253,6 +380,60 @@ fn run_cleanup(guard: &str, mut command: std::process::Command) {
 /// for [`start_runtimes!`], which expands to `futures::join!` in the caller's crate
 #[doc(hidden)]
 pub use futures as __futures;
+
+/// Mark an `async fn` without arguments that returns `anyhow::Result<()>` as a test, which runs on
+/// a multi-threaded tokio runtime, like `#[tokio::test(flavor = "multi_thread")]`. It takes one
+/// optional argument, `worker_threads = N`.
+///
+/// Every test that runs a [`swarm::Swarm`] uses it, because the swarm's plugin checks need it: it
+/// runs the test in [`run_checked`], and reports what the checks found when the test has returned.
+/// A test that failed with an error fails with that error, and the checks' failures are printed.
+/// A test that passed fails with the checks' failures.
+///
+/// Put it above other test attributes, e.g. `#[allure_test]`: it hands them the test as
+/// `#[tokio::test]` would, so the checks' failures happen inside what they record.
+pub use test_framework_macros::test;
+
+tokio::task_local! {
+    /// The failures of the plugin checks while [`run_checked`] runs. Set exactly while it runs, so
+    /// the checks also know whether they run in it.
+    static CHECK_FAILURES: std::cell::RefCell<Vec<String>>;
+}
+
+/// Run `work`, which drops running runtimes of a [`swarm::Swarm`], and return its output with
+/// the failures of the plugin checks those drops ran (see
+/// [`swarm::rt`'s design notes](swarm::rt#checking-the-plugins-on-drop)). Dropping a running
+/// runtime of a swarm anywhere else panics, also in a task that `work` spawns: the checks report
+/// their failures here, so that they don't hide the error `work` may end with.
+///
+/// A test runs in it through [`test`]. Other code that runs a swarm, e.g. a benchmark, calls it
+/// itself, within the task that drops the runtimes.
+pub async fn run_checked<T>(work: impl Future<Output = T>) -> (T, Vec<String>) {
+    CHECK_FAILURES
+        .scope(std::cell::RefCell::new(vec![]), async {
+            let output = work.await;
+            (output, CHECK_FAILURES.with(std::cell::RefCell::take))
+        })
+        .await
+}
+
+/// The outcome of a test of [`test`] that ended with `result`, while the plugin checks found
+/// `failures`.
+#[doc(hidden)]
+pub fn __get_test_outcome(result: anyhow::Result<()>, failures: &[String]) -> anyhow::Result<()> {
+    if failures.is_empty() {
+        result
+    } else {
+        let failures = failures.join("\n");
+        match result {
+            Ok(()) => Err(anyhow::anyhow!(failures)),
+            Err(err) => {
+                eprintln!("{failures}");
+                Err(err)
+            }
+        }
+    }
+}
 
 /// Resolve a binary by name, built for the host or for a target triple, in the target directory
 /// of the workspace test-framework is built in (see [`binary::resolve`]).

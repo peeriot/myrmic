@@ -1,7 +1,7 @@
 #![allow(unused_imports, dead_code, unused_variables)]
 use signal_layer_core::{
     ProcessingStep, EventSlot, Metric, OutletEntry, OutletRegistry, RetainedSlot, Signal,
-    SlotEntry, TapError, TapRegistry, Timestamp,
+    SlotEntry, SourceHealth, TapError, TapRegistry, Timestamp,
 };
 use signal_layer_types::{DriverHealth, HealthEvent};
 use tokio::time::{interval, Duration};
@@ -11,6 +11,7 @@ use tokio_stream::{StreamExt as _, wrappers::IntervalStream};
 type Spawner = ();
 use linux_i2c_shim::{LinuxI2cdev, SharedI2c};
 pub static TAP__SIGNAL_LAYER_HEALTH: EventSlot<HealthEvent> = EventSlot::new();
+pub static TAP__SIGNAL_LAYER_HEALTH_PROBE1: RetainedSlot<DriverHealth> = RetainedSlot::new();
 pub static TAP_VALUE: RetainedSlot<f32, Metric> = RetainedSlot::new();
 pub struct BoardPeripherals {
     pub spi0: linux_spi_shim::SharedSpiBus<linux_spi_shim::LinuxSpidev>,
@@ -72,7 +73,13 @@ async fn probe1_task(
             irq: Some(irq),
         },
     );
-    let mut health = DriverHealth::Up;
+    let mut health = SourceHealth::new(
+            "probe1",
+            &TAP__SIGNAL_LAYER_HEALTH,
+            &TAP__SIGNAL_LAYER_HEALTH_PROBE1,
+            Timestamp(signal_layer_linux_rt::time::now_millis()),
+        )
+        .expect("source id fits a health event");
     let mut ready = false;
     let mut ticker = IntervalStream::new(interval(Duration::from_millis(1000u64)));
     loop {
@@ -81,13 +88,11 @@ async fn probe1_task(
             match driver.init(&mut bus).await {
                 Ok(()) => ready = true,
                 Err(_e) => {
-                    if health != DriverHealth::Down {
-                        health = DriverHealth::Down;
-                        TAP__SIGNAL_LAYER_HEALTH
-                            .emit(HealthEvent {
-                                source: 0u8,
-                                state: DriverHealth::Down,
-                            });
+                    if health
+                        .init_failed(
+                            Timestamp(signal_layer_linux_rt::time::now_millis()),
+                        )
+                    {
                         log::error!("[{}] init failed — sensor Down", "probe1");
                     }
                     continue;
@@ -96,28 +101,18 @@ async fn probe1_task(
         }
         match driver.sample(&mut bus).await {
             Ok(readings) => {
-                if health != DriverHealth::Up {
-                    health = DriverHealth::Up;
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 0u8,
-                            state: DriverHealth::Up,
-                        });
-                    log::info!("[{}] recovered — sensor Up", "probe1");
-                }
                 let ts = Timestamp(signal_layer_linux_rt::time::now_millis());
+                if health.sample_ok(ts) {
+                    log::info!("[{}] sample ok — sensor Up", "probe1");
+                }
                 TAP_VALUE.update(ts, readings.value);
             }
             Err(_e) => {
                 ready = false;
-                if health == DriverHealth::Up {
-                    health = DriverHealth::Degraded;
+                if health
+                    .sample_failed(Timestamp(signal_layer_linux_rt::time::now_millis()))
+                {
                     TAP_VALUE.clear();
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 0u8,
-                            state: DriverHealth::Degraded,
-                        });
                     log::warn!("[{}] sample error — sensor Degraded", "probe1");
                 }
             }
@@ -138,6 +133,11 @@ pub fn spawn_sources(spawner: &Spawner, peripherals: BoardPeripherals) {
 pub fn register_taps(registry: &mut TapRegistry) -> Result<(), TapError> {
     registry
         .register("_signal_layer_health", SlotEntry::event(&TAP__SIGNAL_LAYER_HEALTH))?;
+    registry
+        .register(
+            "_signal_layer_health.probe1",
+            SlotEntry::retained(&TAP__SIGNAL_LAYER_HEALTH_PROBE1),
+        )?;
     registry.register("value", SlotEntry::retained(&TAP_VALUE))?;
     Ok(())
 }

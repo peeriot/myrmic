@@ -4,12 +4,14 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::CapabilityTag;
 
 const DEFAULT_INIT_TIMEOUT: Duration = Duration::from_secs(10); // same as zenoh's default
-const DEFAULT_FUEL: u64 = u64::MAX;
+const DEFAULT_FUEL: u64 = 1_000_000_000;
+const DEFAULT_CELL_MEMORY: u64 = 16 * 1024 * 1024;
 // Tried at 1_000_000 on 2026-09-01 (a2213793) chasing the ~1.4-7ms dispatch
 // wall around 13µs handlers, on the theory that yields every ~1000 operators
 // cost a run-queue turn each. Run 33463140540 came back identical to the
@@ -30,12 +32,17 @@ const DEFAULT_EVENT_BUFFER_SIZE: usize = 10;
 
 /// The exec plugin's configuration, as the `execution` section of a runtime's config file has
 /// it: a field the file leaves out takes its default. The durations are kept in the file's units
-/// (seconds, milliseconds), which their getters and setters convert.
+/// (seconds, milliseconds), which their getters and setters convert. A default above its maximum
+/// is rejected on every way in, so deserializing checks the limits too.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, remote = "Self")]
 pub struct Config {
     name: Option<String>,
+    #[serde(alias = "max_fuel_per_handler")]
     runner_fuel: Option<u64>,
+    runner_fuel_max: Option<u64>,
+    cell_memory: Option<u64>,
+    cell_memory_max: Option<u64>,
     fuel_yield_interval: Option<u64>,
     init_timeout_secs: Option<f64>,
     mailbox_poll_interval_ms: Option<u64>,
@@ -49,6 +56,9 @@ impl Default for Config {
         Self {
             name: None,
             runner_fuel: Some(DEFAULT_FUEL),
+            runner_fuel_max: None,
+            cell_memory: Some(DEFAULT_CELL_MEMORY),
+            cell_memory_max: None,
             fuel_yield_interval: Some(DEFAULT_FUEL_YIELD_INTERVAL),
             init_timeout_secs: None,
             mailbox_poll_interval_ms: Some(millis(DEFAULT_MAILBOX_POLL_INTERVAL)),
@@ -59,7 +69,41 @@ impl Default for Config {
     }
 }
 
+impl Serialize for Config {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let config = Self::deserialize(deserializer)?;
+        config.check_limits().map_err(D::Error::custom)?;
+
+        Ok(config)
+    }
+}
+
 impl Config {
+    fn check_limits(&self) -> Result<(), String> {
+        if self.runner_fuel() > self.runner_fuel_max() {
+            return Err(format!(
+                "execution.runner_fuel ({}) exceeds execution.runner_fuel_max ({})",
+                self.runner_fuel(),
+                self.runner_fuel_max()
+            ));
+        }
+        if self.cell_memory() > self.cell_memory_max() {
+            return Err(format!(
+                "execution.cell_memory ({}) exceeds execution.cell_memory_max ({})",
+                self.cell_memory(),
+                self.cell_memory_max()
+            ));
+        }
+
+        Ok(())
+    }
+
     pub fn set_capability_tags(&mut self, tags: Vec<CapabilityTag>) -> &mut Self {
         self.tags = tags;
         self
@@ -67,6 +111,21 @@ impl Config {
 
     pub fn set_runner_fuel(&mut self, fuel: u64) -> &mut Self {
         self.runner_fuel = Some(fuel);
+        self
+    }
+
+    pub fn set_runner_fuel_max(&mut self, fuel: u64) -> &mut Self {
+        self.runner_fuel_max = Some(fuel);
+        self
+    }
+
+    pub fn set_cell_memory(&mut self, bytes: u64) -> &mut Self {
+        self.cell_memory = Some(bytes);
+        self
+    }
+
+    pub fn set_cell_memory_max(&mut self, bytes: u64) -> &mut Self {
+        self.cell_memory_max = Some(bytes);
         self
     }
 
@@ -126,6 +185,21 @@ impl Config {
     }
 
     #[must_use]
+    pub fn runner_fuel_max(&self) -> u64 {
+        self.runner_fuel_max.unwrap_or_else(|| self.runner_fuel())
+    }
+
+    #[must_use]
+    pub fn cell_memory(&self) -> u64 {
+        self.cell_memory.unwrap_or(DEFAULT_CELL_MEMORY)
+    }
+
+    #[must_use]
+    pub fn cell_memory_max(&self) -> u64 {
+        self.cell_memory_max.unwrap_or_else(|| self.cell_memory())
+    }
+
+    #[must_use]
     pub fn fuel_yield_interval(&self) -> u64 {
         self.fuel_yield_interval
             .unwrap_or(DEFAULT_FUEL_YIELD_INTERVAL)
@@ -157,6 +231,8 @@ fn millis(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use serde_json::json;
 
     use super::{Config, DEFAULT_EVENT_BUFFER_SIZE};
     use crate::CapabilityTag;
@@ -205,5 +281,82 @@ mod tests {
         assert_eq!(read.runner_fuel(), config.runner_fuel());
         assert_eq!(read.fuel_yield_interval(), config.fuel_yield_interval());
         Ok(())
+    }
+
+    #[test]
+    fn default_limits_are_bounded() {
+        let config = Config::default();
+
+        assert_eq!(config.runner_fuel(), 1_000_000_000);
+        assert_eq!(config.cell_memory(), 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn max_defaults_to_default() -> serde_json::Result<()> {
+        let config: Config =
+            serde_json::from_value(json!({"runner_fuel": 5, "cell_memory": 65536}))?;
+
+        assert_eq!(config.runner_fuel_max(), 5);
+        assert_eq!(config.cell_memory_max(), 65536);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_max_is_kept() -> serde_json::Result<()> {
+        let config: Config = serde_json::from_value(json!({
+            "runner_fuel": 5,
+            "runner_fuel_max": 50,
+            "cell_memory": 65536,
+            "cell_memory_max": 131_072,
+        }))?;
+
+        assert_eq!(config.runner_fuel(), 5);
+        assert_eq!(config.runner_fuel_max(), 50);
+        assert_eq!(config.cell_memory(), 65536);
+        assert_eq!(config.cell_memory_max(), 131_072);
+        Ok(())
+    }
+
+    #[test]
+    fn default_equal_to_max_is_accepted() -> serde_json::Result<()> {
+        let config: Config = serde_json::from_value(json!({
+            "runner_fuel": 5,
+            "runner_fuel_max": 5,
+            "cell_memory": 65536,
+            "cell_memory_max": 65536,
+        }))?;
+
+        assert_eq!(config.runner_fuel(), 5);
+        assert_eq!(config.cell_memory(), 65536);
+        Ok(())
+    }
+
+    #[test]
+    fn max_fuel_per_handler_is_an_alias() -> serde_json::Result<()> {
+        let config: Config = serde_json::from_value(json!({"max_fuel_per_handler": 7}))?;
+
+        assert_eq!(config.runner_fuel(), 7);
+        Ok(())
+    }
+
+    #[test]
+    fn default_above_max_is_rejected() {
+        let cases = [
+            (
+                json!({"runner_fuel": 10, "runner_fuel_max": 5}),
+                "execution.runner_fuel (10) exceeds execution.runner_fuel_max (5)",
+            ),
+            (
+                json!({"cell_memory": 2048, "cell_memory_max": 1024}),
+                "execution.cell_memory (2048) exceeds execution.cell_memory_max (1024)",
+            ),
+        ];
+
+        for (value, expected) in cases {
+            let err = serde_json::from_value::<Config>(value)
+                .expect_err("default above max must be rejected");
+
+            assert_eq!(err.to_string(), expected);
+        }
     }
 }

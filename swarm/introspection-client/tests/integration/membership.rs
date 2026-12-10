@@ -1,11 +1,11 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
 
 use introspection_client::v1::Client;
 use introspection_common::v1::NodeStatus;
-use sorg_tests::enable_test_logging;
+use test_framework::enable_test_logging;
 use test_framework::{
-    World, in_process, myrmic,
-    overlay::Overlay,
+    in_process, myrmic,
+    overlay::MulticastGroup,
     swarm::{self, Swarm, rt::Running},
     wait::{DEFAULT_TIMEOUT, Timeout},
     wait_for,
@@ -15,7 +15,7 @@ use zenoh::config::ZenohId;
 
 use crate::integration::{assert_plugin_configured, wait_for_current_node};
 
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn membership_callbacks_are_called() -> anyhow::Result<()> {
     let setup = ObservedSwarm::new().await?;
     let members = track_members(&setup.client).await?;
@@ -39,7 +39,7 @@ async fn membership_callbacks_are_called() -> anyhow::Result<()> {
 
 /// Verifies that `current_nodes()` returns a node that was already in the network
 /// before our node started — the case that motivated this API.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn current_nodes_finds_pre_existing_node() -> anyhow::Result<()> {
     let setup = ObservedSwarm::new().await?;
 
@@ -48,7 +48,7 @@ async fn current_nodes_finds_pre_existing_node() -> anyhow::Result<()> {
 }
 
 /// Verifies that `current_nodes()` also returns a node that joined after us.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn current_nodes_finds_later_joining_node() -> anyhow::Result<()> {
     let setup = ObservedSwarm::new().await?;
 
@@ -60,7 +60,7 @@ async fn current_nodes_finds_later_joining_node() -> anyhow::Result<()> {
 
 /// Verifies that `current_nodes()` provides catch-up for already-present nodes
 /// while `on_join` fires for nodes that join afterwards.
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn current_nodes_and_on_join_combined() -> anyhow::Result<()> {
     let setup = ObservedSwarm::new().await?;
 
@@ -96,14 +96,18 @@ struct ObservedSwarm {
 impl ObservedSwarm {
     async fn new() -> anyhow::Result<Self> {
         enable_test_logging("debug");
-        let group = Overlay::new(&World::local()).new_multicast_group();
+        let group = MulticastGroup::new_local();
         let swarm = Swarm::new(&group).await;
         let pre_existing = swarm
             .add(swarm.get_myrmic().runtime())
             .start_without_check()
             .await?;
         let observer = swarm
-            .add(in_process::StoppedRt::new(&group).orchestration().db())
+            .add(
+                in_process::StoppedRt::new(&group)
+                    .orchestration(Default::default())
+                    .db(),
+            )
             .start_without_check()
             .await?;
         let client = Client::new(observer.get_session().clone()).await;
@@ -150,9 +154,10 @@ async fn wait_until_member(members: &Members, zid: ZenohId) -> Result<NodeStatus
     wait_for(
         DEFAULT_TIMEOUT,
         &format!("node {zid} to reach on_join"),
-        move || async move { members.lock().await.get(&zid).cloned() },
+        move || async move { Ok::<_, Infallible>(members.lock().await.get(&zid).cloned()) },
     )
     .await
+    .map(|Ok(status)| status)
 }
 
 /// Wait until the node `zid` is no longer among `members`.
@@ -160,7 +165,10 @@ async fn wait_until_gone(members: &Members, zid: ZenohId) -> Result<(), Timeout>
     wait_for(
         DEFAULT_TIMEOUT,
         &format!("node {zid} to reach on_leave"),
-        move || async move { (!members.lock().await.contains_key(&zid)).then_some(()) },
+        move || async move {
+            Ok::<_, Infallible>((!members.lock().await.contains_key(&zid)).then_some(()))
+        },
     )
     .await
+    .map(|Ok(())| ())
 }

@@ -94,6 +94,9 @@ pub(crate) struct CellMessageHandler {
     mailbox_batch_size: usize,
 }
 
+/// Maximum number of concurrent timers per cell. Just a chosen number for now
+pub const MAX_TIMERS: usize = 8;
+
 impl CellMessageHandler {
     pub(crate) fn new(
         session: Session,
@@ -184,20 +187,17 @@ impl CellMessageHandler {
         Ok(())
     }
 
-    /// Maximum number of concurrent timers per cell. Just a chosen number for now
-    const MAX_TIMERS: usize = 8;
-
     /// Creates a timer that sends `TimerTick` messages on a schedule.
     /// Returns the timer ID, or an error if the per-cell limit is exceeded.
     pub(crate) fn create_timer(&mut self, request: CreateTimerRequest) -> Result<u32> {
         if request.count == Some(0) {
             bail!("timer count of 0 is invalid — timer would never fire");
         }
-        if self.timer_tasks.len() >= Self::MAX_TIMERS {
+        if self.timer_tasks.len() >= MAX_TIMERS {
             bail!(
                 "timer limit exceeded: cell already has {} active timers (max {})",
                 self.timer_tasks.len(),
-                Self::MAX_TIMERS,
+                MAX_TIMERS,
             );
         }
 

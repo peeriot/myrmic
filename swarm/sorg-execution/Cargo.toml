@@ -74,11 +74,14 @@ tokio-stream = { workspace = true, features = ["sync"] }
 [dev-dependencies]
 swarm-telemetry = { workspace = true, features = ["export-db"] }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "test-util"] }
+tokio = { workspace = true, features = ["macros", "test-util", "fs"] }
+rumqttd = { workspace = true }
+config = { workspace = true }
+rcgen = { workspace = true }
 zenoh = { workspace = true, features = ["unstable", "default"] }
 zenoh-protocol = { workspace = true }
 
-sorg-tests = { workspace = true }
+test-fixtures = { workspace = true }
 sorg-client = { workspace = true }
 test-framework = { workspace = true }
 anyhow = { workspace = true }

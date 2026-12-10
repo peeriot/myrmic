@@ -11,6 +11,9 @@
 //!   `tap_value` event with a 1-byte status prefix: `[1][ts_ms: u64 LE][value:
 //!   f32 LE]` (13 bytes) when the tap holds a value, or `[0]` (1 byte) when the
 //!   tap is unknown or holds no value (e.g. cleared after a driver fault).
+//! - **`read_health` command** — payload is a source id (UTF-8). Publishes a
+//!   `tap_health_state` event: `[1][ts_ms: u64 LE][postcard DriverHealth]` when
+//!   the source's retained health tap holds a state, or `[0]` when it does not.
 //! - **`tap_names` command** — publishes every registered tap name, `\n`
 //!   separated, on the `tap_names` event. Used by the discovery test.
 //! - **`drain_events` command** — drains the event taps the suite cares about
@@ -24,6 +27,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use myrmic_sdk::signal_layer::HEALTH_TAP_PREFIX;
 use myrmic_sdk::tap::Tap;
 use myrmic_sdk::{Bytes, EventPublishRequest, Metadata, Result, error, publish_event};
 
@@ -31,7 +35,7 @@ use myrmic_sdk::{Bytes, EventPublishRequest, Metadata, Result, error, publish_ev
 const MAX_NAME: usize = 64;
 /// Upper bound on taps we enumerate for `tap_names`.
 const MAX_TAPS: u32 = 32;
-/// Scratch buffer for a single drained event payload (postcard-encoded).
+/// Scratch buffer for a single tap payload (postcard-encoded).
 const MAX_EVENT: usize = 64;
 
 /// Event taps drained and republished: `(tap name, Zenoh event name)`.
@@ -76,6 +80,48 @@ fn read_present_value(name: &[u8]) -> Option<Vec<u8>> {
         Ok(None) => None, // unknown tap name
         Err(e) => {
             let _ = error!("read_tap '{name}': resolve error {e:?}");
+            None
+        }
+    }
+}
+
+/// `read_health` — payload is a source id; publishes `[1][ts:8][state]` (state
+/// present, postcard-encoded) or `[0]` (no state) on the `tap_health_state` event.
+#[myrmic_sdk::cmd]
+fn read_health(_md: Metadata, source: Bytes) -> Result<()> {
+    let reply = read_retained_health(&source).unwrap_or_else(|| alloc::vec![0u8]);
+    publish_event(&EventPublishRequest {
+        event: "tap_health_state".try_into()?,
+        payload: Some(reply),
+    })?;
+    Ok(())
+}
+
+/// Returns `Some([1][ts:8][state])` when the source's retained health tap holds
+/// a state, or `None` when the tap is unknown, empty or unreadable (logged).
+fn read_retained_health(source: &[u8]) -> Option<Vec<u8>> {
+    let source = core::str::from_utf8(source).ok()?;
+    let name = alloc::format!("{HEALTH_TAP_PREFIX}{source}");
+
+    let tap = match Tap::resolve(&name) {
+        Ok(tap) => tap?,
+        Err(e) => {
+            let _ = error!("read_health '{name}': resolve error {e:?}");
+            return None;
+        }
+    };
+    let mut buf = [0u8; MAX_EVENT];
+    match tap.read_retained(&mut buf) {
+        Ok(Some((len, ts_ms))) => {
+            let mut out = Vec::with_capacity(1 + 8 + len);
+            out.push(1u8);
+            out.extend_from_slice(&ts_ms.to_le_bytes());
+            out.extend_from_slice(&buf[..len]);
+            Some(out)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            let _ = error!("read_health '{name}': read error {e:?}");
             None
         }
     }

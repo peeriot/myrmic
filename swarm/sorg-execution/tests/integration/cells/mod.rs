@@ -1,6 +1,7 @@
 mod events;
 mod handler_crash;
 mod init;
+mod limits;
 mod macros;
 mod oob_host_call;
 mod periodic;
@@ -12,7 +13,16 @@ mod timers;
 
 use std::time::Duration;
 
-use sorg_tests::EventQueue;
+use ::sorg_client::EventQueue;
+use anyhow::Context as _;
+
+use test_framework::setup::Fixture;
+
+/// the room cell: keeps a temperature, publishes it on the `temperature` event
+const ROOM: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-room-logic",
+    name: "room",
+};
 
 /// Receives `periods + 1` ticks whose payload is the cell's `uptime()` in
 /// milliseconds and returns the mean gap between them. The stamps are taken in
@@ -23,22 +33,20 @@ use sorg_tests::EventQueue;
 ///
 /// # Errors
 ///
-/// Returns a description when `periods` is zero, a tick does not arrive in time, or a
-/// payload is not an uptime stamp.
-async fn mean_tick_gap_ms(queue: &mut EventQueue, periods: u64) -> Result<u64, String> {
-    if periods == 0 {
-        return Err("the mean gap needs at least one period".to_owned());
-    }
+/// Fails when `periods` is zero, a tick does not arrive in time, or a payload is not an uptime
+/// stamp.
+async fn mean_tick_gap_ms(queue: &mut EventQueue, periods: u64) -> anyhow::Result<u64> {
+    anyhow::ensure!(periods > 0, "the mean gap needs at least one period");
 
     let mut min = u64::MAX;
     let mut max = u64::MIN;
     for i in 0..=periods {
         let payload = tokio::time::timeout(Duration::from_secs(10), queue.receive())
             .await
-            .map_err(|_| format!("timed out waiting for tick {i}"))?
-            .map_err(|e| format!("error receiving tick {i}: {e}"))?;
+            .with_context(|| format!("timed out waiting for tick {i}"))?
+            .with_context(|| format!("error receiving tick {i}"))?;
         let stamp: u64 = serde_json::from_slice(&payload)
-            .map_err(|e| format!("tick {i} payload is not an uptime stamp in ms: {e}"))?;
+            .with_context(|| format!("tick {i} payload is not an uptime stamp in ms"))?;
         min = min.min(stamp);
         max = max.max(stamp);
     }

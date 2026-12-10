@@ -16,6 +16,10 @@ Since Myrmic uses Zenoh as its transport layer. Configure it directly under the 
 
 The `--connect` and `--listen` flags of [`myrmic runtimes start`](../02_myrmic-cli/04_runtimes/01_start.md) merge into `zenoh.connect.endpoints` and `zenoh.listen.endpoints`, and `--multicast-group` overrides `zenoh.scouting.multicast.address`.
 
+A runtime defaults to Zenoh `mode: router`, so data reaches runtimes that are not directly connected, for example two runtimes that each only connect to a third one. Only values still at the Zenoh default are filled in: `zenoh.listen.endpoints` for routers becomes `["tcp/[::]:0"]` (an ephemeral port) and `zenoh.scouting.multicast.autoconnect` for routers becomes `["router", "peer", "client"]`. A plain (not per-mode) list applies as written, so use `listen.endpoints: ["tcp/[::]:7447"]` (or `z.listen.port(7447)` in jsonnet) to pin a port; it applies in every mode, `peer` included. A per-mode router value that equals Zenoh's own default (such as `router: ["tcp/[::]:7447"]`) cannot be told apart from an unset one and is replaced too; every other explicit per-mode value is kept. Setting `mode: peer` or `mode: client` opts out of these defaults, but a peer does not relay traffic, so multi-hop routing across a topology that is not fully connected no longer works.
+
+Applications and tools (the CLI, the gateway, your own programs) attach to a swarm as Zenoh clients, not as peers: a peer that connects to several runtimes gets each request delivered once per runtime, so a request such as a deploy can reach its target twice. A client holds one session to one runtime and fails over to another. Switch all runtimes of a swarm to router mode together.
+
 - `scouting/interface_poll_interval` *(optional)* - How often the runtime re-reads the host's network interfaces, in milliseconds. This is what lets a runtime notice that its own IP address changed and re-announce itself without a restart - see [Operating a swarm](../../05_guides/09_operating-a-swarm.md#discovery-identity-and-placement) for what it does and which nodes it does not help. Defaults to `10000`. `0` turns the poll off for the life of the process, and a later change to a running runtime cannot turn it back on. The value must be a non-negative whole number: a float or a negative number is rejected at parse time, so a runtime started with one does not come up, and a write of one to a running runtime is refused.
 
 ## `execution`
@@ -23,9 +27,12 @@ The `--connect` and `--listen` flags of [`myrmic runtimes start`](../02_myrmic-c
 Configures the execution behavior.
 
 - `mailbox_poll_interval_ms` *(optional)* - How often the runtime checks for new inbound messages, in milliseconds. Defaults to `5000`.
-- `mailbox_batch_size` *(optional)* - Number of event rows fetched per mailbox poll interval. Defaults to `8`.
+- `mailbox_batch_size` *(optional)* - Number of event rows fetched per mailbox poll interval. Defaults to `64`.
 - `tags` *(optional)* - Capability tags this runtime advertises. Controls which Cells are placed on this runtime. Tags set here are combined with any additional tags passed via the CLI at startup. Defaults to none.
-- `runner_fuel` *(optional)* - Compute budget the runtime grants to each handler invocation - limits how many wasm instructions a single handler invocation may execute before it is interrupted. Every invocation gets its own fresh budget, independent of the Cell and of previous invocations. See [External Links](#external-links) for the underlying wasmtime fuel mechanism. Defaults to unlimited.
+- `runner_fuel` *(optional)* - Compute budget of one handler invocation, counted in wasmtime fuel (roughly one unit per executed wasm instruction). Every invocation gets a fresh budget, independent of the Cell and of previous invocations; time the Cell spends waiting in runtime operations does not use fuel. Defaults to `1000000000`, which takes about 2 seconds to burn on a current desktop CPU; slower CPUs need proportionally longer. A handler that exceeds the budget runs out of fuel, which is a trap and so a crash of the Cell, not a handler error: see [Trap or panic](../03_myrmic-sdk/11_error-model.md#trap-or-panic) for what happens to the Cell and to the invocation. The old name `max_fuel_per_handler` is still accepted. See [External Links](#external-links) for the underlying wasmtime fuel mechanism.
+- `runner_fuel_max` *(optional)* - The largest fuel budget this runtime allows. Reserved for per-Cell budgets, which do not exist yet: every Cell currently runs with `runner_fuel`. Defaults to `runner_fuel`. A `runner_fuel` above `runner_fuel_max` is a configuration error and the runtime does not start.
+- `cell_memory` *(optional)* - Memory limit of one Cell, in bytes. A Cell whose module declares more initial memory is not deployed, and the error names this limit. Growing memory past the limit fails (`memory.grow` returns `-1`) instead of ending the Cell. Defaults to `16777216` (16 MiB).
+- `cell_memory_max` *(optional)* - The largest memory limit this runtime allows. Reserved for per-Cell limits, which do not exist yet: every Cell currently runs with `cell_memory`. Defaults to `cell_memory`. A `cell_memory` above `cell_memory_max` is a configuration error and the runtime does not start.
 - `fuel_yield_interval` *(optional)* - Number of fuel units a Cell consumes before yielding to the async scheduler, letting other tasks run. See [External Links](#external-links) for the underlying wasmtime fuel mechanism. Defaults to `1000`.
 - `init_timeout_secs` *(optional)* - How long to wait for a Cell to initialize, in seconds. If exceeded, initialization fails and the entire deployment is rolled back. Defaults to `10.0`.
 
@@ -44,9 +51,10 @@ Configures storage behavior.
 
 ## `gateway`
 
-When this section is present, the runtime also runs an embedded gateway - it starts and stops together with the runtime - providing an entry point for external clients to the swarm, to send commands and publish events over HTTP and WebSocket, and serving static web assets.
+When this section is present, the runtime also runs an embedded gateway - it starts and stops together with the runtime - providing an entry point for external clients to the swarm, to send commands and publish events over HTTP and WebSocket, and serving static web assets. Like the standalone gateway, it fails closed - see [`myrmic gateway`](../02_myrmic-cli/10_gateway.md).
 
 - `port` *(optional)* - TCP port the embedded gateway listens on. Defaults to `8080`.
+- `anonymous` *(optional)* - Serve mounts without a login, as `myrmic gateway --anonymous` does. Defaults to `false`: without it, every mount answers `403 Forbidden`.
 
 To run the gateway as its own process independently of a runtime, use [`myrmic gateway`](../02_myrmic-cli/10_gateway.md) instead.
 
@@ -115,6 +123,6 @@ telemetry:
 
 ## External Links
 
-- [wasmtime `Store::set_fuel`](https://docs.rs/wasmtime/43.0.2/wasmtime/struct.Store.html#method.set_fuel) - how a fuel budget is set on a wasm store
-- [wasmtime `Store::fuel_async_yield_interval`](https://docs.rs/wasmtime/43.0.2/wasmtime/struct.Store.html#method.fuel_async_yield_interval) - yielding to the async scheduler at a fuel interval
+- [wasmtime `Store::set_fuel`](https://docs.rs/wasmtime/49.0.6/wasmtime/struct.Store.html#method.set_fuel) - how a fuel budget is set on a wasm store
+- [wasmtime `Store::fuel_async_yield_interval`](https://docs.rs/wasmtime/49.0.6/wasmtime/struct.Store.html#method.fuel_async_yield_interval) - yielding to the async scheduler at a fuel interval
 - [wasmtime deterministic fuel](https://docs.wasmtime.dev/examples-interrupting-wasm.html#deterministic-fuel) - background on interrupting wasm execution with fuel

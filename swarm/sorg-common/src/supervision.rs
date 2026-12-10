@@ -2,9 +2,11 @@
 //! supervision machinery (exec fencing pass, orchestrator hygiene).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cell_protocol::{RuntimeId, Sri};
+use cell_protocol::{NodeLease, RuntimeId, Sri};
+use tracing::debug;
 
 /// Wall-clock budget for the orchestrator's self-issued restart deploy.
 pub const RESTART_DEPLOY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -321,6 +323,107 @@ impl ClockSkewWatch {
     }
 }
 
+/// How often the freeze watch's task records that this process is running.
+const FREEZE_TICK: Duration = Duration::from_secs(1);
+
+/// How late the freeze watch's next sign of life may come before the gap counts as a freeze.
+const FREEZE_LATENESS: Duration = Duration::from_secs(5);
+
+/// Notices when this whole process stopped running: frozen (`SIGSTOP`, a paused VM) or starved of
+/// CPU (a throttled cgroup). A task records every second that the process runs; a gap of more
+/// than 5 s beyond that second is a freeze.
+///
+/// Only a freeze of the process counts, not a slow task: a task that waits long (a pass held up
+/// by a deploy) still runs in a process that keeps receiving.
+#[derive(Debug, Clone)]
+pub struct FreezeWatch {
+    log: Arc<Mutex<FreezeLog>>,
+}
+
+impl FreezeWatch {
+    /// Starts watching: spawns the task that records every second that this process runs. The
+    /// task ends once every clone of the watch is dropped.
+    pub fn start() -> Self {
+        let log = FreezeLog::new(FREEZE_TICK + FREEZE_LATENESS, Instant::now());
+        let watch = Self {
+            log: Arc::new(Mutex::new(log)),
+        };
+        let weak_log = Arc::downgrade(&watch.log);
+        tokio::spawn(async move {
+            while let Some(log) = weak_log.upgrade() {
+                note_running(&mut lock_freeze_log(&log), Instant::now());
+                tokio::time::sleep(FREEZE_TICK).await;
+            }
+        });
+        watch
+    }
+
+    /// Whether this process was frozen at some point between `since` and `now`. Asking counts as
+    /// a sign of life at `now`, so a freeze is noticed here even before the task got to run again
+    /// after it.
+    pub fn froze_since(&self, since: Instant, now: Instant) -> bool {
+        let mut log = lock_freeze_log(&self.log);
+        note_running(&mut log, now);
+        log.froze_since(since)
+    }
+}
+
+/// Records in `log` that this process runs at `now`, and logs a freeze that this ends.
+fn note_running(log: &mut FreezeLog, now: Instant) {
+    if let Some(frozen) = log.note_running(now) {
+        debug!(
+            frozen_ms = millis_u64(frozen),
+            "this process was frozen for {} s; lease timings start over",
+            frozen.as_secs()
+        );
+    }
+}
+
+/// Locks a freeze log. It holds plain data, so a poisoned lock is recovered.
+fn lock_freeze_log(log: &Mutex<FreezeLog>) -> MutexGuard<'_, FreezeLog> {
+    log.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// When this process was last seen running and when its latest freeze ended. While frozen it
+/// received nothing, so whatever it remembers about the other nodes' liveness is older than it
+/// looks. A gap longer than `max_gap` between two signs of life is a freeze.
+#[derive(Debug)]
+struct FreezeLog {
+    max_gap: Duration,
+    last_running: Instant,
+    /// `None` until the first freeze
+    last_wake: Option<Instant>,
+}
+
+impl FreezeLog {
+    /// A log whose first sign of life is at `start`.
+    fn new(max_gap: Duration, start: Instant) -> Self {
+        Self {
+            max_gap,
+            last_running: start,
+            last_wake: None,
+        }
+    }
+
+    /// Records that the process runs at `now`. Returns how long it was frozen if this sign of
+    /// life ends a freeze.
+    fn note_running(&mut self, now: Instant) -> Option<Duration> {
+        let gap = now.saturating_duration_since(self.last_running);
+        self.last_running = self.last_running.max(now);
+        if gap > self.max_gap {
+            self.last_wake = Some(now);
+            Some(gap)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a freeze ended after `since`.
+    fn froze_since(&self, since: Instant) -> bool {
+        self.last_wake.is_some_and(|wake| wake > since)
+    }
+}
+
 /// Observer-local lease staleness: an `Instant` façade over the shared
 /// tick-based core in [`cell_protocol::supervision`] (the embedded host runs
 /// the same core on its SoC tick). Expiry is measured on the observer's own
@@ -331,20 +434,40 @@ impl ClockSkewWatch {
 pub struct LeaseTracker {
     origin: Instant,
     inner: cell_protocol::supervision::LeaseTracker,
-}
-
-impl Default for LeaseTracker {
-    fn default() -> Self {
-        Self::new()
-    }
+    freeze: FreezeWatch,
+    /// when [`Self::forget_if_frozen`] last asked whether the process froze
+    freeze_checked_at: Instant,
 }
 
 impl LeaseTracker {
-    pub fn new() -> Self {
+    pub fn new(freeze: FreezeWatch) -> Self {
+        let origin = Instant::now();
         Self {
-            origin: Instant::now(),
+            origin,
             inner: cell_protocol::supervision::LeaseTracker::new(),
+            freeze,
+            freeze_checked_at: origin,
         }
+    }
+
+    /// Folds in one lease scan read at `now`, after forgetting every earlier observation if this
+    /// process froze since the last check (see [`Self::forget_if_frozen`]).
+    pub fn observe_scan(&mut self, leases: &[(RuntimeId, NodeLease)], now: Instant) {
+        self.forget_if_frozen(now);
+        for (id, lease) in leases {
+            self.observe(*id, lease.seq, Duration::from_millis(lease.ttl_ms), now);
+        }
+    }
+
+    /// Forgets every observation if this process froze since the last check, so the tracker
+    /// starts over as if this observer had just started: a node's silence then counts from the
+    /// first scan after the freeze, never across it. [`Self::observe_scan`] does this itself; an
+    /// observer that judges staleness without a fresh scan calls it first.
+    pub fn forget_if_frozen(&mut self, now: Instant) {
+        if self.freeze.froze_since(self.freeze_checked_at, now) {
+            self.inner = cell_protocol::supervision::LeaseTracker::new();
+        }
+        self.freeze_checked_at = self.freeze_checked_at.max(now);
     }
 
     fn ms(&self, at: Instant) -> u64 {
@@ -396,14 +519,28 @@ impl LeaseTracker {
 pub struct ExpiryGate {
     margin: Duration,
     first_seen: HashMap<RuntimeId, Instant>,
+    freeze: FreezeWatch,
+    /// when [`Self::forget_if_frozen`] last asked whether the process froze
+    freeze_checked_at: Instant,
 }
 
 impl ExpiryGate {
-    pub fn new(margin: Duration) -> Self {
+    pub fn new(margin: Duration, freeze: FreezeWatch) -> Self {
         Self {
             margin,
             first_seen: HashMap::new(),
+            freeze,
+            freeze_checked_at: Instant::now(),
         }
+    }
+
+    /// Forgets every first sighting if this process froze since the last check, so a node's
+    /// time in the set counts from the first pass after the freeze, never across it.
+    pub fn forget_if_frozen(&mut self, now: Instant) {
+        if self.freeze.froze_since(self.freeze_checked_at, now) {
+            self.first_seen.clear();
+        }
+        self.freeze_checked_at = self.freeze_checked_at.max(now);
     }
 
     /// Feed the CURRENT expired/absent set each pass; returns how long each
@@ -597,18 +734,18 @@ mod tests {
 
     const TTL: Duration = Duration::from_secs(45);
 
-    #[test]
-    fn first_sight_is_alive_and_clock_starts_then() {
-        let mut t = LeaseTracker::new();
+    #[tokio::test]
+    async fn first_sight_is_alive_and_clock_starts_then() {
+        let mut t = LeaseTracker::new(FreezeWatch::start());
         let t0 = Instant::now();
         t.observe(rid(1), 7, TTL, t0);
         assert!(!t.is_expired(rid(1), t0 + Duration::from_secs(44)));
         assert!(t.is_expired(rid(1), t0 + Duration::from_secs(46)));
     }
 
-    #[test]
-    fn seq_advance_resets_staleness_same_seq_does_not() {
-        let mut t = LeaseTracker::new();
+    #[tokio::test]
+    async fn seq_advance_resets_staleness_same_seq_does_not() {
+        let mut t = LeaseTracker::new(FreezeWatch::start());
         let t0 = Instant::now();
         t.observe(rid(1), 1, TTL, t0);
         t.observe(rid(1), 1, TTL, t0 + Duration::from_secs(40));
@@ -617,16 +754,16 @@ mod tests {
         assert!(!t.is_expired(rid(1), t0 + Duration::from_secs(50)));
     }
 
-    #[test]
-    fn unknown_node_is_never_expired() {
-        let t = LeaseTracker::new();
+    #[tokio::test]
+    async fn unknown_node_is_never_expired() {
+        let t = LeaseTracker::new(FreezeWatch::start());
         assert!(!t.is_expired(rid(9), Instant::now()));
         assert_eq!(t.ttl_of(rid(9)), None);
     }
 
-    #[test]
-    fn expiry_and_ttl_follow_each_nodes_declared_ttl() {
-        let mut t = LeaseTracker::new();
+    #[tokio::test]
+    async fn expiry_and_ttl_follow_each_nodes_declared_ttl() {
+        let mut t = LeaseTracker::new(FreezeWatch::start());
         let t0 = Instant::now();
         t.observe(rid(1), 1, TTL, t0);
         t.observe(rid(2), 1, Duration::from_secs(90), t0);
@@ -635,9 +772,9 @@ mod tests {
         assert_eq!(t.ttl_of(rid(2)), Some(Duration::from_secs(90)));
     }
 
-    #[test]
-    fn expired_lists_only_expired_and_forget_removes() {
-        let mut t = LeaseTracker::new();
+    #[tokio::test]
+    async fn expired_lists_only_expired_and_forget_removes() {
+        let mut t = LeaseTracker::new(FreezeWatch::start());
         let t0 = Instant::now();
         t.observe(rid(1), 1, TTL, t0);
         t.observe(rid(2), 1, TTL, t0 + Duration::from_secs(30));
@@ -645,6 +782,39 @@ mod tests {
         assert_eq!(t.expired(late), vec![rid(1)]);
         t.forget(rid(1));
         assert!(t.expired(late).is_empty());
+    }
+
+    #[test]
+    fn a_gap_in_the_signs_of_life_is_a_freeze_only_past_the_max_gap() {
+        let t0 = Instant::now();
+        let mut log = FreezeLog::new(Duration::from_secs(6), t0);
+        assert_eq!(log.note_running(t0 + Duration::from_secs(6)), None);
+        assert_eq!(
+            log.note_running(t0 + Duration::from_millis(12_001)),
+            Some(Duration::from_millis(6_001))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_silent_after_the_observers_freeze_expires_one_ttl_after_it() {
+        let leases = [(
+            rid(1),
+            NodeLease {
+                device_id: "node".into(),
+                seq: 7,
+                ttl_ms: 45_000,
+            },
+        )];
+        let mut t = LeaseTracker::new(FreezeWatch::start());
+        let t0 = Instant::now();
+        t.observe_scan(&leases, t0);
+        // frozen for 65 s, then a scan every 5 s reads the same lease
+        let thawed = t0 + Duration::from_secs(65);
+        for pass in 0..=10 {
+            let now = thawed + Duration::from_secs(5) * pass;
+            t.observe_scan(&leases, now);
+            assert_eq!(t.is_expired(rid(1), now), now > thawed + TTL, "pass {pass}");
+        }
     }
 
     #[test]
@@ -657,9 +827,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gate_not_ready_before_margin_ready_after() {
-        let mut g = ExpiryGate::new(Duration::from_secs(15));
+    #[tokio::test]
+    async fn gate_not_ready_before_margin_ready_after() {
+        let mut g = ExpiryGate::new(Duration::from_secs(15), FreezeWatch::start());
         let t0 = Instant::now();
         assert!(g.ready(&[rid(1)], t0).is_empty());
         assert!(g.ready(&[rid(1)], t0 + Duration::from_secs(14)).is_empty());
@@ -669,9 +839,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn silences_report_duration_and_reset_on_revival() {
-        let mut g = ExpiryGate::new(Duration::from_secs(15));
+    #[tokio::test]
+    async fn silences_report_duration_and_reset_on_revival() {
+        let mut g = ExpiryGate::new(Duration::from_secs(15), FreezeWatch::start());
         let t0 = Instant::now();
         assert_eq!(g.silences(&[rid(1)], t0), vec![(rid(1), Duration::ZERO)]);
         assert_eq!(
@@ -685,9 +855,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn gate_revival_resets_the_clock() {
-        let mut g = ExpiryGate::new(Duration::from_secs(15));
+    #[tokio::test]
+    async fn gate_revival_resets_the_clock() {
+        let mut g = ExpiryGate::new(Duration::from_secs(15), FreezeWatch::start());
         let t0 = Instant::now();
         assert!(g.ready(&[rid(1)], t0).is_empty());
         // Node revives (absent from the expired set), then expires again.
@@ -697,6 +867,25 @@ mod tests {
             g.ready(&[rid(1)], t0 + Duration::from_secs(35)),
             vec![rid(1)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_silence_after_the_observers_freeze_counts_from_the_first_pass_after_it() {
+        let mut g = ExpiryGate::new(Duration::from_secs(15), FreezeWatch::start());
+        let t0 = Instant::now();
+        g.forget_if_frozen(t0);
+        g.silences(&[rid(1)], t0);
+        // frozen for 65 s, then a pass every 5 s
+        let thawed = t0 + Duration::from_secs(65);
+        for pass in 0..=4 {
+            let since_thaw = Duration::from_secs(5) * pass;
+            g.forget_if_frozen(thawed + since_thaw);
+            assert_eq!(
+                g.silences(&[rid(1)], thawed + since_thaw),
+                vec![(rid(1), since_thaw)],
+                "pass {pass}"
+            );
+        }
     }
 
     #[test]

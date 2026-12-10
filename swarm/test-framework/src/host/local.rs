@@ -1,5 +1,6 @@
 use std::{
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, TcpListener},
+    num::NonZeroU16,
     sync::{Arc, LazyLock},
 };
 
@@ -12,7 +13,6 @@ use netlink_sys::{Socket, SocketAddr, protocols::NETLINK_ROUTE};
 
 use super::{Id, Shared};
 use crate::{
-    World,
     myrmic::{self, Myrmic},
     overlay,
 };
@@ -49,6 +49,16 @@ pub(crate) fn remove_local_address(network: &str) {
 pub struct Local;
 
 impl Local {
+    /// A TCP port that is free on this machine right now, e.g. for a service a test runs next to
+    /// its runtimes. Another process may take it before the service binds it.
+    pub fn get_free_port(&self) -> NonZeroU16 {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .expect("failed to find a free port")
+            .port();
+        NonZeroU16::new(port).expect("the system picks no port 0")
+    }
+
     /// The CLI on this machine, attached by `attachment`, running the locally built `myrmic` binary
     /// (see [`crate::resolve_binary!`]). The CLI keeps its state in directories of its own (runtime
     /// identities, databases, pid files), which are removed with the last clone of the shim.
@@ -59,14 +69,6 @@ impl Local {
         attachment: impl Into<overlay::Attachment>,
     ) -> Myrmic<myrmic::Local> {
         Myrmic::new(myrmic::Local::isolated(), local_binary(), attachment.into())
-    }
-
-    /// Like [`Self::myrmic_isolated`], but on a group of its own, in an overlay of its own on
-    /// [`World::local`]. For a test whose runtimes all run on this machine and that never needs the
-    /// group itself.
-    pub fn myrmic_isolated_alone(&self) -> Myrmic<myrmic::Local> {
-        let group = overlay::Overlay::new(&World::local()).new_multicast_group();
-        self.myrmic_isolated(&group)
     }
 }
 
@@ -109,8 +111,9 @@ pub(crate) fn get_source_address(destination: Ipv4Addr) -> Ipv4Addr {
         .expect("failed to send a route query to the kernel");
 
     let mut reply = vec![0; 8192];
+    let mut buf = &mut reply[..];
     let size = socket
-        .recv(&mut &mut reply[..], 0)
+        .recv(&mut buf, 0)
         .expect("failed to receive the kernel's route");
     let reply = NetlinkMessage::<RouteNetlinkMessage>::deserialize(&reply[..size])
         .expect("the kernel answers with a netlink message");

@@ -78,7 +78,7 @@ mod tests {
     use std::time::Duration;
 
     use sorg_common::Client;
-    use sorg_tests::test_session;
+    use test_framework::overlay::MulticastGroup;
     use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
     use zenoh::{Session, liveliness::LivelinessToken};
 
@@ -132,11 +132,17 @@ mod tests {
     }
 
     async fn connected_sessions() -> (Session, Session) {
-        let own = test_session().await;
-        let peer = test_session().await;
+        let group = MulticastGroup::new_local();
+        let own = zenoh::open(group.get_zenoh_config())
+            .await
+            .expect("failed to open a zenoh session");
+        let peer = zenoh::open(group.get_zenoh_config())
+            .await
+            .expect("failed to open a zenoh session");
         let peer_zid = peer.zid();
+        // a test session is a router, so the other one shows up among the routers
         timeout(Duration::from_secs(5), async {
-            while !own.info().peers_zid().await.any(|zid| zid == peer_zid) {
+            while !own.info().routers_zid().await.any(|zid| zid == peer_zid) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })

@@ -1,18 +1,18 @@
 use cell_protocol::RuntimeId;
-use sorg_tests::enable_test_logging;
+use test_framework::enable_test_logging;
 use test_framework::{
-    World, assert_eventually, in_process,
-    overlay::Overlay,
+    assert_eventually, in_process,
+    overlay::MulticastGroup,
     swarm::{Swarm, rt::Running},
     wait::DEFAULT_TIMEOUT,
 };
 
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn joining_execs_are_registered() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange — a runtime, and a second one joining its swarm
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let start = || {
         swarm
@@ -38,7 +38,7 @@ async fn joining_execs_are_registered() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[test_framework::test]
 async fn leaving_exec_is_deregistered() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
@@ -48,14 +48,18 @@ async fn leaving_exec_is_deregistered() -> anyhow::Result<()> {
     // replica before the second goes, and then it would be missing without anyone having removed
     // it. So only `one` runs a db: `two`'s registry row can then only live on `one`, so it is gone
     // from there only when someone removes it.
-    let group = Overlay::new(&World::local()).new_multicast_group();
+    let group = MulticastGroup::new_local();
     let swarm = Swarm::new(&group).await;
     let _one = swarm
-        .add(in_process::StoppedRt::new(&group).execution().db())
+        .add(
+            in_process::StoppedRt::new(&group)
+                .execution(Default::default())
+                .db(),
+        )
         .start_without_check()
         .await?;
     let two = swarm
-        .add(in_process::StoppedRt::new(&group).execution())
+        .add(in_process::StoppedRt::new(&group).execution(Default::default()))
         .start_without_check()
         .await?;
     let id = RuntimeId::from(two.get_zid());

@@ -31,7 +31,7 @@ use crate::{
     wasm::{
         WasmEnvironment,
         cell::{cell_task::CellRuntime, state::CellState},
-        module_load::load_module,
+        module_load::{cell_store_limits, load_module},
     },
 };
 use myrmic_common::cells::{Command, Event};
@@ -143,7 +143,7 @@ pub(crate) async fn run_cell(
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
 ) -> Result<(PoisonSnd, tokio::task::JoinHandle<Result<()>>)> {
-    let module = load_module(session, class, &wasm_env.engine).await?;
+    let module = load_module(session, class, &wasm_env.engine, wasm_env.max_cell_memory).await?;
     let event_handlers = event_handlers(&module);
 
     let (mut cell_state, msg_rcv, ready_rcv) = CellState::state_and_msg_rcv(
@@ -164,7 +164,9 @@ pub(crate) async fn run_cell(
         cell_state.subscribe_event(event)?;
     }
 
+    *cell_state.limits() = cell_store_limits(wasm_env.max_cell_memory)?;
     let mut store = Store::new(&wasm_env.engine, cell_state);
+    store.limiter(|state| state.limits());
     store.set_fuel(wasm_env.runner_fuel)?;
     store.fuel_async_yield_interval(Some(wasm_env.fuel_yield_interval))?;
 

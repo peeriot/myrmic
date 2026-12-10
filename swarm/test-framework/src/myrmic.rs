@@ -138,13 +138,15 @@ where
     /// A new runtime of this shim, not started yet. It is a new member of the shim's overlay and
     /// attaches the same way as the shim. Start it with [`rt::Stopped::start`].
     pub fn runtime(&self) -> StoppedRt<B> {
+        let mut telemetry = swarm_telemetry::TelemetryConfig::default();
+        telemetry.logs.env_filter = Some(crate::MYRMIC_LOG_FILTER.to_owned());
         StoppedRt {
             myrmic: self.clone(),
             ovl_member: self.attachment.add_member(self.backend.get_host_id()),
             tags: vec![],
             name: uuid::Uuid::new_v4().to_string(),
             persistent: false,
-            telemetry: swarm_telemetry::TelemetryConfig::default(),
+            telemetry,
             execution: sorg_common::ExecConfig::default(),
             orchestration: swarm::OrchestrationConfig::default(),
             replication_delay: None,
@@ -325,10 +327,9 @@ where
         };
         // a failing `cells status` ends the wait with its error
         wait_for(DEFAULT_TIMEOUT, &waited_for, || async {
-            match self.is_sri_deployed(sri).await {
-                Ok(is_deployed) => (is_deployed == deployed).then_some(Ok(())),
-                Err(err) => Some(Err(err)),
-            }
+            self.is_sri_deployed(sri)
+                .await
+                .map(|is_deployed| (is_deployed == deployed).then_some(()))
         })
         .await?
     }
@@ -472,8 +473,9 @@ where
     }
 
     /// How the runtime exports its telemetry (logs, metrics, traces): where to, how often, how
-    /// much; defaults to the runtime's own defaults. Its log directory, rotation and format are
-    /// replaced at the start: the runtime logs JSON into a file of this handle's
+    /// much; defaults to the runtime's own defaults, but logging with [`crate::MYRMIC_LOG_FILTER`].
+    /// A config without a log filter logs with the CLI's default. Its log directory, rotation and
+    /// format are replaced at the start: the runtime logs JSON into a file of this handle's
     /// ([`Self::get_log`]).
     pub fn telemetry(mut self, telemetry: swarm_telemetry::TelemetryConfig) -> Self {
         self.telemetry = telemetry;
@@ -536,7 +538,7 @@ where
     async fn start(self) -> Result<RunningRt<B>, Error> {
         let log_dir = self
             .log_dir
-            .get_or_init(|| TargetTempDir::create(&self.myrmic, "myrmic-runtime-logs"))
+            .get_or_init(|| log::create_dir(&self.myrmic, &self.name))
             .await;
         // one file, so that every run logs into it and it has a name known in advance, with one
         // JSON object per line, so that a test reads the fields without parsing text
@@ -590,7 +592,8 @@ where
                 self.name, output.stderr
             );
         };
-        // a CLI runtime is a zenoh peer
+        // A CLI runtime is a zenoh router, but it connects to what it scouts like a peer does, so
+        // the overlay links it like a peer.
         let ovl_up = self.ovl_member.come_up(zenoh::config::WhatAmI::Peer);
         Ok(RunningRt {
             delete_guard: DeleteGuard {

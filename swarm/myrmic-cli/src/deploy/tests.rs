@@ -13,10 +13,8 @@ use crate::models::CellInstance;
 
 use super::build_deploy_request;
 
-// Validates that the CLI's AppInfo-to-DeployRequest conversion produces
-// the same request structure used by the integration test in
-// sorg-orchestration/tests/integration/app_deployment/mod.rs
-// (see `build_app_deployment_request` and `deploy_and_exercise`).
+// Validates the request structure the CLI's AppInfo-to-DeployRequest
+// conversion produces.
 #[test]
 #[allow(clippy::too_many_lines)]
 fn build_deploy_request_matches_integration_test() {

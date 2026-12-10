@@ -5,8 +5,8 @@
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World, in_process,
-//!     overlay::Overlay,
+//!     in_process,
+//!     overlay::MulticastGroup,
 //!     start_runtimes,
 //!     swarm::{
 //!         Swarm,
@@ -14,10 +14,10 @@
 //!     },
 //! };
 //!
-//! let group = Overlay::new(&World::local()).new_multicast_group();
+//! let group = MulticastGroup::new_local();
 //! let swarm = Swarm::new(&group).await;
 //! let a = swarm.add(swarm.get_myrmic().runtime().tags(&["gpu"])); // a CLI runtime
-//! let b = swarm.add(in_process::StoppedRt::new(&group).orchestration().db());
+//! let b = swarm.add(in_process::StoppedRt::new(&group).orchestration(Default::default()).db());
 //! start_runtimes!(swarm; a, b); // both run, and the swarm is connected
 //! let b = b.stop_with(|rt| rt.delete()).await?; // stopped
 //! let b = b.start().await?; // running again; returns once the swarm is connected again
@@ -45,6 +45,14 @@
 //!   registers a class and deploys from it instead ([`cell`], [`Swarm::register`]).
 //! - The runtime a cell runs on is reported as a zid ([`Swarm::get_host_of`]). A test compares it
 //!   with the zids of its handles ([`rt::Running::get_zid`]).
+//! - Dropping a running handle checks that the runtime's plugins still answer before the runtime
+//!   is deleted, so a test also fails when a plugin died or hangs without the test noticing. A
+//!   runtime that the session doesn't reach isn't checked, and neither is one a transition stopped
+//!   (e.g. `rt.stop_with(|rt| std::future::ready(Ok(rt.mark_lost())))`). The check reports its
+//!   failures through the test attribute [`crate::test`], so a test that runs a swarm uses it
+//!   instead of `#[tokio::test]`; other code runs the swarm in [`crate::run_checked`]. What the
+//!   swarm attaches through (e.g. a router) has to outlive the running runtimes: if it is gone at
+//!   their drop, the check fails.
 //!
 //! # Design notes
 //!
@@ -61,22 +69,30 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
+    convert::Infallible,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 
 use cell_protocol::{CellInstance, PlacementEntry, RuntimeId, Sri};
 use db_client::v1::models::Subject;
+use introspection_common::v1::{NodeStatus, TOPIC_NODE_STATUS};
 use sorg_common::{
-    CellConfig, CellDeployment, DeployRequest, DeploymentError, ExecRuntimeInfo, RequirementTags,
+    CellConfig, CellDeployment, DeployRequest, DeploymentError, ExecRuntimeInfo, OrchRuntimeRecord,
+    RequirementTags, SorgPayload, TOPIC_EXEC_RUNTIMES, TOPIC_ORCH_RUNTIMES,
     exec_registry::list_registered_execs, node_lease, supervision::SupervisionTiming,
 };
-use zenoh::config::ZenohId;
+use zenoh::{
+    bytes::ZBytes,
+    config::ZenohId,
+    query::{ConsolidationMode, QueryTarget},
+};
 
 /// the scope a [`DbHandle`] reads and writes in
 pub use db_client::v1::models::Scope;
 pub use db_handle::{DbError, DbHandle};
 pub use rt::Rt;
+pub use sorg_ext::SorgExt;
 
 use crate::{
     myrmic::{self, Myrmic, cell::DeployedCell},
@@ -88,6 +104,7 @@ pub mod cell;
 mod check;
 mod db_handle;
 pub mod rt;
+mod sorg_ext;
 
 /// A swarm: the runtimes a test added to it, and what the test operates them with. See
 /// [the module docs](self).
@@ -95,7 +112,6 @@ pub struct Swarm {
     shared: Arc<Shared>,
     sorg: sorg_client::Client,
     db: DbHandle,
-    session: zenoh::Session,
     client: Myrmic<myrmic::Local>,
 }
 
@@ -121,6 +137,8 @@ struct Shared {
     attachment: overlay::Attachment,
     /// one per runtime added to the swarm, in the order they were added
     entries: Mutex<Vec<Arc<RuntimeEntry>>>,
+    /// the test's zenoh session, attached by `attachment`
+    session: zenoh::Session,
     introspection: introspection_client::v1::Client,
 }
 
@@ -153,10 +171,10 @@ impl Swarm {
                 attachment,
                 entries: Mutex::new(vec![]),
                 introspection: introspection_client::v1::Client::new(session.clone()).await,
+                session: session.clone(),
             }),
             sorg: sorg_client::Client::new(session.clone()),
             db: DbHandle::new(&session),
-            session,
         }
     }
 
@@ -222,12 +240,14 @@ impl Swarm {
     /// this need not be the cell's host. Only call it while no replication entry covers the scope:
     /// until then, the scope has exactly one holder.
     pub async fn get_scope_holder(&self, scope: &Scope) -> ZenohId {
-        let holders =
-            db_client::replica_v1::Client::new(&self.session, &Subject::Scope(scope.clone()))
-                .expect("failed to open a db replica client")
-                .locate(scope, None)
-                .await
-                .expect("failed to locate the scope");
+        let holders = db_client::replica_v1::Client::new(
+            &self.shared.session,
+            &Subject::Scope(scope.clone()),
+        )
+        .expect("failed to open a db replica client")
+        .locate(scope, None)
+        .await
+        .expect("failed to locate the scope");
         let [holder] = holders.as_slice() else {
             panic!("scope {scope:?} has {} holders, not one", holders.len());
         };
@@ -258,13 +278,13 @@ impl Swarm {
         sri: &str,
     ) -> Result<Option<CellInstance>, sorg_client::Error> {
         let sri: Sri = sri.parse().expect("a deployed cell's SRI is valid");
-        Ok(sorg_common::instance_registry::get_instance(&self.session, &sri).await?)
+        Ok(sorg_common::instance_registry::get_instance(&self.shared.session, &sri).await?)
     }
 
     /// a zenoh session that is part of the swarm, e.g. for a client of a swarm service that
     /// [`Self::get_db`] and [`Self::get_sorg`] don't cover
     pub fn get_session(&self) -> &zenoh::Session {
-        &self.session
+        &self.shared.session
     }
 
     /// the swarm's db on [`Self::get_session`], e.g. to read or write a cell's data directly
@@ -288,7 +308,7 @@ impl Swarm {
     pub fn sorg_query_timeout(mut self, timeout: Duration) -> Self {
         let mut config = sorg_client::Config::default();
         config.set_query_timeout(timeout);
-        self.sorg = sorg_client::Client::new_with_config(self.session.clone(), config);
+        self.sorg = sorg_client::Client::new_with_config(self.shared.session.clone(), config);
         self
     }
 
@@ -312,7 +332,7 @@ impl Swarm {
     /// didn't add to the swarm, e.g. an embedded runtime that joins on its own. The swarm's own
     /// runtimes can take cells as soon as their start has returned.
     pub async fn wait_for_runtime(&self, tags: &[&str], timeout: Duration) -> Result<(), Timeout> {
-        wait_for_exec_runtime(&self.session, tags, timeout).await
+        wait_for_exec_runtime(&self.shared.session, tags, timeout).await
     }
 
     /// Register `binaries` as one class in the swarm's class registry, for cells to be deployed
@@ -333,10 +353,10 @@ impl Swarm {
             CLASS_VISIBLE_TIMEOUT,
             &format!("class {} to be readable", binaries.name),
             || async {
-                match self.sorg.get_class_info(hash).await {
-                    Ok(info) => info.map(|_| Ok(())),
-                    Err(err) => Some(Err(err)),
-                }
+                self.sorg
+                    .get_class_info(hash)
+                    .await
+                    .map(|info| info.map(|_| ()))
             },
         )
         .await??;
@@ -480,7 +500,156 @@ impl Shared {
         tokio::time::sleep(LEADER_SETTLE_TIME).await;
         Ok(())
     }
+
+    /// Check that the plugins of the running runtime of `entry` still answer: called when the test
+    /// drops the runtime's running handle. A failure is recorded for [`crate::run_checked`] to
+    /// return, so it doesn't hide the error the test may end with. If the thread panics already,
+    /// the failure is only printed: the work won't finish. Panics outside of `run_checked`.
+    ///
+    /// A runtime that the swarm's session doesn't reach (e.g. one cut off on purpose) can't answer,
+    /// so it isn't checked, by the same rule [`Self::expected_links`] leaves it out by. Except when
+    /// what the session attaches through (e.g. a router) went down before the runtime: that fails
+    /// the check, as it would leave every runtime unchecked.
+    fn check_plugins_on_drop(&self, entry: &RuntimeEntry) {
+        let in_run = crate::CHECK_FAILURES.try_with(|_| ()).is_ok();
+        let checked = if !in_run {
+            Err(
+                "the handle was dropped outside `test_framework::run_checked`, which \
+                 `#[test_framework::test]` runs a test in (e.g. in a task of its own)"
+                    .to_owned(),
+            )
+        } else if let overlay::Attachment::ConnectTo(target) = &self.attachment
+            && !target.is_up()
+        {
+            // without it the session reaches nothing, so every runtime would go unchecked
+            Err(format!(
+                "the swarm reaches its runtimes through {target:?}, which went down first: drop \
+                 the runtimes before it"
+            ))
+        } else if !self
+            .overlay
+            .is_reachable_by(&self.attachment, &entry.member)
+        {
+            // cut off: it can't answer
+            Ok(())
+        } else {
+            // a drop can't await, so the check blocks this thread, which only a multi-threaded
+            // runtime allows (the test attribute makes one)
+            let tokio = tokio::runtime::Handle::current();
+            if tokio.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                tokio::task::block_in_place(|| tokio.block_on(self.probe_plugins(entry.get_zid())))
+            } else {
+                Err("the check needs a multi-threaded tokio runtime".to_owned())
+            }
+        };
+        if let Err(failure) = checked {
+            let message = format!(
+                "the plugin check of {:?}, dropped while running, failed: {failure}",
+                entry.member
+            );
+            if std::thread::panicking() {
+                // a panic during a panic aborts the test process
+                eprintln!("{message}");
+            } else if in_run {
+                crate::CHECK_FAILURES.with(|failures| failures.borrow_mut().push(message));
+            } else {
+                panic!("{message}");
+            }
+        }
+    }
+
+    /// Check that the runtime `zid` answers the status query, and each of its plugins that has a
+    /// probe answers it, each within [`PLUGIN_PROBE_TIMEOUT`]. What each probe catches is in
+    /// [`rt`'s design notes](rt#checking-the-plugins-on-drop). The plugins the runtime runs are the
+    /// ones its status lists.
+    async fn probe_plugins(&self, zid: ZenohId) -> Result<(), String> {
+        let status = self
+            .get_answer_from(zid, TOPIC_NODE_STATUS, |payload| {
+                serde_json::from_slice::<NodeStatus>(&payload.to_bytes())
+                    .map(|status| (RuntimeId::from(status.id), status))
+                    .map_err(|err| err.to_string())
+            })
+            .await?;
+        for plugin in &status.plugins {
+            match plugin.name.as_str() {
+                "orchestration" => {
+                    self.get_answer_from(zid, TOPIC_ORCH_RUNTIMES, |payload| {
+                        OrchRuntimeRecord::from_payload(payload, "an orch runtime record")
+                            .map(|record| (record.id, ()))
+                            .map_err(|err| err.to_string())
+                    })
+                    .await
+                    .map_err(|err| format!("the orchestration plugin: {err}"))?;
+                }
+                "execution" => {
+                    self.get_answer_from(zid, TOPIC_EXEC_RUNTIMES, |payload| {
+                        ExecRuntimeInfo::from_payload(payload, "an exec runtime info")
+                            .map(|info| (info.id(), ()))
+                            .map_err(|err| err.to_string())
+                    })
+                    .await
+                    .map_err(|err| format!("the execution plugin: {err}"))?;
+                }
+                "db" => {
+                    let db = db_client::v1::Client::new(&self.session);
+                    tokio::time::timeout(PLUGIN_PROBE_TIMEOUT, db.ping_node(zid.to_le_bytes()))
+                        .await
+                        .map_err(|_| {
+                            format!("the db didn't answer within {PLUGIN_PROBE_TIMEOUT:?}")
+                        })?
+                        .map_err(|err| format!("the db ping failed: {err}"))?
+                        .map_err(|err| format!("the db answered the ping with: {}", err.message))?;
+                }
+                // plugins without a probe
+                "mqtt" | "gateway" | "introspection" | "onboarding" | "embedded_log" => {}
+                other => return Err(format!("the check has no probe for the plugin {other}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer of the runtime `zid` to a query on `topic`, a queryable that every runtime (with
+    /// a plugin) declares. `parse` reads an answer into the runtime it is from and its content.
+    /// Fails unless the runtime's answer arrives within [`PLUGIN_PROBE_TIMEOUT`].
+    ///
+    /// It doesn't wait for the other runtimes' answers: one that is still shutting down, e.g.
+    /// after the test dropped it a moment before, keeps its queryable declared without answering,
+    /// so the query would only end at the timeout.
+    async fn get_answer_from<T>(
+        &self,
+        zid: ZenohId,
+        topic: &str,
+        parse: impl Fn(&ZBytes) -> Result<(RuntimeId, T), String>,
+    ) -> Result<T, String> {
+        let replies = self
+            .session
+            .get(topic)
+            .target(QueryTarget::All)
+            .consolidation(ConsolidationMode::None)
+            .timeout(PLUGIN_PROBE_TIMEOUT)
+            .await
+            .map_err(|err| format!("the query on {topic} failed: {err}"))?;
+        let runtime_id = RuntimeId::from(zid);
+        let mut answer = None;
+        // the replies end with the last answer, or at the timeout
+        while answer.is_none()
+            && let Ok(reply) = replies.recv_async().await
+        {
+            // An error answer doesn't say which runtime it is from, so it doesn't count. If it is
+            // the runtime's, the runtime counts as not answering.
+            if let Ok(sample) = reply.result() {
+                let (from, content) = parse(sample.payload())
+                    .map_err(|err| format!("an answer on {topic} is malformed: {err}"))?;
+                answer = (from == runtime_id).then_some(content);
+            }
+        }
+        answer.ok_or_else(|| format!("no answer on {topic} within {PLUGIN_PROBE_TIMEOUT:?}"))
+    }
 }
+
+/// How long each query of the plugin check (`Shared::check_plugins_on_drop`) waits for the runtime to
+/// answer.
+const PLUGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl RuntimeEntry {
     /// The zid of a runtime the test has running. Panics for one that was never started: only a
@@ -527,15 +696,20 @@ async fn wait_for_exec_runtime(
             // failing with `NoRuntimesAvailable`.
             // A failed read finds nothing this round: the registry and the leases are written
             // while runtimes come up, so reads can miss them for a while.
-            let execs = list_registered_execs(session).await.ok()?;
-            let fresh = fresh_lease_ids(session).await.ok()?;
-            execs
-                .iter()
-                .any(|info| runtime_has_tags(info, tags) && fresh.contains(&info.id()))
-                .then_some(())
+            let placeable = if let Ok(execs) = list_registered_execs(session).await
+                && let Ok(fresh) = fresh_lease_ids(session).await
+            {
+                execs
+                    .iter()
+                    .any(|info| runtime_has_tags(info, tags) && fresh.contains(&info.id()))
+            } else {
+                false
+            };
+            Ok::<_, Infallible>(placeable.then_some(()))
         },
     )
     .await
+    .map(|Ok(())| ())
 }
 
 fn runtime_has_tags(info: &ExecRuntimeInfo, tags: &[&str]) -> bool {

@@ -22,7 +22,9 @@ fn attr_str<'a>(span: &'a Span, key: &str) -> Option<&'a str> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn exports_sample_span_to_db() {
-    let test_runtime = test_runtime::TestRuntime::spawn("info", None, Some("1h"), "60s").await;
+    let mut config = test_runtime::node_config();
+    config.telemetry.db_retention = Some(Duration::from_secs(3600).into());
+    let test_runtime = test_runtime::TestRuntime::spawn(config).await;
 
     let guard = test_runtime
         .spawned
