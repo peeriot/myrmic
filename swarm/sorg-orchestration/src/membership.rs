@@ -140,8 +140,9 @@ mod tests {
             .await
             .expect("failed to open a zenoh session");
         let peer_zid = peer.zid();
+        // a test session is a router, so the other one shows up among the routers
         timeout(Duration::from_secs(5), async {
-            while !own.info().peers_zid().await.any(|zid| zid == peer_zid) {
+            while !own.info().routers_zid().await.any(|zid| zid == peer_zid) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })

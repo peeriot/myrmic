@@ -14,10 +14,10 @@ use test_framework::{
 };
 use zenoh::config::ZenohId;
 
-/// How long a node may take to appear to, or leave, a peer on its group.
+/// How long a node may take to appear to, or leave, a session on its group.
 const SEEN: Duration = Duration::from_secs(10);
 
-/// A deleted node leaves the network: a peer on its group stops seeing it.
+/// A deleted node leaves the network: a session on its group stops seeing it.
 #[test_framework::test]
 async fn a_deleted_node_leaves_the_network() -> anyhow::Result<()> {
     let group = MulticastGroup::new_local();

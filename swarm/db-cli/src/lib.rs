@@ -11,7 +11,7 @@ mod tests;
 const DEFAULT_CONFIG: &str = r#"
 local z = import "zenoh.libsonnet";
 
-z.peer()
+z.client()
 "#;
 
 pub struct Context {
