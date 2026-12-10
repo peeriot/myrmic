@@ -209,7 +209,8 @@ async fn a_runtime_moved_to_its_own_group_is_cut_off() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A runtime attached by a connect links to its target: the target lists it as its peer.
+/// A runtime attached by a connect links to its target: the target lists it as its peer, or as its
+/// router, since a CLI runtime runs in zenoh's router mode.
 #[test_framework::test]
 async fn a_connected_runtime_links_to_its_target() -> anyhow::Result<()> {
     let overlay = Overlay::new(&World::local());
@@ -228,10 +229,10 @@ async fn a_connected_runtime_links_to_its_target() -> anyhow::Result<()> {
         DEFAULT_TIMEOUT,
         "the target to list the connected runtime",
         || async {
-            client
-                .own_status()
-                .await
-                .map(|status| status.peers.contains(&connected.get_zid()).then_some(()))
+            client.own_status().await.map(|status| {
+                let zid = connected.get_zid();
+                (status.peers.contains(&zid) || status.routers.contains(&zid)).then_some(())
+            })
         },
     )
     .await??;
