@@ -11174,6 +11174,7 @@ dependencies = [
  "netlink-packet-core",
  "netlink-packet-route",
  "netlink-sys",
+ "rand 0.9.5",
  "rumqttc",
  "rumqttd",
  "serde",
