@@ -7,13 +7,17 @@ use core::pin::pin;
 use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::RawMutex;
 use embassy_sync::channel::{DynamicReceiver, Sender};
+use embassy_sync::pubsub::DynImmediatePublisher;
 use embassy_time::{Duration, Timer};
 use zenoh_buffers::ZBuf;
 use zenoh_protocol::core::{Reliability, WireExpr};
 use zenoh_protocol::network::declare::SubscriberId;
+use zenoh_protocol::network::declare::common::ext::WireExprType;
 use zenoh_protocol::network::declare::ext::NodeIdType;
 use zenoh_protocol::network::ext::QoSType as NQoSType;
-use zenoh_protocol::network::{Declare, DeclareBody, DeclareSubscriber, NetworkBody};
+use zenoh_protocol::network::{
+    Declare, DeclareBody, DeclareSubscriber, NetworkBody, UndeclareSubscriber,
+};
 
 use crate::dispatch::{Dispatch, Route, Routed};
 use crate::network::OutgoingMessage;
@@ -23,9 +27,26 @@ use crate::session::{Session, SessionError};
 ///
 /// Receives matching messages from its own dispatcher channel; the central dispatcher does the
 /// keyexpr matching once and only delivers pushes that intersect this subscriber's key.
+///
+/// Dropping it frees its dispatcher slot and undeclares it to the router if the queue of outgoing
+/// messages has room, which it does not wait for. When it has none, the router still routes
+/// publications to it until the transport session ends, and it is not re-declared on the next one.
+/// [`Self::undeclare`] waits for room instead.
+///
+/// The queue outlives the transport session, so an undeclaration queued while disconnected or
+/// around a reconnect can reach the router on a transport session the subscriber was not declared
+/// on. The router then logs an `Unknown subscriber` error, which is harmless.
 pub struct Subscriber<'a, S> {
     dispatch: &'a dyn Dispatch,
+    /// Sends the undeclaration on drop, without waiting
+    outgoing: DynImmediatePublisher<'a, OutgoingMessage>,
+    /// The id the subscriber is declared with
+    sid: SubscriberId,
     slot: usize,
+    /// Whether the dispatcher slot is still claimed
+    registered: bool,
+    /// Whether the undeclaration is in the queue of outgoing messages
+    undeclared: bool,
     receiver: DynamicReceiver<'a, Routed>,
     key: S,
 }
@@ -55,16 +76,60 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
             redeclare: msg.clone(),
         })?;
 
+        // Built before the declaration is sent, so that dropping the future while it waits for
+        // room frees the slot. Dropping it undeclares it all the same: the runner may have
+        // declared it again from its slot meanwhile
+        let subscriber = Self {
+            dispatch,
+            outgoing: session.immediate_publisher(),
+            sid,
+            slot,
+            registered: true,
+            undeclared: false,
+            receiver,
+            key,
+        };
         // Send the initial declare to the router. Re-declaration after a reconnect is handled
         // centrally by the dispatcher via the `redeclare` message stored above.
         publisher.publish(msg).await;
 
-        Ok(Self {
-            dispatch,
-            slot,
-            receiver,
-            key,
-        })
+        Ok(subscriber)
+    }
+
+    /// Undeclares the subscriber to the router on `session`, the one it was declared on, so that
+    /// the router stops routing publications to it, and frees its dispatcher slot
+    ///
+    /// Unlike dropping it, this waits for room in the queue of outgoing messages, so the
+    /// undeclaration is sent even when the queue is full. If the future is dropped before that,
+    /// the subscriber is undeclared as when it is dropped.
+    ///
+    /// # Errors
+    ///
+    /// If there are no more free publishers in the session. The subscriber is dropped all the
+    /// same, which undeclares it if the queue has room.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if `session` is not the one the subscriber was declared on.
+    pub async fn undeclare<M: RawMutex>(
+        mut self,
+        session: Session<'a, M>,
+    ) -> Result<(), SessionError> {
+        debug_assert!(
+            core::ptr::addr_eq(session.dispatch(), self.dispatch),
+            "the subscriber is undeclared on a session it was not declared on"
+        );
+        debug!("Subscriber undeclare {} on {}", self.sid, self.key.as_ref());
+
+        let publisher = session.publisher()?;
+        // Freed first, so that a transport session opening meanwhile does not leave the subscriber
+        // declared
+        self.dispatch.unregister(self.slot);
+        self.registered = false;
+        publisher.publish(build_undeclare_msg(self.sid)).await;
+        self.undeclared = true;
+
+        Ok(())
     }
 
     /// Receive a message from the subscriber.
@@ -124,7 +189,26 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
 
 impl<S> Drop for Subscriber<'_, S> {
     fn drop(&mut self) {
-        self.dispatch.unregister(self.slot);
+        if self.registered {
+            // Freed first, so that a transport session opening meanwhile does not leave the
+            // subscriber declared
+            self.dispatch.unregister(self.slot);
+        }
+        if !self.undeclared {
+            debug!("Subscriber undeclare {}", self.sid);
+
+            if self
+                .outgoing
+                .try_publish(build_undeclare_msg(self.sid))
+                .is_err()
+            {
+                warn!(
+                    "No room to undeclare the subscriber {}: it stays declared until the \
+                     transport session ends",
+                    self.sid
+                );
+            }
+        }
     }
 }
 
@@ -139,6 +223,23 @@ fn build_declare_msg(sid: SubscriberId, key: &str) -> OutgoingMessage {
             body: DeclareBody::DeclareSubscriber(DeclareSubscriber {
                 id: sid,
                 wire_expr: WireExpr::empty().with_suffix(key).to_owned(),
+            }),
+        }),
+        reliability: Reliability::Reliable,
+    }
+}
+
+/// Builds the `UndeclareSubscriber` network message for the subscriber `sid`
+pub(crate) fn build_undeclare_msg(sid: SubscriberId) -> OutgoingMessage {
+    OutgoingMessage {
+        body: NetworkBody::Declare(Declare {
+            interest_id: None,
+            ext_qos: NQoSType::DECLARE,
+            ext_tstamp: None,
+            ext_nodeid: NodeIdType::DEFAULT,
+            body: DeclareBody::UndeclareSubscriber(UndeclareSubscriber {
+                id: sid,
+                ext_wire_expr: WireExprType::null(),
             }),
         }),
         reliability: Reliability::Reliable,
