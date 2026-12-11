@@ -10863,6 +10863,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sorg-common",
+ "test-framework",
  "tokio",
  "tokio-tungstenite 0.29.0",
  "tower-sessions",
