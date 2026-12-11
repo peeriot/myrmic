@@ -52,9 +52,9 @@ The payload is decoded before the handler runs. A handler that declares no paylo
 Everything a command handler does commits atomically when it completes, including any command it sent, so nothing is visible outside until then. What happens depends on the outcome:
 
 - **The handler succeeds.** Its work commits and the command is done with.
-- **The handler fails.** Nothing it did takes effect, and the command is delivered again.
-- **The handler traps or panics.** The cell crashes: nothing the handler did takes effect, the cell's incarnation ends, and the command is delivered again to the next incarnation at the same identity. See [Trap or panic](../11_error-model.md#trap-or-panic).
-- **The cell has no handler for that name.** The command is discarded and logged on the node, and the sender is never told.
+- **The handler fails.** Nothing it did takes effect, and the command is delivered again, up to `max_delivery_attempts` in all (see [Runtime configuration](../../01_configuration/01_runtime-configuration.md#execution)). Then it is moved to the cell's [dead letters](../../02_myrmic-cli/06_cells/04_dead-letters.md).
+- **The handler traps or panics.** The cell crashes: nothing the handler did takes effect, the cell's incarnation ends, and the command is delivered again to the next incarnation at the same identity. The crash counts as a failed attempt too. See [Trap or panic](../11_error-model.md#trap-or-panic).
+- **The cell has no handler for that name.** The command is moved to the cell's dead letters and logged on the node, and the sender is never told.
 
 ### Errors
 
