@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use cell_protocol::{ArtifactPlatform, BlobHash};
 use myrmic_build::{PlatformFamily, firmware};
@@ -164,8 +165,17 @@ fn override_restart(ctx: &Ctx, info: &mut build::AppInfo, restart: &RestartPolic
     }
 }
 
+/// Default deploy timeout when a riscv32imac class is deployed and `--timeout`
+/// is not given. Embedded boards download their module over a slow link; this
+/// is sized for a module of about 1 MB.
+const EMBEDDED_DEPLOY_TIMEOUT: Duration = Duration::from_mins(5);
+
+fn apply_embedded_default_timeout(ctx: &mut Ctx) {
+    ctx.timeout.get_or_insert(EMBEDDED_DEPLOY_TIMEOUT.into());
+}
+
 async fn deploy_app_info(
-    ctx: Ctx,
+    mut ctx: Ctx,
     mut info: build::AppInfo,
     restart: Option<RestartPolicy>,
 ) -> anyhow::Result<()> {
@@ -197,6 +207,15 @@ async fn deploy_app_info(
     }
 
     let session = ctx.session().await?;
+
+    // After the session: node discovery in `session()` waits for `ctx.timeout`.
+    if info
+        .classes
+        .values()
+        .any(|class| class.riscv32imac.is_some())
+    {
+        apply_embedded_default_timeout(&mut ctx);
+    }
 
     crate::spawn_patch::patch_spawn_refs(ctx.clone(), &session, &mut info.classes).await?;
 
@@ -320,22 +339,9 @@ pub async fn deploy_cell(
     tags: RequirementTags,
     root: RootConfig,
 ) -> anyhow::Result<()> {
-    // Extend the default timeout when attempting to deploy to non-linux systems.
-    // (They typically take their sweet time...)
-    let ctx = {
-        let build::CellClass {
-            name: _,
-            wasm_path: _,
-            riscv32imac,
-        } = class;
-
-        if riscv32imac.is_some() && ctx.timeout.is_none() {
-            ctx.timeout = Some(std::time::Duration::from_mins(1).into());
-            ctx
-        } else {
-            ctx
-        }
-    };
+    if class.riscv32imac.is_some() {
+        apply_embedded_default_timeout(&mut ctx);
+    }
 
     let sorg = ctx.sorg(session.clone());
 

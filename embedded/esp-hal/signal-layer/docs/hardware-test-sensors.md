@@ -97,14 +97,16 @@ What to expect in the boot log:
 
 ```
 INFO  - Init!
-INFO  - [tap] Registry initialised (8 taps)        # 1 health + 7 pipeline taps
+INFO  - [tap] Registry initialised (11 taps)       # 1 health event tap + 3 source health taps + 7 pipeline taps
 INFO  - [bme280] init OK at 0x76
 INFO  - [veml7700] init OK at 0x10
 INFO  - [ccs811] init OK at 0x5A
 ```
 
-If the BME280 init fails (e.g. wiring), the per-source task emits a
-`DriverHealth::Down` on `_signal_layer_health` and **keeps retrying** `init()`
+Every source starts `Unknown` and reports `Up` after its first successful
+sample. If the BME280 init fails (e.g. wiring), the per-source task emits a
+`DriverHealth::Down` on `_signal_layer_health`, retains it on
+`_signal_layer_health.bme280`, and **keeps retrying** `init()`
 on the sample-interval cadence — it does not exit. Once the sensor responds, the
 task brings it up and emits `Up`. The VEML7700 task is independent and keeps
 running throughout. There's no per-tick health logging — only transitions are
@@ -139,7 +141,7 @@ Unplug the BME280's SDA wire while the firmware is running. Within one sample
 interval (1000 ms by default) you should see:
 
 ```
-[signal-layer-logger] _signal_layer_health: HealthEvent { source: 0, state: Degraded }
+[signal-layer-logger] health[bme280]: Degraded
 ```
 
 At the same time the BME280's retained taps (`temperature`, `humidity`,
@@ -152,7 +154,7 @@ Reconnect — the next successful `init()` + sample brings the sensor back, the
 cell logs:
 
 ```
-[signal-layer-logger] _signal_layer_health: HealthEvent { source: 0, state: Up }
+[signal-layer-logger] health[bme280]: Up
 ```
 
 and the retained taps repopulate. Repeated failures while already

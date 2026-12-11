@@ -7094,6 +7094,7 @@ dependencies = [
 name = "myrmic-signal-layer-types"
 version = "0.7.1"
 dependencies = [
+ "heapless 0.9.4",
  "postcard",
  "serde",
 ]
@@ -8168,6 +8169,7 @@ version = "0.7.1"
 dependencies = [
  "anyhow",
  "indexmap 2.14.2",
+ "myrmic-signal-layer-types",
  "pipeline-backend-api",
  "prettyplease",
  "proc-macro2",

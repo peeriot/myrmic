@@ -35,9 +35,6 @@ pub fn generate(
     Ok(prettyplease::unparse(&file))
 }
 
-// source_idx is cast to u8 for the health-event source id; pipelines are validated to have
-// at most MAX_TAPS−1 sources (≤15), so the index never exceeds u8::MAX.
-#[allow(clippy::cast_possible_truncation)]
 fn generate_tokens(
     manifest: &BoardManifest,
     pipeline: &PipelineFile,
@@ -53,7 +50,7 @@ fn generate_tokens(
     ts.extend(backend.emit_board_peripherals(manifest, driver_schemas));
     ts.extend(buses::emit_bus_statics(pipeline, manifest, backend)?);
 
-    for (source_idx, source) in pipeline.sources.iter().enumerate() {
+    for source in &pipeline.sources {
         let device = manifest
             .devices
             .iter()
@@ -78,7 +75,6 @@ fn generate_tokens(
         })?;
         ts.extend(source_task::emit_source_task(
             source,
-            source_idx as u8,
             device,
             bus_cfg,
             &schema,
@@ -841,11 +837,14 @@ devices:
             output.contains("driver.init(&mut bus)"),
             "missing in-loop init() bring-up call:\n{output}"
         );
-        // Init failure path — emits Down but is NON-terminal: retries via
+        // Init failure path — reports Down but is NON-terminal: retries via
         // `continue`, never `return`.
         assert!(
-            output.contains("DriverHealth::Down"),
-            "missing Down emission on init failure:\n{output}"
+            output
+                .split_whitespace()
+                .collect::<String>()
+                .contains("health.init_failed("),
+            "missing Down report on init failure:\n{output}"
         );
         assert!(
             output.contains("continue"),
@@ -855,33 +854,129 @@ devices:
             !output.contains("return;"),
             "init failure must not early-return / exit the task:\n{output}"
         );
-        // Sample failure path — first failure → Degraded
         assert!(
-            output.contains("DriverHealth::Degraded"),
-            "missing Degraded emission on sample error:\n{output}"
+            output
+                .split_whitespace()
+                .collect::<String>()
+                .contains("health.sample_failed("),
+            "missing Degraded report on sample error:\n{output}"
         );
         // Degrading must invalidate this source's retained taps.
         assert!(
             output.contains(".clear()"),
             "missing retained-tap clear() on degradation:\n{output}"
         );
-        // Recovery path
         assert!(
-            output.contains("DriverHealth::Up"),
-            "missing Up emission on recovery:\n{output}"
+            output
+                .split_whitespace()
+                .collect::<String>()
+                .contains("health.sample_ok(ts)"),
+            "missing Up report on a successful sample:\n{output}"
         );
-        // Transition guards — must only emit on state change
+    }
+
+    fn two_source_pipeline(first: &str, second: &str) -> PipelineFile {
+        let source = |id: &str| Source {
+            id: id.into(),
+            device: "bme280".into(),
+            config: IndexMap::new(),
+        };
+        PipelineFile {
+            pipeline: PipelineInfo { id: "test".into() },
+            sources: vec![source(first), source(second)],
+            steps: vec![],
+            taps: vec![],
+            outlets: vec![],
+        }
+    }
+
+    fn generate_with_bme280(pipeline: &PipelineFile) -> String {
+        let mut driver_schemas = IndexMap::new();
+        driver_schemas.insert("bme280".into(), bme280_schema());
+        generate(
+            &test_manifest(),
+            pipeline,
+            &driver_schemas,
+            &IndexMap::new(),
+            &MockBackend,
+        )
+        .unwrap()
+    }
+
+    /// The generated task of source `id`, with whitespace removed.
+    fn task_body(output: &str, id: &str) -> String {
+        let start = output
+            .find(&format!("async fn {id}_task("))
+            .unwrap_or_else(|| panic!("no task for `{id}` in:\n{output}"));
+        let rest = &output[start..];
+        let end = rest.find("\n}\n").map_or(rest.len(), |i| i + 2);
+        rest[..end].split_whitespace().collect()
+    }
+
+    #[test]
+    fn a_source_task_tracks_its_health_from_the_start() {
+        let output = generate_with_bme280(&two_tap_pipeline());
+        let task = task_body(&output, "bme280");
+
         assert!(
-            output.contains("health != DriverHealth::Up"),
-            "missing Up transition guard:\n{output}"
+            task.contains(
+                "letmuthealth=SourceHealth::new(\"bme280\",&TAP__SIGNAL_LAYER_HEALTH,&TAP__SIGNAL_LAYER_HEALTH_BME280,"
+            ),
+            "task must track its health from the start:\n{output}"
         );
         assert!(
-            output.contains("health == DriverHealth::Up"),
-            "missing Degraded transition guard:\n{output}"
+            !task.contains("DriverHealth::Up"),
+            "task must not assume Up:\n{output}"
         );
-        assert!(
-            output.contains("health != DriverHealth::Down"),
-            "missing Down transition guard:\n{output}"
+    }
+
+    #[test]
+    fn every_source_gets_a_retained_health_tap_named_after_its_id() {
+        let output = generate_with_bme280(&two_source_pipeline("indoor", "out-door"));
+        let flat: String = output.split_whitespace().collect();
+
+        for (id, static_name) in [
+            ("indoor", "TAP__SIGNAL_LAYER_HEALTH_INDOOR"),
+            ("out-door", "TAP__SIGNAL_LAYER_HEALTH_OUT_DOOR"),
+        ] {
+            assert!(
+                flat.contains(&format!(
+                    "pubstatic{static_name}:RetainedSlot<DriverHealth>=RetainedSlot::new();"
+                )),
+                "missing retained health static of `{id}`:\n{output}"
+            );
+            assert!(
+                flat.contains(&format!(
+                    "\"_signal_layer_health.{id}\",SlotEntry::retained(&{static_name})"
+                )),
+                "missing retained health tap of `{id}`:\n{output}"
+            );
+        }
+    }
+
+    #[test]
+    fn reordering_sources_keeps_the_id_a_health_event_carries() {
+        let track_indoor = "SourceHealth::new(\"indoor\",&TAP__SIGNAL_LAYER_HEALTH,&TAP__SIGNAL_LAYER_HEALTH_INDOOR,";
+        let track_outdoor = "SourceHealth::new(\"outdoor\",&TAP__SIGNAL_LAYER_HEALTH,&TAP__SIGNAL_LAYER_HEALTH_OUTDOOR,";
+
+        let forward = generate_with_bme280(&two_source_pipeline("indoor", "outdoor"));
+        let reversed = generate_with_bme280(&two_source_pipeline("outdoor", "indoor"));
+
+        for output in [&forward, &reversed] {
+            let indoor = task_body(output, "indoor");
+            let outdoor = task_body(output, "outdoor");
+            assert!(indoor.contains(track_indoor), "in:\n{output}");
+            assert!(outdoor.contains(track_outdoor), "in:\n{output}");
+            assert!(!indoor.contains("\"outdoor\""), "in:\n{output}");
+            assert!(!outdoor.contains("\"indoor\""), "in:\n{output}");
+        }
+        assert_eq!(
+            task_body(&forward, "indoor"),
+            task_body(&reversed, "indoor")
+        );
+        assert_eq!(
+            task_body(&forward, "outdoor"),
+            task_body(&reversed, "outdoor")
         );
     }
 

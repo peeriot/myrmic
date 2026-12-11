@@ -1,4 +1,4 @@
-//! Tap slot statics, including the auto-registered shared health tap.
+//! Tap slot statics, including the auto-registered health taps.
 
 use anyhow::{Result, anyhow};
 use proc_macro2::TokenStream;
@@ -7,16 +7,24 @@ use quote::quote;
 use crate::ChipBackend;
 use crate::pipeline::{PipelineFile, TapKind};
 
-use super::helpers::{rust_type_tokens, stream_kind_tokens, tap_static_ident};
+use super::helpers::{
+    health_static_ident, health_tap_name, rust_type_tokens, stream_kind_tokens, tap_static_ident,
+};
 
 pub(crate) fn emit_tap_statics(pipeline: &PipelineFile) -> Result<TokenStream> {
     let mut ts = TokenStream::new();
 
-    // Auto-register the shared health event tap whenever there is at least one source.
-    // One tap for all sources — keeps MAX_TAPS headroom regardless of source count.
+    // The shared health event tap carries every source's changes; each source
+    // also keeps its current state on a retained tap of its own.
     if !pipeline.sources.is_empty() {
         ts.extend(quote! {
             pub static TAP__SIGNAL_LAYER_HEALTH: EventSlot<HealthEvent> = EventSlot::new();
+        });
+    }
+    for source in &pipeline.sources {
+        let static_name = health_static_ident(&source.id);
+        ts.extend(quote! {
+            pub static #static_name: RetainedSlot<DriverHealth> = RetainedSlot::new();
         });
     }
 
@@ -56,6 +64,13 @@ pub(crate) fn emit_register_taps(pipeline: &PipelineFile) -> Result<TokenStream>
     if !pipeline.sources.is_empty() {
         regs.extend(quote! {
             registry.register("_signal_layer_health", SlotEntry::event(&TAP__SIGNAL_LAYER_HEALTH))?;
+        });
+    }
+    for source in &pipeline.sources {
+        let name = health_tap_name(&source.id);
+        let static_name = health_static_ident(&source.id);
+        regs.extend(quote! {
+            registry.register(#name, SlotEntry::retained(&#static_name))?;
         });
     }
 

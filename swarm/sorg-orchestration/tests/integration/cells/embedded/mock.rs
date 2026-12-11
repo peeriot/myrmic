@@ -37,6 +37,40 @@ pub enum DeployResponseMode {
     /// Consume and delete the command but never reply, so the orchestrator
     /// times out waiting for a confirmation.
     Silent,
+    /// Reply with the given steps in order, each after its own delay, like a
+    /// board that confirms progress while it downloads and initializes. The
+    /// mock handles no further command while the steps run, as a real board.
+    Staged(Vec<(Duration, StagedStep)>),
+    /// Like [`Self::ConfirmSuccess`] for a deploy, but a `Delete` is consumed
+    /// without a confirmation, so a rollback of the cell waits for its timeout.
+    ConfirmSuccessSilentDelete,
+    /// Picks the mode by the SRI of the command; an SRI not listed is confirmed
+    /// as in [`Self::ConfirmSuccess`].
+    PerSri(Vec<(Sri, DeployResponseMode)>),
+}
+
+impl DeployResponseMode {
+    /// The mode that applies to `sri`, resolving [`Self::PerSri`] recursively.
+    fn for_sri(&self, sri: Sri) -> &Self {
+        match self {
+            Self::PerSri(modes) => modes
+                .iter()
+                .find(|(s, _)| *s == sri)
+                .map_or(&Self::ConfirmSuccess, |(_, mode)| mode.for_sri(sri)),
+            mode => mode,
+        }
+    }
+}
+
+/// One confirmation of a [`DeployResponseMode::Staged`] reply.
+#[derive(Debug, Clone)]
+pub enum StagedStep {
+    /// `DeploymentConfirmation::Downloading`.
+    Downloading,
+    /// `DeploymentConfirmation::Initializing`.
+    Initializing,
+    /// `DeploymentConfirmation::Deployed` with the given failure, if any.
+    Deployed(Option<String>),
 }
 
 /// A mock embedded execution runtime running on its own zenoh session.
@@ -45,6 +79,7 @@ pub struct MockEmbeddedExec {
     received: Arc<Mutex<Vec<DeploymentCommand>>>,
     session: Session,
     poll_task: tokio::task::JoinHandle<()>,
+    lease_task: Option<tokio::task::JoinHandle<()>>,
     _liveliness_token: zenoh::liveliness::LivelinessToken,
 }
 
@@ -54,6 +89,35 @@ impl MockEmbeddedExec {
     /// transport lease. It registers in the exec registry with the capability tags of `target` and
     /// starts the background loop that consumes deployment commands and responds per `mode`.
     pub async fn spawn(target: Platform, mode: DeployResponseMode, config: zenoh::Config) -> Self {
+        Self::spawn_inner(target, mode, config, None).await
+    }
+
+    /// Like [`Self::spawn`], but the node lease has a short `ttl` and a task renews it (with an
+    /// increasing seq) until [`Self::stop_lease_renewal`] is called, so the mock can play a board
+    /// that dies while its zenoh session stays up.
+    pub async fn spawn_with_lease(
+        target: Platform,
+        mode: DeployResponseMode,
+        config: zenoh::Config,
+        ttl: Duration,
+    ) -> Self {
+        Self::spawn_inner(target, mode, config, Some(ttl)).await
+    }
+
+    /// Stops the lease renewer started by [`Self::spawn_with_lease`]; the lease then expires `ttl`
+    /// after its last renewal.
+    pub fn stop_lease_renewal(&mut self) {
+        if let Some(task) = self.lease_task.take() {
+            task.abort();
+        }
+    }
+
+    async fn spawn_inner(
+        target: Platform,
+        mode: DeployResponseMode,
+        config: zenoh::Config,
+        lease_ttl: Option<Duration>,
+    ) -> Self {
         const MAX_ATTEMPTS: u32 = 5;
         const RETRY_DELAY: Duration = Duration::from_secs(2);
 
@@ -102,14 +166,35 @@ impl MockEmbeddedExec {
                 .as_millis(),
         )
         .unwrap_or(u64::MAX);
-        let lease = cell_protocol::NodeLease {
+        let mut lease = cell_protocol::NodeLease {
             device_id: id.to_string(),
             seq,
-            ttl_ms: 3_600_000,
+            ttl_ms: lease_ttl.map_or(3_600_000, |ttl| {
+                u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX)
+            }),
         };
         sorg_common::node_lease::renew_lease(&session, id, &lease, Duration::from_hours(2))
             .await
             .expect("mock embedded exec failed to write its node lease");
+        let lease_task = lease_ttl.map(|ttl| {
+            let session = session.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(ttl / 4).await;
+                    lease.seq += 1;
+                    if let Err(err) = sorg_common::node_lease::renew_lease(
+                        &session,
+                        id,
+                        &lease,
+                        Duration::from_hours(2),
+                    )
+                    .await
+                    {
+                        tracing::warn!("mock-embedded: lease renewal failed: {err}");
+                    }
+                }
+            })
+        });
 
         // On real hardware, zenoh-nano announces liveliness by sending a raw
         // DeclareSubscriber on the @/liveliness/<zid> key expression — it has
@@ -139,6 +224,7 @@ impl MockEmbeddedExec {
             received,
             session,
             poll_task,
+            lease_task,
             _liveliness_token: liveliness_token,
         }
     }
@@ -159,10 +245,24 @@ impl MockEmbeddedExec {
             .clone()
     }
 
+    /// Writes `confirmation` into the board's responses table, as a board
+    /// would, e.g. to leave a stale row behind from an earlier attempt.
+    pub async fn write_response(&self, confirmation: &DeploymentConfirmation) {
+        write_confirmation(
+            &DbClient::new(&self.session),
+            &scope_of_deployment(self.id),
+            confirmation,
+        )
+        .await;
+    }
+
     /// Kills the mock by dropping its zenoh session, simulating an embedded
     /// node crash. Returns the deployment commands received before death.
     pub fn kill(self) -> Vec<DeploymentCommand> {
         self.poll_task.abort();
+        if let Some(task) = &self.lease_task {
+            task.abort();
+        }
         let commands = self
             .received
             .lock()
@@ -193,6 +293,12 @@ async fn run_poll_loop(
                         respond(&db, &scope, &mode, sri).await;
                     }
                     DeploymentCommand::Delete { sri } => {
+                        if matches!(
+                            mode.for_sri(sri),
+                            DeployResponseMode::ConfirmSuccessSilentDelete
+                        ) {
+                            continue;
+                        }
                         write_confirmation(&db, &scope, &DeploymentConfirmation::Deleted { sri })
                             .await;
                     }
@@ -205,8 +311,8 @@ async fn run_poll_loop(
 
 /// Writes the confirmation dictated by `mode`, or nothing in [`DeployResponseMode::Silent`].
 async fn respond(db: &DbClient, scope: &Scope, mode: &DeployResponseMode, sri: Sri) {
-    let confirmation = match mode {
-        DeployResponseMode::ConfirmSuccess => {
+    let confirmation = match mode.for_sri(sri) {
+        DeployResponseMode::ConfirmSuccess | DeployResponseMode::ConfirmSuccessSilentDelete => {
             DeploymentConfirmation::Deployed { failure: None, sri }
         }
         DeployResponseMode::ConfirmFailure(msg) => DeploymentConfirmation::Deployed {
@@ -214,6 +320,22 @@ async fn respond(db: &DbClient, scope: &Scope, mode: &DeployResponseMode, sri: S
             sri,
         },
         DeployResponseMode::Silent => return,
+        DeployResponseMode::PerSri(_) => unreachable!("for_sri resolves PerSri"),
+        DeployResponseMode::Staged(steps) => {
+            for (delay, step) in steps {
+                tokio::time::sleep(*delay).await;
+                let confirmation = match step {
+                    StagedStep::Downloading => DeploymentConfirmation::Downloading { sri },
+                    StagedStep::Initializing => DeploymentConfirmation::Initializing { sri },
+                    StagedStep::Deployed(failure) => DeploymentConfirmation::Deployed {
+                        failure: failure.clone(),
+                        sri,
+                    },
+                };
+                write_confirmation(db, scope, &confirmation).await;
+            }
+            return;
+        }
     };
     write_confirmation(db, scope, &confirmation).await;
 }
