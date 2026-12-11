@@ -4298,9 +4298,14 @@ dependencies = [
  "embassy-time",
  "esp-alloc",
  "esp-hal",
+ "esp-watchdog-record",
  "log",
  "static_assertions",
 ]
+
+[[package]]
+name = "esp-watchdog-record"
+version = "0.7.1"
 
 [[package]]
 name = "esp-wifi-sys-esp32"
