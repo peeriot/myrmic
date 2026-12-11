@@ -1,7 +1,7 @@
 //! Root restart across a runtime restart on a single-node swarm
 //! (peeriot/myrmic#43): the exec's boot sweep has to report the roots of its
 //! previous incarnation, or the orchestrator reads their absence as an
-//! operator undeploy and drops the spec.
+//! operator undeploy and drops the spec. Also what that sweep leaves alone.
 //!
 //! The test talks to the node through a bare zenoh session, like a client
 //! would: a swarm node in the test process would observe the old incarnation
@@ -10,10 +10,11 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use cell_protocol::{BlobHash, Gen, RuntimeId, Sri, scope_of_cell};
+use cell_protocol::{BlobHash, CellInstance, Gen, PlacementEntry, RuntimeId, Sri, scope_of_cell};
 use sorg_common::{
-    CellConfig, CellDeployment, DbClient, DeployRequest, RestartPolicy, RestartType,
-    instance_registry, list_placements, node_lease, root_death, root_restart,
+    CellConfig, CellDeployment, DbClient, DeployRequest, FenceOutcome, PlacementClaimOutcome,
+    RestartPolicy, RestartType, claim_placement, commit_placement, instance_registry,
+    list_placements, node_lease, remove_placement, root_death, root_restart,
 };
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
@@ -23,7 +24,7 @@ use test_framework::{
         self, SorgExt, Swarm,
         rt::{Running, Stopped},
     },
-    wait::{DEFAULT_POLL_INTERVAL, wait_until},
+    wait::{DEFAULT_POLL_INTERVAL, check_throughout, wait_until},
 };
 use zenoh::{Session, config::ZenohId};
 
@@ -229,6 +230,121 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
         count_reaches(session, before + 1).await,
         "restarted counter root should process the increment (count -> {})",
         before + 1
+    );
+    Ok(())
+}
+
+// The sweep reads a remnant's placement row and its instance row separately, so
+// the instance row it reads can belong to a newer deploy, one that took the cell
+// over while this runtime was away. That instance is alive elsewhere: the sweep
+// releases the remnant's placement and leaves the newer instance row alone.
+#[test_framework::test(worker_threads = 1)]
+async fn startup_sweep_leaves_a_newer_deploys_instance_alone() -> anyhow::Result<()> {
+    // Arrange - the counter placed on the node, and a newer deploy's instance row
+    // next to its placement row, as the sweep reads them after a takeover
+    let (swarm, node) = start_node().await?;
+    let session = swarm.get_session();
+    let sri = to_sri(COUNTER_SRI);
+
+    let class = register_fixture_class_with(COUNTER.dir, COUNTER.name, session).await;
+    swarm
+        .get_sorg()
+        .deploy_cells(DeployRequest::new(vec![CellDeployment::new(
+            sri,
+            CellConfig::Wasm { class },
+        )]))
+        .await
+        .context("failed to deploy the counter")?;
+    let instance = instance_registry::get_instance(session, &sri)
+        .await?
+        .context("the deployed counter has an instance row")?;
+    let newer = CellInstance {
+        gen_id: Gen::from_timestamp(&session.new_timestamp()),
+        ..instance
+    };
+    instance_registry::insert_registry_entry(session, &newer).await?;
+
+    // Act - SIGKILL the runtime and start it again; its sweep releases the
+    // counter's placement row
+    let _node = restart(&swarm, node).await?;
+    assert!(
+        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+            placement_gen(session, sri).await.is_none()
+        })
+        .await,
+        "the sweep did not release the counter's placement within {RESTART_WAIT:?}"
+    );
+
+    // Assert - the newer instance row stays; the sweep removes an instance row
+    // right after the placement row, so a few seconds cover it
+    check_throughout(Duration::from_secs(5), async || {
+        let current = instance_registry::get_instance(session, &sri)
+            .await?
+            .map(|instance| instance.gen_id);
+        anyhow::ensure!(
+            current == Some(newer.gen_id),
+            "the sweep removed the newer deploy's instance row: newest is now {current:?}"
+        );
+        tokio::time::sleep(DEFAULT_POLL_INTERVAL).await;
+        Ok(())
+    })
+    .await
+}
+
+/// Bug reproduction and regression test: a restart whose new incarnation dies before its init
+/// registers it leaves the old incarnation's instance row next to the new placement. The sweep took
+/// that older row for a newer deploy's and reported no death, so the root was neither restarted
+/// nor dropped. It reports the death, and the root comes back.
+#[test_framework::test(worker_threads = 1)]
+async fn startup_sweep_reports_a_remnant_whose_instance_row_is_older() -> anyhow::Result<()> {
+    // Arrange - the counter root placed on the node, its placement row replaced
+    // by a newer generation's, as a restart that never got to register leaves it
+    let (swarm, node) = start_node().await?;
+    let session = swarm.get_session();
+    let sri = to_sri(COUNTER_SRI);
+
+    let class = register_fixture_class_with(COUNTER.dir, COUNTER.name, session).await;
+    deploy_counter_root(&swarm, class).await?;
+    let placement = list_placements(session)
+        .await?
+        .into_iter()
+        .find(|placement| placement.sri == sri)
+        .context("the deployed counter root is placed")?;
+    // the steps of a redeploy: release the old placement, claim the cell anew, commit the host
+    let released = remove_placement(session, &sri, placement.gen_id).await?;
+    anyhow::ensure!(
+        released == FenceOutcome::Applied,
+        "the deployed placement row was not released: {released:?}"
+    );
+    let unregistered = PlacementEntry {
+        gen_id: Gen::from_timestamp(&session.new_timestamp()),
+        ..placement
+    };
+    let claimed = claim_placement(session, unregistered.clone()).await?;
+    anyhow::ensure!(
+        claimed == PlacementClaimOutcome::Claimed,
+        "the cell was not claimed anew: {claimed:?}"
+    );
+    let committed = commit_placement(session, unregistered.clone()).await?;
+    anyhow::ensure!(
+        committed == FenceOutcome::Applied,
+        "the newer placement row was not committed: {committed:?}"
+    );
+    let unregistered = unregistered.gen_id;
+
+    // Act - SIGKILL the runtime and start it again; its sweep finds the newer
+    // placement row and the older instance row
+    let _node = restart(&swarm, node).await?;
+
+    // Assert - the root is placed again, past the unregistered generation
+    assert!(
+        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+            placement_gen(session, sri)
+                .await
+                .is_some_and(|gen_id| gen_id > unregistered)
+        })
+        .await,
+        "the root was not restarted within {RESTART_WAIT:?}"
     );
     Ok(())
 }
