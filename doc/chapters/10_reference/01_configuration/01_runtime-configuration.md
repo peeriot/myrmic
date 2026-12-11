@@ -68,7 +68,7 @@ When this section is present, the runtime also runs the onboarding installer, wh
 
 Configures the self-organization behavior.
 
-- `init_timeout_secs` *(optional)* - How long the Self Organization Layer waits for a runtime to confirm a deployment, in seconds. If exceeded, the entire deployment is rolled back. Defaults to `15.0`.
+- `init_timeout_secs` *(optional)* - How long the Self Organization Layer waits for each confirmation step of a deployment, in seconds: a Linux runtime's answer, or, on an embedded board, the start of the module download and then the end of `#[init]`. An embedded board's module download itself is bounded by its node lease instead, so a board whose lease lapses fails the deployment. A deployment also ends at the requester's timeout. If a limit is exceeded, the entire deployment is rolled back and reported as `Timeout`; a timed-out embedded deployment is also cancelled on the board. Defaults to `15.0`.
 
 ## `telemetry`
 

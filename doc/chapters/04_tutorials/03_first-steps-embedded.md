@@ -200,13 +200,12 @@ Deploy the cell for the device platform `riscv32imac`. That rebuilds it and ahea
 it with `wamrc`. Your Linux runtime is in the swarm too and could host the cell, so `--tag esp32c6`
 pins the placement to the board.
 
-One flag matters here: `--timeout`. A cell's first deployment to a board transfers the compiled
-module over the network and writes it into the device's flash, which takes longer than the CLI's
-default wait. Give it room - a redeploy of the *same* module skips the transfer and returns at once,
-so the longer timeout only ever costs you on the first deploy or a slow network:
+A cell's first deployment to a board transfers the compiled module over the network and writes it
+into the device's flash. For deployments with a `riscv32imac` class the CLI therefore waits up to 5
+minutes by default instead of 15 seconds; `--timeout` overrides that.
 
 ```bash
-myrmic deploy ~/esp-tutorial/counter --platform riscv32imac --tag esp32c6 --timeout 90s
+myrmic deploy ~/esp-tutorial/counter --platform riscv32imac --tag esp32c6
 ```
 
 Expected output - `wamrc` compiles the module, then the runtime confirms placement on the board:
@@ -293,8 +292,8 @@ your keyboard, without wiring a single pin.
   node carrying an `esp32c6` tag.
 - A cell is written once and targeted at deploy time: `--platform riscv32imac` ahead-of-time
   compiles it with `wamrc`, and `--tag esp32c6` places it on the board rather than the Linux runtime.
-- A first deployment to a board transfers the module into flash, so it needs a longer `--timeout`;
-  redeploying the same module skips the transfer.
+- A first deployment to a board transfers the module into flash, so the CLI waits up to 5 minutes
+  for it by default; redeploying the same module skips the transfer.
 - `myrmic send` drives a deployed cell, and `myrmic flash --monitor` shows the board's own logs as it
   handles each command.
 

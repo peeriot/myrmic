@@ -339,8 +339,10 @@ where
 /// unless the shim sets another timeout ([`Myrmic::timeout`]). The CLI's own default, 500 ms, is
 /// too short for a swarm across a VPN: a fresh session plus a reply through a router at about 30 ms
 /// round trip don't always fit in it. A runtime that answers sooner ends the wait sooner, so a fast
-/// swarm loses nothing.
-pub const DEFAULT_CLI_TIMEOUT: Duration = Duration::from_secs(5);
+/// swarm loses nothing. It matches the sorg client's own default (15 s): the orchestration ends a
+/// deploy shortly before the requester's timeout, and a debug build can need a few seconds to
+/// deploy an app.
+pub const DEFAULT_CLI_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `timeout` as the value of the CLI's `--timeout`
 fn timeout_arg(timeout: Duration) -> String {
