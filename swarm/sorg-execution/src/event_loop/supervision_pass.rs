@@ -183,9 +183,13 @@ impl Runtime {
 
         let mut done = true;
         for (sri, gen_id) in remnants {
-            let instance_gen =
+            let reported_instance =
                 match sorg_common::instance_registry::get_instance(&self.session, &sri).await {
-                    Ok(Some(instance)) => {
+                    // The remnant's own instance, or, when the remnant's deploy never
+                    // registered (a restart whose init didn't finish), the row of the
+                    // incarnation before it: the cell died here either way, and the
+                    // report is what makes the orchestrator restart a root.
+                    Ok(Some(instance)) if instance.gen_id <= gen_id => {
                         // Report precedes cleanup: an unsent report is retried next
                         // pass while the rows still exist. Roots record a root-death
                         // signal; parented cells notify the parent; detached: none.
@@ -206,7 +210,11 @@ impl Runtime {
                         }
                         Some(instance.gen_id)
                     }
-                    Ok(None) => None,
+                    // No incarnation of the cell ever registered, or the instance row
+                    // read is a newer deploy's, one that took the cell over and runs
+                    // elsewhere (the placement read before didn't see it yet): either
+                    // way, no death to report and no row to remove.
+                    Ok(Some(_) | None) => None,
                     Err(err) => {
                         warn!("startup sweep: instance read for '{sri}' failed: {err}");
                         done = false;
@@ -214,7 +222,7 @@ impl Runtime {
                     }
                 };
             self.cleanup.push(CleanupAction::ReleaseCell(sri, gen_id));
-            if let Some(instance_gen) = instance_gen {
+            if let Some(instance_gen) = reported_instance {
                 self.cleanup
                     .push(CleanupAction::RemoveInstance(sri, instance_gen));
             }

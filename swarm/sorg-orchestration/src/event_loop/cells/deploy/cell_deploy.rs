@@ -6,7 +6,7 @@ use cell_protocol::{PlacementEntry, PlacementKind, RuntimeId, Sri};
 use sorg_common::{
     CellDeployment, CellFailure, CellFailureKind, DeployRequest, DeployResponse,
     DeployedCell as DeploymentResult, DeploymentError, FenceOutcome, PlacementClaimOutcome,
-    SorgPayload, bail, claim_placement, commit_placement, get_placement, list_placements,
+    SorgPayload, claim_placement, commit_placement, get_placement, list_placements,
     remove_placement, zenoh_err,
 };
 use tokio::time::Instant;
@@ -15,6 +15,7 @@ use zenoh::query::Query;
 
 use crate::Result;
 use crate::event_loop::Runtime;
+use crate::event_loop::cells::get_request;
 
 use super::placement::PlacementRequest;
 use super::{cell_failure_kind, reply_deployment_err};
@@ -132,10 +133,14 @@ struct DeployedCell {
 
 impl Runtime {
     pub(in crate::event_loop) async fn handle_deploy_cell_query(&self, query: Query) -> Result<()> {
-        let Some(payload) = query.payload() else {
-            bail!("cell deploy query without payload");
+        let request: DeployRequest = match get_request(&query, "orch: deser deploy request") {
+            Ok(request) => request,
+            Err(err) => {
+                reply_deployment_err(&query, DeploymentError::InvalidRequest(err.to_string()))
+                    .await;
+                return Ok(());
+            }
         };
-        let request = DeployRequest::from_payload(payload, "orch: deser deploy request")?;
 
         let deadline = request.timeout.and_then(|timeout| {
             Instant::now().checked_add(timeout.saturating_sub(reply_margin(timeout)))

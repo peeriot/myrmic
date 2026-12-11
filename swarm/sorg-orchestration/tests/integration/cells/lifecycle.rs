@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use cell_protocol::{BlobHash, Sri, scope_of_cell};
 use claims::{assert_err, assert_matches};
-use sorg_common::{DeploymentError, RequirementTags};
+use sorg_common::{DeploymentError, RequirementTags, SorgPayload, TOPIC_ORCH_CELL_DEPLOY};
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
     overlay::MulticastGroup,
@@ -153,6 +153,53 @@ pub async fn load_error_unregistered_class() -> anyhow::Result<()> {
         assert_err!(result),
         DeploymentError::UnknownClass { class } if class == missing,
         "expected UnknownClass naming the class that is not registered"
+    );
+    Ok(())
+}
+
+// A deploy request that doesn't decode is the querier's error: the orchestrator refuses it and
+// keeps serving. It used to end the orchestration loop, and with it the runtime.
+#[test_framework::test(worker_threads = 1)]
+pub async fn an_undecodable_deploy_request_leaves_the_orchestrator_serving() -> anyhow::Result<()> {
+    // Arrange - orch + exec
+    let t = start_cell_node([]).await?;
+
+    // Act - send a deploy query whose payload is no deploy request
+    let replies = t
+        .swarm
+        .get_session()
+        .get(TOPIC_ORCH_CELL_DEPLOY)
+        .payload(vec![0xff, 0xff, 0xff])
+        .timeout(Duration::from_secs(10))
+        .await
+        .map_err(|err| anyhow::anyhow!(err))?;
+    let reply = replies
+        .recv_async()
+        .await
+        .map_err(|err| anyhow::anyhow!("the orchestrator didn't reply: {err}"))?;
+
+    // Assert - it is refused as invalid, and the next deploy is still answered
+    let Err(refusal) = reply.result() else {
+        anyhow::bail!("the orchestrator accepted an undecodable deploy request");
+    };
+    assert_matches!(
+        DeploymentError::from_payload(refusal.payload(), "deser the deploy refusal")?,
+        DeploymentError::InvalidRequest(_)
+    );
+    let missing = BlobHash::of(b"nonexistent");
+    let result = t
+        .swarm
+        .get_sorg()
+        .deploy_wasm_cell(
+            Sri::from_target(DUMMY_CELL_SRI)?,
+            missing,
+            RequirementTags::default(),
+        )
+        .await;
+    assert_matches!(
+        assert_err!(result),
+        DeploymentError::UnknownClass { .. },
+        "the orchestrator stopped serving after the undecodable request"
     );
     Ok(())
 }

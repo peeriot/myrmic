@@ -27,5 +27,5 @@ pub(super) async fn reply_deployment_err(query: &Query, err: DeploymentError) {
     let payload = err
         .to_payload()
         .expect("DeploymentError serialization is infallible");
-    let _ = query.reply_err(payload).await;
+    super::reply_err(query, payload).await;
 }

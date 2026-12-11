@@ -3,14 +3,15 @@ mod linux;
 
 use cell_protocol::{ExecRuntimeInfo, Gen, PlacementKind, RuntimeKind, Sri};
 use sorg_common::{
-    CellUndeployRequest, FenceOutcome, SorgPayload, bail, gateway_config, get_placement,
-    remove_placement, zenoh_err,
+    CellUndeployRequest, FenceOutcome, bail, gateway_config, get_placement, remove_placement,
+    zenoh_err,
 };
 use tokio::time::Instant;
 use tracing::warn;
 use zenoh::query::Query;
 
 use super::deploy::terminate_bridge_cell;
+use super::{get_request, reply_err};
 use crate::Result;
 use crate::event_loop::Runtime;
 
@@ -19,11 +20,16 @@ impl Runtime {
         &self,
         query: Query,
     ) -> Result<()> {
-        let Some(payload) = query.payload() else {
-            bail!("cell undeploy query without payload");
-        };
-        let request =
-            CellUndeployRequest::from_payload(payload, "orch: deser cell undeploy request")?;
+        let request: CellUndeployRequest =
+            match get_request(&query, "orch: deser cell undeploy request") {
+                Ok(request) => request,
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    warn!("{err_msg}");
+                    reply_err(&query, err_msg).await;
+                    return Ok(());
+                }
+            };
         let cell_sri = &request.cell_sri;
 
         // A single-cell undeploy always tears down just that cell — a cell can
@@ -43,7 +49,7 @@ impl Runtime {
             Err(err) => {
                 let err_msg = err.to_string();
                 warn!("{err_msg}");
-                let _ = query.reply_err(err_msg.as_bytes().to_vec()).await;
+                reply_err(&query, err_msg).await;
                 Ok(())
             }
         }
