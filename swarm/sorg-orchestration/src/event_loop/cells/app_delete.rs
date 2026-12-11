@@ -1,8 +1,9 @@
 use cell_protocol::Sri;
-use sorg_common::{SorgPayload, bail, list_placements, zenoh_err};
+use sorg_common::{list_placements, zenoh_err};
 use tracing::warn;
 use zenoh::query::Query;
 
+use super::{get_request, reply_err};
 use crate::{Result, event_loop::Runtime};
 
 impl Runtime {
@@ -11,10 +12,15 @@ impl Runtime {
     /// separate app record exists — so this also catches cells spawned at
     /// runtime under the same app.
     pub(in crate::event_loop) async fn delete_app(&self, query: Query) -> Result<()> {
-        let Some(payload) = query.payload() else {
-            bail!("app delete query without payload");
+        let app_name: String = match get_request(&query, "orch: deser app delete request") {
+            Ok(app_name) => app_name,
+            Err(err) => {
+                let err_msg = err.to_string();
+                warn!("{err_msg}");
+                reply_err(&query, err_msg).await;
+                return Ok(());
+            }
         };
-        let app_name = String::from_payload(payload, "orch: deser app delete request")?;
 
         let members: Vec<Sri> = list_placements(&self.session)
             .await?
@@ -26,7 +32,7 @@ impl Runtime {
         if members.is_empty() {
             let err_msg = format!("app '{app_name}' is not deployed");
             warn!("{err_msg}");
-            let _ = query.reply_err(err_msg.as_bytes().to_vec()).await;
+            reply_err(&query, err_msg).await;
             return Ok(());
         }
 
@@ -47,7 +53,7 @@ impl Runtime {
         } else {
             let err_msg = format!("app delete partially failed: {}", errors.join("; "));
             warn!("{err_msg}");
-            let _ = query.reply_err(err_msg.as_bytes().to_vec()).await;
+            reply_err(&query, err_msg).await;
         }
         Ok(())
     }

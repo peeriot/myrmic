@@ -40,6 +40,8 @@ pub enum DeploymentError {
     QueryTimeout,
     /// An orchestrator-internal failure (datalayer error, serialization, …).
     Internal(String),
+    /// The request couldn't be read: no payload, or one that doesn't decode.
+    InvalidRequest(String),
 }
 
 /// Why a single cell could not be placed on any runtime.
@@ -171,6 +173,7 @@ impl Display for DeploymentError {
                 class.to_hex()
             ),
             Self::Internal(msg) => write!(f, "{msg}"),
+            Self::InvalidRequest(msg) => write!(f, "invalid deployment request: {msg}"),
             Self::PlacementConflicts => write!(
                 f,
                 "no valid placement exists: cells conflict over shared constrained resources"
