@@ -146,7 +146,7 @@ Now the page. Create `dashboard/assets/index.html` with:
       stream.onmessage = (e) => {
         const msg = JSON.parse(e.data);
         // Take the token from every `ready`: after an automatic reconnect
-        // the gateway may have opened a new session.
+        // the gateway always opens a new session.
         if (msg.type === 'ready') {
           token = msg.token;
           document.getElementById('status').textContent = 'connected';
@@ -212,6 +212,14 @@ The reading half is the Smart Greenhouse loop, polling `beds.json` every two sec
 1. `GET /greenhouse/api` opens a stream. Its first message is `{"type":"ready","session":"...","token":"..."}`: the gateway has created a **session** for this browser tab. `session` is the identity cells reply to; `token` is the secret the page sends back. The response also sets a `myrmic_gw` cookie that ties the token to this browser. While the stream is open, the session is alive.
 2. A command is a `POST` to the same path, with the token in the `X-Gateway-Session` header (the browser adds the cookie by itself) and a small JSON envelope: the target cell as an SRN, the command name, and the payload as base64. The payload itself is what `myrmic send` would take - here the JSON string `"sectorA"`. If the session is gone, the `POST` gets `401`: the page drops that command and reopens the stream once for a new session.
 3. The gateway resolves the SRN, checks that the cell exists, and puts the command in its mailbox. The response is `202 Accepted`; the command runs in the swarm, and the page learns the outcome the same way anyone does - by watching the swarm change.
+
+Good to know about the stream:
+
+- Every message on it carries an event id that counts up per session.
+- When the browser's `EventSource` reconnects by itself, the gateway opens a new session and sends a new `ready`, which is why the page takes the token from every `ready`. Replies addressed to the old session, and replies in flight when the connection dropped, are lost.
+- A client that can set headers keeps its session instead: it opens the stream with the token in `X-Gateway-Session`.
+- A second stream on the same session ends the first with an `error` message `superseded`.
+- A mount answers `503` once it holds 1024 sessions.
 
 The page names its targets `bed-root` and `sensor-root`. It can, because they are roots with fixed names from `app_specs.yml`; it never handles a UUID.
 
