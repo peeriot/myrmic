@@ -292,11 +292,9 @@ myrmic cells
   ├─ sensor-3  025bda92-5332-557a-a2a7-ef8d8933c4a5  wasm  [c]a157d28  24s  —       moisture-sensor  sensor-root/sensor-3
   ├─ sensor-4  b86e8291-adb5-55e3-b058-1352fc57b966  wasm  [4]f741c9b  23s  —       moisture-sensor  sensor-root/sensor-4
   └─ sensor-5  3bc2a4a0-90f6-523c-b9d7-b2d93278c3d7  wasm  [4]f741c9b  7s   —       moisture-sensor  sensor-root/sensor-5
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  —            2b2ae79a-589a-42de-966d-a0c0c6920890  N/A   —           14s  —       —                —
 ```
 
-`bed-5` and `sensor-5`, both in sector B, both created from a browser. The button went browser → gateway → `bed-root`'s mailbox → `add_bed` → `spawn_bed`: the same path `myrmic send` took in Part 1, with a different client at the front. The nameless row below the rule is your browser tab: the gateway registers each open session as a placeholder cell so that cells can address replies to it, and the row disappears half a minute or so after the tab is closed. And the file the page polls now has five entries:
+`bed-5` and `sensor-5`, both in sector B, both created from a browser. The button went browser → gateway → `bed-root`'s mailbox → `add_bed` → `spawn_bed`: the same path `myrmic send` took in Part 1, with a different client at the front. The file the page polls now has five entries:
 
 ```text
 [{"index":1,"moisture":55.399963},{"index":2,"moisture":54.99996},{"index":3,"moisture":55.399963},{"index":4,"moisture":55.399963},{"index":5,"moisture":62.19999}]
