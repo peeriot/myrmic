@@ -17,6 +17,8 @@ use core::str::FromStr;
 #[cfg(not(target_os = "none"))]
 use std as sys;
 
+mod dead_letter;
+pub use dead_letter::*;
 mod exec_runtime;
 pub use exec_runtime::{CapabilityTag, ExecRuntimeInfo, ExecutionCapabilities, RuntimeKind};
 pub mod generations;
@@ -463,24 +465,6 @@ pub struct MailboxCommand {
     pub payload: Option<Vec<u8>>,
     /// Routing and tracing metadata attached to this command.
     pub attachment: CellAttachment,
-}
-
-/// A message that could not be delivered or processed, preserved for inspection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeadLetter {
-    /// Human-readable explanation of why the message was dead-lettered.
-    pub reason: String,
-    /// The original message content that failed delivery.
-    pub ty: DeadLetterType,
-}
-
-/// The original content of a dead-lettered message.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum DeadLetterType {
-    /// Raw bytes that could not be deserialized into a known message type.
-    Payload(Vec<u8>),
-    /// A well-formed command that failed to be delivered or processed.
-    Command(MailboxCommand),
 }
 
 /// An event delivered to a cell's mailbox, including its serialized payload and attachment metadata.

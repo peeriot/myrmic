@@ -34,6 +34,10 @@ const CRASHED_WRITE_KEY: &str = "crash/crashed_write";
 /// How long a handled command takes to show in the db.
 const HANDLE_WAIT: Duration = Duration::from_secs(10);
 
+/// How long the markers take behind a failing event: the event is tried three times, one mailbox
+/// poll interval (5 s, give or take 20%) apart, before the next message runs.
+const RETRIED_WAIT: Duration = Duration::from_secs(25);
+
 /// Deploys the crash cell as a root under `restart_type`, 200 ms between
 /// restarts.
 async fn deploy_root(
@@ -109,7 +113,7 @@ async fn handler_crash_returned_errors_keep_the_cell_running() -> anyhow::Result
     sorg.send(CRASH_SRI, "arm_fail_timer", None).await?;
 
     // Assert - the three markers ran in the first incarnation, which kept running
-    wait_for_stored(&t.swarm, HANDLED_KEY, 3, HANDLE_WAIT)
+    wait_for_stored(&t.swarm, HANDLED_KEY, 3, RETRIED_WAIT)
         .await
         .context("the cell stopped handling messages after a returned error")?;
     assert_eq!(

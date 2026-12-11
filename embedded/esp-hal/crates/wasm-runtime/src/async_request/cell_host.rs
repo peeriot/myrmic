@@ -21,28 +21,51 @@ use crate::CellMessage;
 /// OS channel to efficiently pass unparsed Cell messages from the db-client to the runtime
 pub static CELL_MSG_CHANNEL: Channel<CriticalSectionRawMutex, CellMessage, 8> = Channel::new();
 
+/// How the runtime ended a mailbox command, as the poller sees it.
+#[derive(Debug)]
+pub enum CommandOutcome {
+    /// The handler ran and its transaction committed.
+    Succeeded,
+    /// The guard was dropped without a verdict (a native cell, a torn-down
+    /// cell). The attempt count is left as it is.
+    Released,
+    /// The handler trapped or returned an error.
+    Failed(String),
+    /// The cell exports no handler for the command.
+    NoHandler,
+}
+
 /// Released once the runtime is done with a mailbox command — its removal
 /// committed, or its transaction rolled back — so the poller knows the message is
 /// no longer in flight and may read the mailbox again.
 ///
 /// One signal is enough: the poller hands over a single mailbox command at a time
 /// and waits here before the next, so there is never more than one in flight.
-static COMMAND_HANDLED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static COMMAND_HANDLED: Signal<CriticalSectionRawMutex, CommandOutcome> = Signal::new();
 
-/// Releases the poller waiting on the mailbox command in flight. Fires on drop,
-/// so a trapping handler, an early return, or a torn-down cell all release it.
-#[derive(Debug)]
-pub struct CommandHandledGuard;
+/// Releases the poller waiting on the mailbox command in flight, with the
+/// outcome reported through [`report`](Self::report), or `Released` when none
+/// was. Fires on drop, so a trapping handler, an early return, or a torn-down
+/// cell all release it.
+#[derive(Debug, Default)]
+pub struct CommandHandledGuard(Option<CommandOutcome>);
+
+impl CommandHandledGuard {
+    /// Records how the command ended; the poller learns it when the guard drops.
+    pub fn report(&mut self, outcome: CommandOutcome) {
+        self.0 = Some(outcome);
+    }
+}
 
 impl Drop for CommandHandledGuard {
     fn drop(&mut self) {
-        COMMAND_HANDLED.signal(());
+        COMMAND_HANDLED.signal(self.0.take().unwrap_or(CommandOutcome::Released));
     }
 }
 
 /// Waits until the runtime is done with the mailbox command in flight.
-pub async fn command_handled() {
-    COMMAND_HANDLED.wait().await;
+pub async fn command_handled() -> CommandOutcome {
+    COMMAND_HANDLED.wait().await
 }
 
 /// Drops a completion left over from an abandoned batch or a previous cell, so

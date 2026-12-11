@@ -173,7 +173,7 @@ fn print_event(id: &[u8], event: &MailboxEvent) {
 }
 
 /// Insertion time from a row id (a `UUIDv7` for events), `None` otherwise.
-fn insertion_time(id: &[u8]) -> Option<SystemTime> {
+pub(crate) fn insertion_time(id: &[u8]) -> Option<SystemTime> {
     let uuid = uuid::Uuid::from_slice(id).ok()?;
     let ts = uuid.get_timestamp()?;
     let (secs, nanos) = ts.to_unix();

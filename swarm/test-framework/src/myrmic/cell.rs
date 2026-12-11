@@ -202,6 +202,15 @@ where
         self.myrmic.send(&self.sri, command, payload).await
     }
 
+    /// run: myrmic cells dead-letters list `sri`; one line per dead letter
+    pub async fn dead_letters(&self) -> Result<Vec<String>, Error> {
+        let output = self
+            .myrmic
+            .run(&["cells", "dead-letters", "list", &self.sri])
+            .await?;
+        Ok(output.stdout.lines().map(str::to_owned).collect())
+    }
+
     /// run: myrmic replicate `sri` --tag `tag`...; every runtime carrying any one of `tags` then
     /// holds a replica of the cell's data
     pub async fn replicate<const N: usize>(&self, tags: [&str; N]) -> Result<(), Error> {

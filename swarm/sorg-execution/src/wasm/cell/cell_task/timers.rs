@@ -59,7 +59,7 @@ pub(super) async fn handle_timer_tick(
             Ok(code) => code,
             Err(trap) => {
                 log_crash(sri, "timer", &export_name, &trap);
-                return Outcome::Trapped;
+                return Outcome::Trapped(format!("trap: {trap:#}"));
             }
         },
         Err(err) => {
@@ -75,7 +75,7 @@ pub(super) async fn handle_timer_tick(
             .take_err_msg()
             .unwrap_or("Module error; No err msg stored".to_owned());
         tracing::warn!("cell '{sri}' error in timer tick '{export_name}': {err_msg}");
-        return Outcome::Failed;
+        return Outcome::Failed(err_msg);
     }
 
     Outcome::Succeeded
