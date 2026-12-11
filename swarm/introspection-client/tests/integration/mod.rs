@@ -4,6 +4,7 @@ use test_framework::{wait::DEFAULT_TIMEOUT, wait_for};
 use zenoh::config::ZenohId;
 
 mod membership;
+mod routing;
 mod status;
 
 #[track_caller]

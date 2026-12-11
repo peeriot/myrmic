@@ -639,6 +639,9 @@ pub enum DeploymentCommand {
 
 /// A deployment confirmation that comes as a response after a [`DeploymentCommand`] has been
 /// processed
+///
+/// Append new variants last: postcard encodes the variant index, and boards
+/// and orchestrators of different versions share this table.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DeploymentConfirmation {
     /// Confirms the result of a deployment command
@@ -654,6 +657,16 @@ pub enum DeploymentConfirmation {
     /// Confirms Cell deletion
     Deleted {
         /// SRI of the deleted cell
+        sri: Sri,
+    },
+    /// The board took the deploy and starts fetching the module
+    Downloading {
+        /// SRI of the cell being deployed
+        sri: Sri,
+    },
+    /// The module is on flash and verified; its `#[init]` starts now
+    Initializing {
+        /// SRI of the cell being deployed
         sri: Sri,
     },
 }
@@ -848,5 +861,49 @@ mod placement_kind_tests {
             }
             .host()
         );
+    }
+}
+
+#[cfg(test)]
+mod deployment_confirmation_tests {
+    use super::{DeploymentConfirmation, Sri};
+
+    #[test]
+    fn existing_variants_keep_their_wire_index() {
+        let sri_bytes = postcard::to_allocvec(&sri()).unwrap();
+
+        let deployed = encode(&DeploymentConfirmation::Deployed {
+            failure: None,
+            sri: sri(),
+        });
+        assert_eq!(deployed, [&[0, 0][..], &sri_bytes].concat());
+
+        let deleted = encode(&DeploymentConfirmation::Deleted { sri: sri() });
+        assert_eq!(deleted, [&[1][..], &sri_bytes].concat());
+    }
+
+    #[test]
+    fn progress_variants_round_trip_after_existing_ones() {
+        let downloading = encode(&DeploymentConfirmation::Downloading { sri: sri() });
+        assert_eq!(downloading.first(), Some(&2));
+        assert!(matches!(
+            postcard::from_bytes(&downloading),
+            Ok(DeploymentConfirmation::Downloading { .. })
+        ));
+
+        let initializing = encode(&DeploymentConfirmation::Initializing { sri: sri() });
+        assert_eq!(initializing.first(), Some(&3));
+        assert!(matches!(
+            postcard::from_bytes(&initializing),
+            Ok(DeploymentConfirmation::Initializing { .. })
+        ));
+    }
+
+    fn sri() -> Sri {
+        Sri::from_uuid(uuid::Uuid::nil())
+    }
+
+    fn encode(confirmation: &DeploymentConfirmation) -> Vec<u8> {
+        postcard::to_allocvec(confirmation).unwrap()
     }
 }

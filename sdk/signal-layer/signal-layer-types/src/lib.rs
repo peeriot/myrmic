@@ -52,12 +52,30 @@ pub struct ThresholdAlarm {
     pub threshold: f32,
 }
 
+/// Longest source id, in bytes, that a [`HealthEvent`] can carry. Pipeline
+/// codegen refuses a pipeline whose source ids are longer.
+pub const MAX_SOURCE_ID_LEN: usize = 32;
+
+/// The `id` of a pipeline source, as written in the pipeline file.
+pub type SourceId = heapless::String<MAX_SOURCE_ID_LEN>;
+
+/// Name prefix of the retained health tap each source gets: the tap of source
+/// `bme280` is `_signal_layer_health.bme280`.
+pub const HEALTH_TAP_PREFIX: &str = "_signal_layer_health.";
+
 /// Operational state reported by a driver source task.
 ///
-/// None of these states is terminal: a source task that drops to
+/// A source starts [`Unknown`](DriverHealth::Unknown) and reports
+/// [`Up`](DriverHealth::Up) only after a sample succeeded. None of the states
+/// is terminal: a source task that drops to
 /// [`Degraded`](DriverHealth::Degraded) or [`Down`](DriverHealth::Down) keeps
 /// running and periodically re-runs the driver's `init()` to bring the sensor
 /// back up, transitioning to [`Up`](DriverHealth::Up) once a sample succeeds again.
+///
+/// The current state of a source is retained on its own tap, named
+/// [`HEALTH_TAP_PREFIX`] followed by the source id, with the time of the last
+/// change as the tap timestamp. Every change is also emitted as a
+/// [`HealthEvent`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DriverHealth {
     /// The driver is initialised and its last sample succeeded.
@@ -71,18 +89,79 @@ pub enum DriverHealth {
     /// **Not terminal:** the source task keeps retrying `init()` and transitions
     /// to [`Up`](DriverHealth::Up) once the sensor responds and a sample succeeds.
     Down,
+    /// The source has not been sampled yet, so nothing is known about it.
+    Unknown,
 }
 
 /// Health transition event emitted on the `_signal_layer_health` tap.
 ///
-/// Emitted only on state changes - a driver that stays [`DriverHealth::Up`] produces
-/// no events. Consumers can reconstruct the current health of each source by
-/// tracking the most recent event per [`source`](HealthEvent::source) index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Emitted on every state change of a source, including its first one out of
+/// [`DriverHealth::Unknown`]. Events are queued, not retained: a reader that
+/// starts later reads the current state from the source's retained health tap
+/// instead (see [`DriverHealth`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthEvent {
-    /// Zero-based index of the source task that changed state, matching the
-    /// order in which sources are listed in the pipeline YAML.
-    pub source: u8,
+    /// The `id` of the source that changed state, as written in the pipeline file.
+    pub source: SourceId,
     /// The new health state of the source.
     pub state: DriverHealth,
+}
+
+impl HealthEvent {
+    /// Longest postcard encoding of an event, in bytes: the length prefix and
+    /// bytes of the longest source id, plus the state.
+    pub const MAX_ENCODED_LEN: usize = 1 + MAX_SOURCE_ID_LEN + 1;
+
+    /// The event for `source` entering `state`, or `None` if the id is longer
+    /// than [`MAX_SOURCE_ID_LEN`].
+    #[must_use]
+    pub fn new(source: &str, state: DriverHealth) -> Option<Self> {
+        Some(Self {
+            source: SourceId::try_from(source).ok()?,
+            state,
+        })
+    }
+}
+
+#[cfg(all(test, feature = "postcard"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_health_event_carries_the_source_id() {
+        let event = HealthEvent::new("bme280", DriverHealth::Down).unwrap();
+        let mut buf = [0u8; HealthEvent::MAX_ENCODED_LEN];
+        let bytes = postcard::to_slice(&event, &mut buf).unwrap();
+        let decoded: HealthEvent = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(decoded.source.as_str(), "bme280");
+        assert_eq!(decoded.state, DriverHealth::Down);
+    }
+
+    #[test]
+    fn the_longest_source_id_encodes_within_the_stated_bound() {
+        let id = "s".repeat(MAX_SOURCE_ID_LEN);
+        let event = HealthEvent::new(&id, DriverHealth::Unknown).unwrap();
+        let mut buf = [0u8; HealthEvent::MAX_ENCODED_LEN];
+        let bytes = postcard::to_slice(&event, &mut buf).unwrap();
+        assert_eq!(bytes.len(), HealthEvent::MAX_ENCODED_LEN);
+    }
+
+    #[test]
+    fn a_source_id_over_the_limit_makes_no_event() {
+        let id = "s".repeat(MAX_SOURCE_ID_LEN + 1);
+        assert_eq!(HealthEvent::new(&id, DriverHealth::Up), None);
+    }
+
+    #[test]
+    fn existing_states_keep_their_wire_index() {
+        let mut buf = [0u8; 1];
+        for (state, index) in [
+            (DriverHealth::Up, 0u8),
+            (DriverHealth::Degraded, 1),
+            (DriverHealth::Down, 2),
+            (DriverHealth::Unknown, 3),
+        ] {
+            assert_eq!(postcard::to_slice(&state, &mut buf).unwrap(), &[index]);
+        }
+    }
 }

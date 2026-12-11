@@ -1,7 +1,7 @@
 #![allow(unused_imports, dead_code, unused_variables)]
 use signal_layer_core::{
     ProcessingStep, EventSlot, Metric, OutletEntry, OutletRegistry, RetainedSlot, Signal,
-    SlotEntry, TapError, TapRegistry, Timestamp,
+    SlotEntry, SourceHealth, TapError, TapRegistry, Timestamp,
 };
 use signal_layer_types::{DriverHealth, HealthEvent};
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
