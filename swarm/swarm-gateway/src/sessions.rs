@@ -3,6 +3,7 @@ use crate::HTTP_SESSION_GRACE;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Formatter};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cell_protocol::Gen;
@@ -11,6 +12,7 @@ use openidconnect::CsrfToken;
 use serde::{Serialize, Serializer};
 use sorg_common::{Mailbox, remove_placement};
 
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::time::Instant;
 use uuid::Uuid;
 use zenoh::Session;
@@ -22,23 +24,29 @@ use zenoh::Session;
 /// synchronously.
 pub type Sessions = Arc<Mutex<SessionTable>>;
 
-/// The session map plus a side index of how many live sessions hold each
-/// browser binding, so both change under one lock.
+/// Most HTTP sessions one mount holds at a time; a request that would mint
+/// another is refused.
+pub const MAX_HTTP_SESSIONS_PER_MOUNT: usize = 1024;
+
+/// The session map plus side indexes of how many live sessions hold each
+/// browser binding and each mount, so all change under one lock.
 #[derive(Default)]
 pub struct SessionTable {
     map: HashMap<Secret, SessionState>,
     bindings: HashMap<Secret, usize>,
+    mounts: HashMap<String, usize>,
 }
 
 impl SessionTable {
-    /// Refreshes the grace countdown when the last stream of the session behind
-    /// `token` goes away.
-    pub fn release_stream(&mut self, token: &Secret) {
-        if let Some(state) = self.map.get_mut(token) {
-            state.active_streams = state.active_streams.saturating_sub(1);
-            if state.active_streams == 0 {
-                state.deadline = Instant::now() + HTTP_SESSION_GRACE;
-            }
+    /// Detaches stream `generation` and arms the grace countdown, but only if
+    /// it is still the session's current stream: a superseded stream going
+    /// away must not detach the one that replaced it.
+    pub fn release_stream(&mut self, token: &Secret, generation: u64) {
+        if let Some(state) = self.map.get_mut(token)
+            && *state.stream.borrow() == generation
+        {
+            state.attached = false;
+            state.deadline = Instant::now() + HTTP_SESSION_GRACE;
         }
     }
 
@@ -55,6 +63,7 @@ impl SessionTable {
             .into_iter()
             .map(|state| {
                 self.unbind(&state.binding);
+                self.uncount_mount(&state.mount);
 
                 (Sri::from_uuid(state.sri), state.gen_id)
             })
@@ -63,8 +72,10 @@ impl SessionTable {
 
     fn insert(&mut self, token: Secret, state: SessionState) {
         *self.bindings.entry(state.binding.clone()).or_default() += 1;
+        *self.mounts.entry(state.mount.clone()).or_default() += 1;
         if let Some(old) = self.map.insert(token, state) {
             self.unbind(&old.binding);
+            self.uncount_mount(&old.mount);
         }
     }
 
@@ -89,6 +100,15 @@ impl SessionTable {
         }
     }
 
+    fn uncount_mount(&mut self, mount: &str) {
+        if let Some(count) = self.mounts.get_mut(mount) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.mounts.remove(mount);
+            }
+        }
+    }
+
     fn accepted(
         &mut self,
         token: &str,
@@ -107,12 +127,46 @@ impl SessionTable {
     }
 }
 
+/// What a stream gets when it registers or attaches to a session.
+#[derive(Clone, Debug)]
+pub struct Attachment {
+    /// This stream's generation; it is current while `stop` still holds it.
+    pub generation: u64,
+    /// The session's current stream generation; changes when a newer stream
+    /// attaches.
+    pub stop: watch::Receiver<u64>,
+    /// Held by the session's mailbox consumer while it runs; a new consumer
+    /// waits for it.
+    pub lease: Arc<AsyncMutex<()>>,
+    /// Next SSE event id of the session, shared by all its streams.
+    pub event_ids: Arc<AtomicU64>,
+}
+
+impl Attachment {
+    /// Whether a newer stream took the session over.
+    pub fn superseded(&self) -> bool {
+        *self.stop.borrow() != self.generation
+    }
+
+    /// The next event id of the session, counting from 1.
+    pub fn next_event_id(&self) -> u64 {
+        self.event_ids.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
 /// Bookkeeping for one HTTP session.
 pub struct SessionState {
-    /// Number of SSE streams currently attached. While non-zero the session is
-    /// never reaped; when it drops to zero the grace countdown begins.
-    pub active_streams: u32,
-    /// When to reap the session once no streams remain.
+    /// Whether a stream is attached. While it is, the session is never
+    /// reaped; when the current stream goes away the grace countdown begins.
+    pub attached: bool,
+    /// The generation of the current stream; a new stream bumps it, which
+    /// tells the previous one to stop.
+    stream: watch::Sender<u64>,
+    /// Held by the session's mailbox consumer while it runs.
+    lease: Arc<AsyncMutex<()>>,
+    /// Next SSE event id, shared by all streams of the session.
+    event_ids: Arc<AtomicU64>,
+    /// When to reap the session once no stream is attached.
     pub deadline: Instant,
     /// Generation of the session's placeholder placement, so the reaper
     /// releases the row it registered and nothing that reused the SRI since.
@@ -128,10 +182,22 @@ pub struct SessionState {
 }
 
 impl SessionState {
-    /// Whether a session with no attached streams is past its grace deadline and so
-    /// eligible for reaping.
+    /// Whether a session with no attached stream is past its grace deadline and
+    /// so eligible for reaping.
     pub fn is_reapable(&self, now: Instant) -> bool {
-        self.active_streams == 0 && self.deadline <= now
+        !self.attached && self.deadline <= now
+    }
+
+    fn attachment(&self) -> Attachment {
+        let stop = self.stream.subscribe();
+        let generation = *stop.borrow();
+
+        Attachment {
+            generation,
+            stop,
+            lease: self.lease.clone(),
+            event_ids: self.event_ids.clone(),
+        }
     }
 
     /// Whether a request on `mount` of `owner` presenting these cookie values
@@ -228,10 +294,11 @@ pub fn spawn_session_reaper(session: &Session) -> (Sessions, tokio::task::JoinHa
 }
 
 /// Records a brand-new HTTP session with one attached stream, minted on
-/// `mount` of `owner`, and returns its token and browser binding; `gen_id` is
-/// the generation its placeholder placement was claimed with. The binding is
-/// the first live one in `presented`, else a fresh one, picked and stored
-/// under one lock.
+/// `mount` of `owner`, and returns its token, browser binding and the stream's
+/// [`Attachment`]; `gen_id` is the generation its placeholder placement was
+/// claimed with. The binding is the first live one in `presented`, else a fresh
+/// one, picked and stored under one lock. `None` when `mount` already holds
+/// [`MAX_HTTP_SESSIONS_PER_MOUNT`] sessions.
 pub fn register(
     sessions: &Sessions,
     sri: Uuid,
@@ -239,44 +306,49 @@ pub fn register(
     presented: &[String],
     mount: &str,
     owner: Sri,
-) -> (Secret, Secret) {
+) -> Option<(Secret, Secret, Attachment)> {
     let token = Secret::random();
-    let mut binding = Secret::random();
-    if let Ok(mut table) = sessions.lock() {
-        binding = table.live_binding(presented).unwrap_or(binding);
-        table.insert(
-            token.clone(),
-            SessionState {
-                active_streams: 1,
-                deadline: Instant::now() + HTTP_SESSION_GRACE,
-                gen_id,
-                sri,
-                mount: mount.to_owned(),
-                owner,
-                binding: binding.clone(),
-            },
-        );
+    let mut table = sessions.lock().ok()?;
+    if table.mounts.get(mount).copied().unwrap_or_default() >= MAX_HTTP_SESSIONS_PER_MOUNT {
+        return None;
     }
+    let binding = table.live_binding(presented).unwrap_or_else(Secret::random);
+    let state = SessionState {
+        attached: true,
+        stream: watch::Sender::new(1),
+        lease: Arc::default(),
+        event_ids: Arc::new(AtomicU64::new(1)),
+        deadline: Instant::now() + HTTP_SESSION_GRACE,
+        gen_id,
+        sri,
+        mount: mount.to_owned(),
+        owner,
+        binding: binding.clone(),
+    };
+    let attachment = state.attachment();
+    table.insert(token.clone(), state);
 
-    (token, binding)
+    Some((token, binding, attachment))
 }
 
-/// Attaches a stream to the session behind `token` if it accepts this
-/// request; returns its SRI and stored token. A refused check changes nothing.
+/// Attaches a new stream to the session behind `token` if it accepts this
+/// request, which ends the previous stream; returns its SRI, stored token and
+/// the stream's [`Attachment`]. A refused check changes nothing.
 pub fn attach_stream(
     sessions: &Sessions,
     token: &str,
     presented: &[String],
     mount: &str,
     owner: Sri,
-) -> Option<(Uuid, Secret)> {
+) -> Option<(Uuid, Secret, Attachment)> {
     let mut table = sessions.lock().ok()?;
     let key = table.map.get_key_value(token)?.0.clone();
     let state = table.accepted(token, presented, mount, owner)?;
-    state.active_streams += 1;
+    state.stream.send_modify(|generation| *generation += 1);
+    state.attached = true;
     state.deadline = Instant::now() + HTTP_SESSION_GRACE;
 
-    Some((state.sri, key))
+    Some((state.sri, key, state.attachment()))
 }
 
 /// Refreshes the deadline of the session behind `token` if it accepts this
@@ -365,12 +437,91 @@ mod tests {
         let now = Instant::now();
         let grace = Duration::from_secs(1);
 
-        // No streams and the deadline has passed → reap.
-        assert!(state(0, now, "/chat", owner).is_reapable(now));
-        // A live stream is never reaped, even past the deadline.
-        assert!(!state(1, now, "/chat", owner).is_reapable(now));
-        // No streams but still inside the grace window → keep.
-        assert!(!state(0, now + grace, "/chat", owner).is_reapable(now));
+        // No stream and the deadline has passed: reap.
+        assert!(state(false, now, "/chat", owner).is_reapable(now));
+        // An attached stream is never reaped, even past the deadline.
+        assert!(!state(true, now, "/chat", owner).is_reapable(now));
+        // No stream but still inside the grace window: keep.
+        assert!(!state(false, now + grace, "/chat", owner).is_reapable(now));
+
+        Ok(())
+    }
+
+    #[test]
+    fn attach_supersedes_previous_generation() -> anyhow::Result<()> {
+        let (_, _, first, second) = attached_pair()?;
+
+        assert!(first.superseded());
+        assert!(!second.superseded());
+        assert!(second.generation > first.generation);
+
+        Ok(())
+    }
+
+    #[test]
+    fn stale_release_keeps_new_stream_attached() -> anyhow::Result<()> {
+        let (sessions, token, first, second) = attached_pair()?;
+        let past_grace = Instant::now() + HTTP_SESSION_GRACE + Duration::from_secs(1);
+        let reapable = |generation: u64| -> anyhow::Result<bool> {
+            let mut table = sessions.lock().map_err(|err| anyhow!("{err}"))?;
+            table.release_stream(&token, generation);
+            let session = table.get(token.expose()).ok_or_else(|| anyhow!("gone"))?;
+
+            Ok(session.is_reapable(past_grace))
+        };
+
+        assert!(!reapable(first.generation)?);
+        assert!(reapable(second.generation)?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn event_ids_continue_across_attach() -> anyhow::Result<()> {
+        let (_, _, first, second) = attached_pair()?;
+
+        // The pair was built without taking ids; a stream takes 1 and 2.
+        assert_eq!(first.next_event_id(), 1);
+        assert_eq!(first.next_event_id(), 2);
+        assert_eq!(second.next_event_id(), 3);
+
+        Ok(())
+    }
+
+    #[test]
+    fn mount_cap_refuses_and_frees() -> anyhow::Result<()> {
+        let owner = owner()?;
+        let sessions = Sessions::default();
+        let mut first = None;
+        for _ in 0..MAX_HTTP_SESSIONS_PER_MOUNT {
+            first.get_or_insert(mint_on(&sessions, "/a", owner, &[])?);
+        }
+        let (token, _, attachment) = first.ok_or_else(|| anyhow!("no session"))?;
+
+        assert!(mint_on(&sessions, "/a", owner, &[]).is_err());
+        assert!(mint_on(&sessions, "/b", owner, &[]).is_ok());
+
+        let mut table = sessions.lock().map_err(|err| anyhow!("{err}"))?;
+        table.release_stream(&token, attachment.generation);
+        let past_grace = Instant::now() + HTTP_SESSION_GRACE + Duration::from_secs(1);
+        assert_eq!(table.take_expired(past_grace).len(), 1);
+        drop(table);
+
+        assert!(mint_on(&sessions, "/a", owner, &[]).is_ok());
+        assert!(mint_on(&sessions, "/a", owner, &[]).is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_token_keeps_the_mount_count_exact() -> anyhow::Result<()> {
+        let owner = owner()?;
+        let token = Secret::random();
+        let mut table = SessionTable::default();
+        table.insert(token.clone(), state(true, Instant::now(), "/chat", owner));
+        table.insert(token, state(true, Instant::now(), "/chat", owner));
+
+        assert_eq!(table.mounts.get("/chat"), Some(&1));
 
         Ok(())
     }
@@ -387,7 +538,7 @@ mod tests {
     fn accepts_only_its_binding_mount_and_owner() -> anyhow::Result<()> {
         let owner = owner()?;
         let other = Sri::of_path("someone-else").map_err(|err| anyhow!("{err}"))?;
-        let state = state(0, Instant::now(), "/chat", owner);
+        let state = state(false, Instant::now(), "/chat", owner);
         let binding = state.binding.expose().to_owned();
 
         assert!(state.accepts(slice::from_ref(&binding), "/chat", owner));
@@ -405,12 +556,12 @@ mod tests {
         let owner = owner()?;
         let now = Instant::now();
         let later = now + Duration::from_secs(1);
-        let expired = state(0, now, "/chat", owner);
+        let expired = state(false, now, "/chat", owner);
         let expired_sri = expired.sri;
         let mut table = SessionTable::default();
         table.insert(Secret::random(), expired);
-        table.insert(Secret::random(), state(1, now, "/chat", owner));
-        table.insert(Secret::random(), state(0, later, "/chat", owner));
+        table.insert(Secret::random(), state(true, now, "/chat", owner));
+        table.insert(Secret::random(), state(false, later, "/chat", owner));
 
         assert_eq!(
             table.take_expired(now),
@@ -425,28 +576,23 @@ mod tests {
     fn register_takes_the_first_live_binding() -> anyhow::Result<()> {
         let owner = owner()?;
         let sessions = Sessions::default();
-        let mint = |presented: &[String]| {
-            register(
-                &sessions,
-                Uuid::new_v4(),
-                Gen::from_parts(1, 1),
-                presented,
-                "/chat",
-                owner,
-            )
+        let mint = |presented: &[String]| -> anyhow::Result<(Secret, Secret)> {
+            let (token, binding, _) = mint_on(&sessions, "/chat", owner, presented)?;
+
+            Ok((token, binding))
         };
-        let (_, a) = mint(&[]);
-        let (_, b) = mint(&[]);
+        let (_, a) = mint(&[])?;
+        let (_, b) = mint(&[])?;
         let value = |secret: &Secret| secret.expose().to_owned();
         let dead = "dead".to_owned();
 
         assert_ne!(a, b);
-        assert_eq!(mint(&[dead.clone(), value(&b), value(&a)]).1, b);
-        assert_eq!(mint(&[value(&a), value(&b)]).1, a);
-        let (_, fresh) = mint(&[dead]);
+        assert_eq!(mint(&[dead.clone(), value(&b), value(&a)])?.1, b);
+        assert_eq!(mint(&[value(&a), value(&b)])?.1, a);
+        let (_, fresh) = mint(&[dead])?;
         assert_ne!(fresh, a);
         assert_ne!(fresh, b);
-        assert_ne!(mint(&[]).1, fresh);
+        assert_ne!(mint(&[])?.1, fresh);
 
         Ok(())
     }
@@ -456,8 +602,8 @@ mod tests {
         let owner = owner()?;
         let token = Secret::random();
         let (first, second) = (
-            state(1, Instant::now(), "/chat", owner),
-            state(1, Instant::now(), "/chat", owner),
+            state(true, Instant::now(), "/chat", owner),
+            state(true, Instant::now(), "/chat", owner),
         );
         let (first_binding, second_binding) = (first.binding.clone(), second.binding.clone());
         let mut table = SessionTable::default();
@@ -474,14 +620,10 @@ mod tests {
     fn binding_index_follows_register_and_expiry() -> anyhow::Result<()> {
         let owner = owner()?;
         let sessions = Sessions::default();
-        let mint = |presented: &[String]| {
-            let gen_id = Gen::from_parts(1, 1);
-
-            register(&sessions, Uuid::new_v4(), gen_id, presented, "/chat", owner)
-        };
-        let (first, shared) = mint(&[]);
-        let (second, same) = mint(&[shared.expose().to_owned()]);
-        let (_, other) = mint(&[]);
+        let mint = |presented: &[String]| mint_on(&sessions, "/chat", owner, presented);
+        let (first, shared, first_attachment) = mint(&[])?;
+        let (second, same, second_attachment) = mint(&[shared.expose().to_owned()])?;
+        let (_, other, _) = mint(&[])?;
         assert_eq!(same, shared);
         let count = |binding: &Secret| {
             sessions
@@ -495,9 +637,9 @@ mod tests {
                 .map(|table| table.live_binding(&[binding.expose().to_owned()]))
                 .map_err(|err| anyhow!("{err}"))
         };
-        let reap = |token: &Secret| {
+        let reap = |token: &Secret, attachment: &Attachment| {
             let mut table = sessions.lock().map_err(|err| anyhow!("{err}"))?;
-            table.release_stream(token);
+            table.release_stream(token, attachment.generation);
             let past_grace = Instant::now() + HTTP_SESSION_GRACE + Duration::from_secs(1);
 
             anyhow::Ok(table.take_expired(past_grace).len())
@@ -507,12 +649,12 @@ mod tests {
         assert_eq!(count(&other)?, Some(1));
 
         // One of two sessions sharing the binding goes away: the binding stays.
-        assert_eq!(reap(&first)?, 1);
+        assert_eq!(reap(&first, &first_attachment)?, 1);
         assert_eq!(count(&shared)?, Some(1));
         assert_eq!(live(&shared)?, Some(shared.clone()));
 
         // The last one goes away: the binding is dead and its entry is gone.
-        assert_eq!(reap(&second)?, 1);
+        assert_eq!(reap(&second, &second_attachment)?, 1);
         assert_eq!(count(&shared)?, None);
         assert_eq!(live(&shared)?, None);
         assert_eq!(live(&other)?, Some(other.clone()));
@@ -520,13 +662,51 @@ mod tests {
         Ok(())
     }
 
+    /// Registers a session on `mount`; an error means the mount is at its cap.
+    fn mint_on(
+        sessions: &Sessions,
+        mount: &str,
+        owner: Sri,
+        presented: &[String],
+    ) -> anyhow::Result<(Secret, Secret, Attachment)> {
+        register(
+            sessions,
+            Uuid::new_v4(),
+            Gen::from_parts(1, 1),
+            presented,
+            mount,
+            owner,
+        )
+        .ok_or_else(|| anyhow!("mount at its cap"))
+    }
+
+    /// A session with its first stream and the stream that then took it over.
+    fn attached_pair() -> anyhow::Result<(Sessions, Secret, Attachment, Attachment)> {
+        let owner = owner()?;
+        let sessions = Sessions::default();
+        let (token, binding, first) = mint_on(&sessions, "/chat", owner, &[])?;
+        let (_, _, second) = attach_stream(
+            &sessions,
+            token.expose(),
+            &[binding.expose().to_owned()],
+            "/chat",
+            owner,
+        )
+        .ok_or_else(|| anyhow!("attach refused"))?;
+
+        Ok((sessions, token, first, second))
+    }
+
     fn owner() -> anyhow::Result<Sri> {
         Sri::of_path("chat-owner").map_err(|err| anyhow!("{err}"))
     }
 
-    fn state(active_streams: u32, deadline: Instant, mount: &str, owner: Sri) -> SessionState {
+    fn state(attached: bool, deadline: Instant, mount: &str, owner: Sri) -> SessionState {
         SessionState {
-            active_streams,
+            attached,
+            stream: watch::Sender::new(1),
+            lease: Arc::default(),
+            event_ids: Arc::new(AtomicU64::new(1)),
             deadline,
             gen_id: Gen::from_parts(1, 1),
             sri: Uuid::new_v4(),

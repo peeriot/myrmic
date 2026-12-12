@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::future::pending;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -40,7 +41,7 @@ use uuid::Uuid;
 use zenoh::Session;
 
 use crate::api::{ClientMessage, ServerMessage};
-use crate::sessions::{Secret, Sessions};
+use crate::sessions::{Attachment, Secret, Sessions};
 
 pub mod api;
 pub mod oidc;
@@ -61,6 +62,9 @@ const HTTP_SESSION_GRACE: Duration = Duration::from_secs(30);
 /// Close reason (`WebSocket`) and error message (SSE) when a stream on a guarded
 /// mount outlives its login's ID token.
 const TOKEN_EXPIRED_REASON: &str = "revoked";
+
+/// The reason a stream ends when a newer stream took its session over.
+const SUPERSEDED_REASON: &str = "superseded";
 
 /// How long the close frame of an expired `WebSocket` may take to send, so a
 /// client that stopped reading cannot keep the session alive.
@@ -652,7 +656,7 @@ async fn handle_ws(
         let sri = session_sri;
         let sink = &mut sink;
         async move {
-            let mut replies = std::pin::pin!(session_replies(session, sri));
+            let mut replies = std::pin::pin!(session_replies(session, sri, None));
             while let Some(message) = replies.next().await {
                 let json = serde_json::to_string(&message).unwrap_or_default();
                 if sink.send(Message::Text(json.into())).await.is_err() {
@@ -783,9 +787,15 @@ async fn dispatch(
 async fn token_expiry(expires_at: Option<Instant>) {
     match expires_at {
         Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
+        None => pending().await,
     }
 }
+
+/// How many replies one mailbox read pulls in.
+const REPLY_BATCH_SIZE: usize = 16;
+
+/// How many replies a stream buffers for a reader that is slow to take them.
+const REPLY_CHANNEL_SIZE: usize = 32;
 
 /// A stream of a session's cell replies (its inbound mailbox), shared by the
 /// `WebSocket` and SSE transports.
@@ -793,20 +803,55 @@ async fn token_expiry(expires_at: Option<Instant>) {
 /// Spawns a task that subscribes to the session's mailbox, drains it on every
 /// change (with a periodic backstop for missed pokes), and forwards each queued
 /// command as a [`ServerMessage`] over a channel. The task lives until the
-/// returned stream is dropped — at which point the receiver closes, the send
-/// fails, and the subscription is released.
-/// How many replies one mailbox read pulls in.
-const REPLY_BATCH_SIZE: usize = 16;
-
-fn session_replies(session: Session, sri: Sri) -> impl Stream<Item = ServerMessage> {
-    let (tx, rx) = tokio::sync::mpsc::channel::<ServerMessage>(32);
+/// returned stream is dropped, which closes the receiver and releases the
+/// subscription.
+///
+/// A reply is consumed only once a channel slot is reserved for it. A reply
+/// consumed while its slot is held is dropped if the client disconnects during
+/// that one consume round trip. With a `handoff` (the SSE transport, as the
+/// stream's [`Attachment`]) the task also waits for the previous consumer of
+/// the session to finish and stops, leaving the queue untouched, as soon as a
+/// newer stream takes the session over; the stream then ends after what was
+/// already forwarded.
+fn session_replies(
+    session: Session,
+    sri: Sri,
+    mut handoff: Option<Attachment>,
+) -> impl Stream<Item = ServerMessage> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<ServerMessage>(REPLY_CHANNEL_SIZE);
 
     tokio::spawn(async move {
+        let lease = handoff.as_ref().map(|attachment| attachment.lease.clone());
+        let _lease = match lease {
+            Some(lease) => tokio::select! {
+                biased;
+                () = taken_over(&mut handoff) => return,
+                () = tx.closed() => return,
+                guard = lease.lock_owned() => Some(guard),
+            },
+            None => None,
+        };
         let mut commands = Mailbox::new(&session)
             .commands(sri, Duration::from_secs(2), REPLY_BATCH_SIZE)
             .await;
 
-        while let Some(incoming) = commands.next().await {
+        loop {
+            let incoming = tokio::select! {
+                biased;
+                () = taken_over(&mut handoff) => return,
+                () = tx.closed() => return,
+                incoming = commands.next() => incoming,
+            };
+            let Some(incoming) = incoming else { return };
+            let permit = tokio::select! {
+                biased;
+                () = taken_over(&mut handoff) => return,
+                permit = tx.reserve() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                },
+            };
+
             let command = incoming.command();
             let message = ServerMessage::Command {
                 sri: command.attachment.sender().map(|u| u.to_string()),
@@ -820,27 +865,44 @@ fn session_replies(session: Session, sri: Sri) -> impl Stream<Item = ServerMessa
                 tracing::warn!("session {sri} reply consume failed: {err}");
                 continue;
             }
-
-            if tx.send(message).await.is_err() {
-                return; // the consumer dropped the stream
-            }
+            permit.send(message);
         }
     });
 
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|m| (m, rx)) })
 }
 
+/// Resolves once a newer stream took the session over; never without a
+/// handoff.
+async fn taken_over(handoff: &mut Option<Attachment>) {
+    match handoff {
+        Some(attachment) => {
+            let generation = attachment.generation;
+            match attachment
+                .stop
+                .wait_for(|current| *current != generation)
+                .await
+            {
+                Ok(_) => {}
+                Err(_) => tracing::debug!("session gone, counts as taken over"),
+            }
+        }
+        None => pending().await,
+    }
+}
+
 /// Opens an SSE receive stream for an HTTP session.
 ///
 /// A fresh connection mints a new session SRI (registered as a placeholder cell
 /// so replies can be delivered) and announces it as the first `Ready` event. A
-/// connection carrying the token in the `Last-Event-ID` header that
-/// `EventSource` resends on auto-reconnect re-attaches to the existing session
-/// within its grace window instead, but only when it also presents the
-/// session's binding cookie on the mount and for the owner it was minted on.
-/// The client echoes the token, not the session id, in `X-Gateway-Session` on
-/// its `POST`s. On a guarded mount the stream ends when `expires_at` passes,
-/// with a final `Error { message: "revoked" }` event.
+/// connection carrying the token in `X-Gateway-Session` re-attaches to the
+/// existing session within its grace window instead, but only when it also
+/// presents the session's binding cookie on the mount and for the owner it was
+/// minted on; any other request mints a fresh session. A session has one
+/// stream: the newest wins, and the one it replaced ends with a final
+/// `Error { message: "superseded" }` event. Every event id is the session's
+/// next sequence number. On a guarded mount the stream ends when `expires_at`
+/// passes, with a final `Error { message: "revoked" }` event.
 async fn sse_stream(
     state: AppState,
     route: &GatewayRoute,
@@ -848,83 +910,81 @@ async fn sse_stream(
     expires_at: Option<Instant>,
 ) -> Response {
     let presented = presented_bindings(&req, cookie_name(state.over_https));
-    let reattached = reattach_token(&req).and_then(|token| {
+    let reattached = session_header(&req).and_then(|token| {
         sessions::attach_stream(
             &state.sessions,
-            &token,
+            token,
             &presented,
             &route.mount,
             route.owner,
         )
     });
     let mut set_cookie = None;
-    let (session_uuid, token) = match reattached {
-        Some((session_uuid, token)) => {
+    let (session_uuid, token, attachment, guard) = match reattached {
+        Some((session_uuid, token, attachment)) => {
             tracing::debug!(
                 "http session reattached: {} on {}",
                 Sri::from_uuid(session_uuid),
                 route.mount
             );
-            (session_uuid, token)
+            let guard = StreamGuard::new(&state.sessions, &token, &attachment);
+
+            (session_uuid, token, attachment, guard)
         }
         None => {
-            let (id, token, binding) = mint_session(&state, route, &presented).await;
+            let (id, token, binding, attachment, guard) =
+                match mint_session(&state, route, &presented).await {
+                    Ok(minted) => minted,
+                    Err(refused) => return refused,
+                };
             set_cookie = Some(binding);
-            (id, token)
+
+            (id, token, attachment, guard)
         }
     };
 
-    let session_sri = Sri::from_uuid(session_uuid);
-    let id = token.expose().to_owned();
-
-    // Decrements the stream count (and arms the grace countdown) when the client
-    // disconnects — the guard is dropped with the response stream below.
-    let guard = StreamGuard {
-        sessions: state.sessions.clone(),
-        token: token.clone(),
-    };
-
-    let ready = stream::once({
-        let id = id.clone();
-        async move {
-            Ok::<Event, Infallible>(sse_event(
-                &ServerMessage::Ready {
-                    session: session_uuid.to_string(),
-                    token: Some(token),
-                },
-                &id,
-            ))
-        }
-    });
-    let replies = session_replies(state.session.clone(), session_sri).map({
-        let id = id.clone();
-        move |message| Ok::<Event, Infallible>(sse_event(&message, &id))
-    });
-    let revoked = sse_event(
-        &ServerMessage::Error {
-            message: TOKEN_EXPIRED_REASON.to_owned(),
-        },
-        &id,
+    let ready = stream::iter([ServerMessage::Ready {
+        session: session_uuid.to_string(),
+        token: Some(token),
+    }]);
+    let replies = session_replies(
+        state.session.clone(),
+        Sri::from_uuid(session_uuid),
+        Some(attachment.clone()),
     );
 
-    // The guard rides in the stream's state, so it drops when the client goes
-    // away or the login expires; expiry is checked first and `revoked` is last.
+    // The guard rides in the stream's state. Expiry is checked first; the final
+    // `revoked` or `superseded` event closes the stream.
     let body = stream::unfold(
         Some((
             Box::pin(ready.chain(replies)),
             Box::pin(token_expiry(expires_at)),
             guard,
-            revoked,
+            attachment,
         )),
         |state| async move {
-            let (mut body, mut expiry, guard, revoked) = state?;
-            tokio::select! {
+            let (mut messages, mut expiry, guard, attachment) = state?;
+            let (message, last) = tokio::select! {
                 biased;
-                () = &mut expiry => Some((Ok(revoked), None)),
-                item = body.next() => {
-                    item.map(|item| (item, Some((body, expiry, guard, revoked))))
-                }
-            }
+                () = &mut expiry => (
+                    ServerMessage::Error { message: TOKEN_EXPIRED_REASON.to_owned() },
+                    true,
+                ),
+                message = messages.next() => match message {
+                    Some(message) => (message, false),
+                    None if attachment.superseded() => (
+                        ServerMessage::Error { message: SUPERSEDED_REASON.to_owned() },
+                        true,
+                    ),
+                    None => return None,
+                },
+            };
+            let event = sse_event(&message, attachment.next_event_id());
+
+            Some((
+                Ok::<Event, Infallible>(event),
+                (!last).then_some((messages, expiry, guard, attachment)),
+            ))
         },
     );
 
@@ -943,18 +1003,35 @@ async fn sse_stream(
     response
 }
 
-/// Mints a fresh HTTP session on `route`: a new session SRI registered as a
-/// placeholder cell so replies can be delivered, and a new token bound to the
-/// first live presented binding or a new one. Returns the session id, its
-/// token and the binding to set as the cookie.
+/// Mints a fresh HTTP session on `route`: a new session SRI and a new token
+/// bound to the first live presented binding or a new one. The session is
+/// registered in the table first, so a mount at its cap is refused before any
+/// placement is written; only then is the SRI registered as a placeholder cell
+/// so replies can be delivered. Returns the session id, its token, the binding
+/// to set as the cookie, the stream's attachment and its guard, or a `503` when
+/// the mount holds too many sessions. The guard exists before the placement is
+/// awaited, so a client that goes away meanwhile still lets the session expire.
 async fn mint_session(
     state: &AppState,
     route: &GatewayRoute,
     presented: &[String],
-) -> (Uuid, Secret, Secret) {
+) -> Result<(Uuid, Secret, Secret, Attachment, StreamGuard), Response> {
     let id = Uuid::new_v4();
     let sri = Sri::from_uuid(id);
     let gen_id = cell_protocol::Gen::from_timestamp(&state.session.new_timestamp());
+    let Some((token, binding, attachment)) = sessions::register(
+        &state.sessions,
+        id,
+        gen_id,
+        presented,
+        &route.mount,
+        route.owner,
+    ) else {
+        tracing::debug!("refusing new http session on {}", route.mount);
+
+        return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
+    let guard = StreamGuard::new(&state.sessions, &token, &attachment);
     if let Err(err) = claim_placement(
         &state.session,
         PlacementEntry {
@@ -968,16 +1045,9 @@ async fn mint_session(
     {
         tracing::warn!("failed to register http session {id}: {err}");
     }
-    let (token, binding) = sessions::register(
-        &state.sessions,
-        id,
-        gen_id,
-        presented,
-        &route.mount,
-        route.owner,
-    );
     tracing::debug!("http session up: {sri} on {}", route.mount);
-    (id, token, binding)
+
+    Ok((id, token, binding, attachment, guard))
 }
 
 /// Sends one `POST`ed [`ClientMessage`] into the swarm as a fire-and-forget
@@ -1035,16 +1105,10 @@ async fn http_send(
     }
 }
 
-/// Checks a `POST`'s session and returns the SRI to send as. Exactly one
-/// `X-Gateway-Session` header is accepted; every refusal is [`session_refused`].
+/// Checks a `POST`'s session and returns the SRI to send as. Every refusal is
+/// [`session_refused`].
 fn authorize(state: &AppState, mount: &str, owner: Sri, req: &Request) -> Result<Uuid, Response> {
-    let mut values = req.headers().get_all("x-gateway-session").iter();
-    let (Some(value), None) = (values.next(), values.next()) else {
-        return Err(session_refused());
-    };
-    let Ok(token) = value.to_str() else {
-        return Err(session_refused());
-    };
+    let token = session_header(req).ok_or_else(session_refused)?;
     let presented = presented_bindings(req, cookie_name(state.over_https));
 
     sessions::touch(&state.sessions, token, &presented, mount, owner).ok_or_else(session_refused)
@@ -1055,23 +1119,25 @@ fn session_refused() -> Response {
     (StatusCode::UNAUTHORIZED, "unknown or expired session\n").into_response()
 }
 
-/// Builds an SSE event for one `ServerMessage`. The `id` is the session token,
-/// so a browser resends it as `Last-Event-ID` on auto-reconnect. No `event:`
-/// name is set, so the browser dispatches it to the default `onmessage` handler
-/// carrying the same tagged JSON the `WebSocket` transport emits.
-fn sse_event(message: &ServerMessage, id: &str) -> Event {
+/// Builds an SSE event for one `ServerMessage`. The `id` is the session's event
+/// sequence number, never the token. No `event:` name is set, so the browser
+/// dispatches it to the default `onmessage` handler carrying the same tagged
+/// JSON the `WebSocket` transport emits.
+fn sse_event(message: &ServerMessage, id: u64) -> Event {
     Event::default()
-        .id(id)
+        .id(id.to_string())
         .data(serde_json::to_string(message).unwrap_or_default())
 }
 
-/// Extracts a re-attach token from a stream request: the `Last-Event-ID`
-/// header that `EventSource` resends on auto-reconnect. Never the URL.
-fn reattach_token(req: &Request) -> Option<String> {
-    req.headers()
-        .get("last-event-id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
+/// The token a request presents in `X-Gateway-Session`: exactly one header
+/// value, valid as text. The only carrier of a session token, for `POST`s and
+/// for re-attaching a stream; never the URL.
+fn session_header(req: &Request) -> Option<&str> {
+    let mut values = req.headers().get_all("x-gateway-session").iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    }
 }
 
 /// The browser binding cookie's name; `__Host-` pins it to this host over HTTPS.
@@ -1109,17 +1175,28 @@ fn binding_cookie(binding: &Secret, over_https: bool) -> String {
         .to_string()
 }
 
-/// Decrements a session's stream count when an SSE response is dropped, arming
-/// the grace countdown once the last stream goes away.
+/// Detaches a stream from its session when the SSE response is dropped, arming
+/// the grace countdown unless a newer stream has taken the session over.
 struct StreamGuard {
     sessions: Sessions,
     token: Secret,
+    generation: u64,
+}
+
+impl StreamGuard {
+    fn new(sessions: &Sessions, token: &Secret, attachment: &Attachment) -> Self {
+        Self {
+            sessions: sessions.clone(),
+            token: token.clone(),
+            generation: attachment.generation,
+        }
+    }
 }
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
         if let Ok(mut table) = self.sessions.lock() {
-            table.release_stream(&self.token);
+            table.release_stream(&self.token, self.generation);
         }
     }
 }
@@ -1130,9 +1207,15 @@ mod tests {
     use std::str::from_utf8;
 
     use axum::body::{Body, BodyDataStream, to_bytes};
+    use axum::http::HeaderName;
     use cell_protocol::Gen;
+    use futures_util::FutureExt as _;
     use serde_json::Value;
     use sorg_common::gateway_config::GatewayRoute;
+    use sorg_common::list_placements;
+    use test_framework::in_process::RunningRt;
+    use test_framework::setup::start_in_process_node;
+    use test_framework::swarm::{Rt, Swarm};
     use tokio::time::{Instant, timeout};
 
     use super::*;
@@ -1208,23 +1291,29 @@ mod tests {
     }
 
     #[test]
-    fn reattach_token_sources() -> anyhow::Result<()> {
-        // `?token=` is ignored: a credential never comes from the URL.
+    fn session_header_takes_exactly_one_value() -> anyhow::Result<()> {
+        // `?token=` and `Last-Event-ID` are not carriers.
         let req = Request::builder()
             .uri("/chat/api?token=abc")
-            .body(Body::empty())?;
-        assert_eq!(reattach_token(&req), None);
-
-        // `Last-Event-ID`, what EventSource resends on auto-reconnect.
-        let req = Request::builder()
-            .uri("/chat/api?token=other")
             .header("last-event-id", "abc")
             .body(Body::empty())?;
-        assert_eq!(reattach_token(&req), Some("abc".to_owned()));
+        assert_eq!(session_header(&req), None);
 
-        // Absent: a fresh session is minted.
-        let req = Request::builder().uri("/chat/api").body(Body::empty())?;
-        assert_eq!(reattach_token(&req), None);
+        let req = Request::builder()
+            .header("x-gateway-session", "abc")
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), Some("abc"));
+
+        // Repeated or non-text values are refused.
+        let req = Request::builder()
+            .header("x-gateway-session", "abc")
+            .header("x-gateway-session", "abc")
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), None);
+        let req = Request::builder()
+            .header("x-gateway-session", &b"\xff"[..])
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), None);
 
         Ok(())
     }
@@ -1455,7 +1544,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn refused_last_event_id_mints_a_fresh_session() -> anyhow::Result<()> {
+    async fn refused_session_header_mints_a_fresh_session() -> anyhow::Result<()> {
         let state = AppState::for_test(None, true).await?;
         let seeded = Seeded::new(&state)?;
         let token = seeded.token.expose().as_bytes();
@@ -1487,21 +1576,62 @@ mod tests {
             ),
         ];
         for (case, value) in seeded.hostile_values() {
-            reattach.push((format!("id {case}"), cookie, value, seeded.sri));
+            reattach.push((format!("header {case}"), cookie, value, seeded.sri));
         }
         let before = seeded.snapshot(&state);
 
-        for (case, cookie, id, target) in reattach {
-            let opened =
-                open_stream(&state, "/chat/api", cookie.map(String::as_str), Some(&id)).await?;
+        for (case, cookie, value, target) in reattach {
+            let opened = open_stream(
+                &state,
+                "/chat/api",
+                cookie.map(String::as_str),
+                Some(&value),
+            )
+            .await?;
             assert_ne!(opened.session, target.to_string(), "{case}");
             assert_eq!(seeded.snapshot(&state), before, "{case}");
         }
+
+        // Two values are as refused as on a `POST`.
+        let twice = [("x-gateway-session", token), ("x-gateway-session", token)];
+        let opened =
+            open_stream_with(&state, "/chat/api", cookie.map(String::as_str), &twice).await?;
+        assert_ne!(opened.session, seeded.sri.to_string(), "two headers");
+        assert_eq!(seeded.snapshot(&state), before, "two headers");
 
         // Positive control: the valid token and cookie do re-attach.
         let opened =
             open_stream(&state, "/chat/api", cookie.map(String::as_str), Some(token)).await?;
         assert_eq!(opened.session, seeded.sri.to_string());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn last_event_id_alone_mints_a_fresh_session() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+
+        // Neither a valid token nor a sequence number re-attaches, whatever
+        // the cookie says.
+        for value in [first.token.as_str(), "5", "1"] {
+            let headers = [("last-event-id", value.as_bytes())];
+            let opened = open_stream_with(&state, "/chat/api", Some(&cookie), &headers).await?;
+            assert_ne!(opened.session, first.session, "last-event-id {value}");
+            assert_ne!(opened.token, first.token, "last-event-id {value}");
+            assert_eq!(opened.id, "1", "a fresh session counts from 1");
+        }
+
+        // The first session was left alone: its token still re-attaches.
+        let again = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+        assert_eq!(again.session, first.session);
 
         Ok(())
     }
@@ -1517,7 +1647,8 @@ mod tests {
         assert_eq!(opened.token.len(), 43);
         assert!(Uuid::parse_str(&opened.token).is_err());
         assert_ne!(opened.token, opened.session);
-        assert_eq!(opened.id, opened.token);
+        assert_eq!(opened.id, "1");
+        assert!(!opened.id.contains(&opened.token));
         assert_eq!(
             sessions::touch(&state.sessions, &opened.token, &[binding], "/chat", owner),
             Some(Uuid::parse_str(&opened.session)?)
@@ -1551,6 +1682,16 @@ mod tests {
         .await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+        // The SRI is no re-attach carrier either.
+        let again = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(opened.session.as_bytes()),
+        )
+        .await?;
+        assert_ne!(again.session, opened.session);
+
         Ok(())
     }
 
@@ -1570,10 +1711,290 @@ mod tests {
         assert_eq!(again.session, first.session);
         assert_eq!(again.token, first.token);
         assert_eq!(again.set_cookie, None);
+        // The counter lives in the session, so it goes on across the re-attach.
+        assert!(again.id.parse::<u64>()? > first.id.parse::<u64>()?);
         assert_eq!(
-            stream_state(&state, &first.token).map(|(streams, _)| streams),
-            Some(2)
+            stream_state(&state, &first.token).map(|(attached, _)| attached),
+            Some(true)
         );
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn second_stream_takes_over_and_gets_every_reply() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let mut second = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+        assert_eq!(second.session, first.session);
+
+        // The first stream ends with `superseded`, and nothing else.
+        let ended = first.until_end().await?;
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert!(ended[0].is_superseded(), "{ended:?}");
+
+        let names = reply_names("r", 20);
+        send_replies(&state, &first.session, &names).await?;
+        assert_eq!(second.replies(20).await?, names);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn stalled_superseded_stream_does_not_block_takeover() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+
+        // More replies than the stream's channel holds, and nobody reads them.
+        send_replies(&state, &first.session, &reply_names("a", 40)).await?;
+        timeout(FRAME_WAIT, async {
+            while queue_head(&state, &first.session).await? != format!("a{REPLY_CHANNEL_SIZE}") {
+                tokio::task::yield_now().await;
+            }
+
+            anyhow::Ok(())
+        })
+        .await??;
+
+        let mut second = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+        let names = reply_names("b", 20);
+        send_replies(&state, &first.session, &names).await?;
+
+        // The stalled stream reserved no slot for the rest, so none was consumed.
+        let left = reply_names("a", 40)[REPLY_CHANNEL_SIZE..].to_vec();
+        assert_eq!(
+            second.replies(left.len() + names.len()).await?,
+            [left, names].concat()
+        );
+
+        // It was stuck on a full channel: it forwarded exactly that many
+        // replies, then ends `superseded` once it is read.
+        let ended = first.until_end().await?;
+        let (last, forwarded) = ended
+            .split_last()
+            .ok_or_else(|| anyhow!("stream ended empty"))?;
+        assert!(last.is_superseded(), "{ended:?}");
+        assert_eq!(
+            forwarded.iter().map(Seen::label).collect::<Vec<_>>(),
+            reply_names("a", REPLY_CHANNEL_SIZE)
+        );
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn chained_takeover() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let token = first.token.clone();
+        let mut second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        let mut third =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        assert_eq!(third.session, first.session);
+
+        for (name, stream) in [("first", &mut first), ("second", &mut second)] {
+            let ended = stream.until_end().await?;
+            assert!(
+                ended.last().is_some_and(Seen::is_superseded),
+                "{name}: {ended:?}"
+            );
+        }
+
+        let names = reply_names("c", 20);
+        send_replies(&state, &first.session, &names).await?;
+        assert_eq!(third.replies(20).await?, names);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn event_ids_are_a_sequence_without_the_token() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let token = first.token.clone();
+        send_replies(&state, &first.session, &reply_names("a", 3)).await?;
+
+        let mut before = vec![first.id.clone()];
+        for _ in 0..3 {
+            let event = first
+                .next_event()
+                .await?
+                .ok_or_else(|| anyhow!("stream ended early"))?;
+            before.push(event.id);
+        }
+        let mut second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        let handover: Vec<String> = first
+            .until_end()
+            .await?
+            .into_iter()
+            .map(|event| event.id)
+            .collect();
+        send_replies(&state, &first.session, &reply_names("b", 2)).await?;
+        let mut after = vec![second.id.clone()];
+        for _ in 0..2 {
+            let event = second
+                .next_event()
+                .await?
+                .ok_or_else(|| anyhow!("stream ended early"))?;
+            after.push(event.id);
+        }
+
+        // The counter goes on past the re-attach: the old stream's `superseded`
+        // and the new stream's `ready` take one number each.
+        assert_eq!(before, ["1", "2", "3", "4"]);
+        assert_eq!(handover.len(), 1, "{handover:?}");
+        let mut all = Vec::new();
+        for id in before.iter().chain(&handover).chain(&after) {
+            assert!(id.bytes().all(|b| b.is_ascii_digit()), "not decimal: {id}");
+            assert!(!id.contains(&token), "{id}");
+            all.push(id.parse::<u64>()?);
+        }
+        let numbers: Vec<u64> = after
+            .iter()
+            .map(|id| id.parse())
+            .collect::<Result<_, _>>()?;
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] < pair[1]),
+            "{after:?}"
+        );
+        all.sort_unstable();
+        assert_eq!(all, (1..=u64::try_from(all.len())?).collect::<Vec<_>>());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropped_old_stream_keeps_new_attached() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let token = first.token.clone();
+        let second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        assert_eq!(second.session, first.session);
+
+        drop(first);
+
+        let past_grace = Instant::now() + HTTP_SESSION_GRACE * 2;
+        let table = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?;
+        let session = table.get(&token).ok_or_else(|| anyhow!("session gone"))?;
+        assert!(session.attached);
+        assert!(!session.is_reapable(past_grace));
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn disconnect_does_not_drop_a_reply() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let (session, token) = (first.session.clone(), first.token.clone());
+        drop(first);
+
+        // No wait: a consumer must leave on its closed channel before it takes
+        // the reply, and the next one only starts once it let go of the lease.
+        send_replies(&state, &session, &reply_names("lost", 1)).await?;
+
+        let mut second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        assert_eq!(second.session, session);
+        assert_eq!(second.replies(1).await?, ["lost0"]);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn dropped_mint_leaves_a_reapable_session() -> anyhow::Result<()> {
+        // The placement claim is a db round trip, so the first poll stops
+        // inside the mint, after the session was registered.
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let minting = handler(
+            State(state.clone()),
+            request(Method::GET, "/chat/api", None, None, "")?,
+        );
+        assert!(minting.now_or_never().is_none(), "mint finished");
+
+        let reaped = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?
+            .take_expired(Instant::now() + HTTP_SESSION_GRACE * 2);
+        assert_eq!(reaped.len(), 1);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn mount_at_cap_answers_503() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let owner = chat_owner()?;
+        let mut tokens = Vec::new();
+        for _ in 0..sessions::MAX_HTTP_SESSIONS_PER_MOUNT {
+            let (_, token, _, attachment) = seed(&state, "/chat", owner)?;
+            tokens.push((token, attachment.generation));
+        }
+        let placements = list_placements(&state.session).await?.len();
+
+        let response = timeout(
+            FRAME_WAIT,
+            handler(
+                State(state.clone()),
+                request(Method::GET, "/chat/api", None, None, "")?,
+            ),
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers().get(header::SET_COOKIE), None);
+
+        // A refused request costs no db write and no table entry.
+        assert_eq!(list_placements(&state.session).await?.len(), placements);
+
+        // The cap is per mount: another mount still mints.
+        state
+            .routes
+            .write()
+            .map_err(|err| anyhow!("routes lock: {err}"))?
+            .push(GatewayRoute {
+                owner,
+                mount: "/other".to_owned(),
+                assets: None,
+                api: Some("/api".to_owned()),
+                ws: None,
+            });
+        let other = open_stream(&state, "/other/api", None, None).await?;
+        assert!(!other.token.is_empty());
+
+        let mut table = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?;
+        for (token, generation) in &tokens {
+            table.release_stream(token, *generation);
+        }
+        let reaped = table.take_expired(Instant::now() + HTTP_SESSION_GRACE * 2);
+        assert_eq!(reaped.len(), sessions::MAX_HTTP_SESSIONS_PER_MOUNT);
 
         Ok(())
     }
@@ -1582,7 +2003,7 @@ mod tests {
     async fn any_of_the_first_eight_cookies_matches() -> anyhow::Result<()> {
         let state = AppState::for_test(None, true).await?;
         let event = r#"{"type":"event","name":"x"}"#;
-        let (_, token, binding) = seed(&state, "/chat", chat_owner()?);
+        let (_, token, binding, _) = seed(&state, "/chat", chat_owner()?)?;
         let right = format!("myrmic_gw={}", binding.expose());
         let other = format!("myrmic_gw={}", Secret::random().expose());
 
@@ -1677,7 +2098,7 @@ mod tests {
     async fn mint_reuses_only_a_live_binding() -> anyhow::Result<()> {
         let state = AppState::for_test(None, true).await?;
         let event = r#"{"type":"event","name":"x"}"#;
-        let (_, token, binding) = seed(&state, "/chat", chat_owner()?);
+        let (_, token, binding, _) = seed(&state, "/chat", chat_owner()?)?;
         let live = format!("myrmic_gw={}", binding.expose());
         let garbage = format!("myrmic_gw={}", "x".repeat(4000));
         let dead = format!("myrmic_gw={}", Secret::random().expose());
@@ -1834,6 +2255,26 @@ mod tests {
         }
     }
 
+    impl AppState {
+        /// Like [`AppState::for_test`] with anonymous mounts, but over the
+        /// session of an in-process swarm node that runs the db, so
+        /// placements and mailboxes work.
+        async fn for_test_with_db() -> anyhow::Result<(Self, DbNode)> {
+            let (swarm, node) =
+                timeout(Duration::from_secs(60), start_in_process_node(|rt| rt.db())).await??;
+            let mut state = Self::for_test(None, true).await?;
+            state.session = swarm.get_session().clone();
+
+            Ok((
+                state,
+                DbNode {
+                    _swarm: swarm,
+                    _node: node,
+                },
+            ))
+        }
+    }
+
     fn request(
         method: Method,
         path: &str,
@@ -1870,64 +2311,209 @@ mod tests {
         Ok((status, set_cookie, String::from_utf8(bytes.to_vec())?))
     }
 
-    /// The first frame of an SSE stream. `_body` keeps the stream, and with
-    /// it the session's `StreamGuard`, alive until this value is dropped.
+    /// How long a test waits for one SSE frame before it fails.
+    const FRAME_WAIT: Duration = Duration::from_secs(10);
+
+    /// One SSE event of a stream.
+    #[derive(Debug)]
+    struct Seen {
+        id: String,
+        data: Value,
+    }
+
+    impl Seen {
+        /// The `type` of the event's message.
+        fn kind(&self) -> &str {
+            self.data
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        }
+
+        /// The command name of a reply, or the error message of an error.
+        fn label(&self) -> &str {
+            self.data
+                .get("name")
+                .or_else(|| self.data.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        }
+
+        /// Whether this is the final `superseded` error.
+        fn is_superseded(&self) -> bool {
+            self.kind() == "error" && self.label() == "superseded"
+        }
+    }
+
+    /// An open SSE stream and its first frame. Dropping it drops the body, and
+    /// with it the session's `StreamGuard`.
     struct Opened {
         set_cookie: Option<String>,
         session: String,
         token: String,
         id: String,
-        _body: BodyDataStream,
+        body: BodyDataStream,
+        pending: String,
     }
 
-    /// Opens `GET path` with an optional `Cookie` and `Last-Event-ID`, and reads
-    /// the first frame.
+    impl Opened {
+        /// The next event, or `None` when the stream ended. Comment frames
+        /// (keep-alives) are skipped; fails after [`FRAME_WAIT`].
+        async fn next_event(&mut self) -> anyhow::Result<Option<Seen>> {
+            loop {
+                if let Some(end) = self.pending.find("\n\n") {
+                    let frame: String = self.pending.drain(..end + 2).collect();
+                    let field = |name: &str| {
+                        frame
+                            .lines()
+                            .find_map(|line| line.strip_prefix(name))
+                            .map(|value| value.trim_start().to_owned())
+                    };
+                    let (Some(id), Some(data)) = (field("id:"), field("data:")) else {
+                        continue;
+                    };
+
+                    return Ok(Some(Seen {
+                        id,
+                        data: serde_json::from_str(&data)?,
+                    }));
+                }
+                match timeout(FRAME_WAIT, self.body.next()).await? {
+                    Some(chunk) => self.pending.push_str(from_utf8(&chunk?)?),
+                    None => return Ok(None),
+                }
+            }
+        }
+
+        /// Reads until the stream ends and returns every event on the way.
+        async fn until_end(&mut self) -> anyhow::Result<Vec<Seen>> {
+            let mut seen = Vec::new();
+            while let Some(event) = self.next_event().await? {
+                seen.push(event);
+            }
+
+            Ok(seen)
+        }
+
+        /// Reads until `n` replies arrived and returns their command names in
+        /// order; any other event on the way is skipped.
+        async fn replies(&mut self, n: usize) -> anyhow::Result<Vec<String>> {
+            let mut names = Vec::new();
+            while names.len() < n {
+                let event = self
+                    .next_event()
+                    .await?
+                    .ok_or_else(|| anyhow!("stream ended after {} of {n} replies", names.len()))?;
+                if event.kind() == "command" {
+                    names.push(event.label().to_owned());
+                }
+            }
+
+            Ok(names)
+        }
+    }
+
+    /// Opens `GET path` with an optional `Cookie` and the session token in
+    /// `X-Gateway-Session`, and reads the first frame.
     async fn open_stream(
         state: &AppState,
         path: &str,
         cookie: Option<&str>,
-        last_event_id: Option<&[u8]>,
+        session: Option<&[u8]>,
+    ) -> anyhow::Result<Opened> {
+        let headers: Vec<(&str, &[u8])> = session
+            .map(|value| ("x-gateway-session", value))
+            .into_iter()
+            .collect();
+
+        open_stream_with(state, path, cookie, &headers).await
+    }
+
+    /// Opens `GET path` with an optional `Cookie` and any extra headers, and
+    /// reads the first frame.
+    async fn open_stream_with(
+        state: &AppState,
+        path: &str,
+        cookie: Option<&str>,
+        headers: &[(&str, &[u8])],
     ) -> anyhow::Result<Opened> {
         let mut req = request(Method::GET, path, None, cookie, "")?;
-        if let Some(id) = last_event_id {
-            req.headers_mut()
-                .insert("last-event-id", HeaderValue::from_bytes(id)?);
+        for (name, value) in headers {
+            req.headers_mut().append(
+                HeaderName::from_bytes(name.as_bytes())?,
+                HeaderValue::from_bytes(value)?,
+            );
         }
-        let response = timeout(Duration::from_secs(10), handler(State(state.clone()), req)).await?;
+        let response = timeout(FRAME_WAIT, handler(State(state.clone()), req)).await?;
         let set_cookie = response
             .headers()
             .get(header::SET_COOKIE)
             .map(|value| value.to_str().map(str::to_owned))
             .transpose()?;
-        let mut body = response.into_body().into_data_stream();
-        let frame = timeout(Duration::from_secs(10), body.next())
-            .await?
-            .ok_or_else(|| anyhow!("stream ended before the first frame"))??;
-        let frame = from_utf8(&frame)?;
-        let field = |name: &str| {
-            frame
-                .lines()
-                .find_map(|line| line.strip_prefix(name))
-                .map(|value| value.trim_start().to_owned())
-                .ok_or_else(|| anyhow!("no {name} in {frame:?}"))
+        let mut opened = Opened {
+            set_cookie,
+            session: String::new(),
+            token: String::new(),
+            id: String::new(),
+            body: response.into_body().into_data_stream(),
+            pending: String::new(),
         };
-        let id = field("id:")?;
-        let ready = serde_json::from_str::<Value>(&field("data:")?)?;
+        let ready = opened
+            .next_event()
+            .await?
+            .ok_or_else(|| anyhow!("stream ended before the first frame"))?;
         let text = |key: &str| {
             ready
+                .data
                 .get(key)
-                .and_then(|value| value.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned()
         };
+        opened.session = text("session");
+        opened.token = text("token");
+        opened.id = ready.id;
 
-        Ok(Opened {
-            set_cookie,
-            session: text("session"),
-            token: text("token"),
-            id,
-            _body: body,
-        })
+        Ok(opened)
+    }
+
+    /// Queues one reply command per name in the mailbox of session `session`,
+    /// in order, as a cell would send them.
+    async fn send_replies(state: &AppState, session: &str, names: &[String]) -> anyhow::Result<()> {
+        let sri = Sri::from_uuid(Uuid::parse_str(session)?);
+        let mailbox = Mailbox::new(&state.session);
+        for name in names {
+            let command = CellCommand::try_from(name.as_str()).map_err(|err| anyhow!("{err}"))?;
+            mailbox.send_command(&sri, &command, None, None).await?;
+        }
+
+        Ok(())
+    }
+
+    /// `count` reply names `{prefix}0`, `{prefix}1`, ...
+    fn reply_names(prefix: &str, count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("{prefix}{n}")).collect()
+    }
+
+    /// The command name at the head of the session's mailbox queue, read
+    /// without consuming it. Waits while the queue is empty.
+    async fn queue_head(state: &AppState, session: &str) -> anyhow::Result<String> {
+        let sri = Sri::from_uuid(Uuid::parse_str(session)?);
+        let mut commands = Mailbox::new(&state.session)
+            .commands(sri, Duration::from_secs(2), 1)
+            .await;
+        let incoming = commands
+            .next()
+            .await
+            .ok_or_else(|| anyhow!("mailbox closed"))?;
+
+        Ok(incoming.command().cmd.as_ref().to_owned())
+    }
+
+    /// Keeps the in-process swarm behind [`AppState::for_test_with_db`] alive.
+    struct DbNode {
+        _swarm: Swarm,
+        _node: Rt<RunningRt>,
     }
 
     /// A session on `/chat` with its cookie, one minted on another mount and
@@ -1948,9 +2534,9 @@ mod tests {
     impl Seeded {
         fn new(state: &AppState) -> anyhow::Result<Self> {
             let other = Sri::of_path("someone-else").map_err(|err| anyhow!("srn: {err}"))?;
-            let (sri, token, binding) = seed(state, "/chat", chat_owner()?);
-            let (mount_sri, mount_token, mount_binding) = seed(state, "/secure", chat_owner()?);
-            let (owner_sri, owner_token, owner_binding) = seed(state, "/chat", other);
+            let (sri, token, binding, _) = seed(state, "/chat", chat_owner()?)?;
+            let (mount_sri, mount_token, mount_binding, _) = seed(state, "/secure", chat_owner()?)?;
+            let (owner_sri, owner_token, owner_binding, _) = seed(state, "/chat", other)?;
             let jar = |binding: &Secret| format!("myrmic_gw={}", binding.expose());
 
             Ok(Self {
@@ -1977,30 +2563,36 @@ mod tests {
             ]
         }
 
-        /// `active_streams` and `deadline` of the three sessions.
-        fn snapshot(&self, state: &AppState) -> [Option<(u32, Instant)>; 3] {
+        /// `attached` and `deadline` of the three sessions.
+        fn snapshot(&self, state: &AppState) -> [Option<(bool, Instant)>; 3] {
             [&self.token, &self.mount_token, &self.owner_token]
                 .map(|token| stream_state(state, token.expose()))
         }
     }
 
-    /// Registers a session as `sse_stream` mints one; returns its SRI, token and
-    /// binding.
-    fn seed(state: &AppState, mount: &str, owner: Sri) -> (Uuid, Secret, Secret) {
+    /// Registers a session as `sse_stream` mints one; returns its SRI, token,
+    /// binding and the stream's attachment.
+    fn seed(
+        state: &AppState,
+        mount: &str,
+        owner: Sri,
+    ) -> anyhow::Result<(Uuid, Secret, Secret, Attachment)> {
         let sri = Uuid::new_v4();
         let gen_id = Gen::from_timestamp(&state.session.new_timestamp());
-        let (token, binding) = sessions::register(&state.sessions, sri, gen_id, &[], mount, owner);
+        let (token, binding, attachment) =
+            sessions::register(&state.sessions, sri, gen_id, &[], mount, owner)
+                .ok_or_else(|| anyhow!("mount at its cap"))?;
 
-        (sri, token, binding)
+        Ok((sri, token, binding, attachment))
     }
 
-    /// `active_streams` and `deadline` of the session behind `token`.
-    fn stream_state(state: &AppState, token: &str) -> Option<(u32, Instant)> {
+    /// `attached` and `deadline` of the session behind `token`.
+    fn stream_state(state: &AppState, token: &str) -> Option<(bool, Instant)> {
         let table = state.sessions.lock().ok()?;
 
         table
             .get(token)
-            .map(|session| (session.active_streams, session.deadline))
+            .map(|session| (session.attached, session.deadline))
     }
 
     /// The `name=value` pair of a `Set-Cookie` header, as a browser sends it back.
@@ -2033,7 +2625,7 @@ mod tests {
     /// past the guard, dispatch goes on to a placement lookup against a db that
     /// is not there.
     async fn post(state: &AppState, body: &str) -> anyhow::Result<(StatusCode, String)> {
-        let (_, token, binding) = seed(state, "/chat", chat_owner()?);
+        let (_, token, binding, _) = seed(state, "/chat", chat_owner()?)?;
         let cookie = format!("myrmic_gw={}", binding.expose());
 
         let response = timeout(

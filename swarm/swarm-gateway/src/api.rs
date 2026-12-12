@@ -50,8 +50,9 @@ pub enum ServerMessage {
     Ready {
         /// The session's SRI. Public: cells see it as the sender.
         session: String,
-        /// The HTTP session token the client sends as `X-Gateway-Session`.
-        /// `None` on `WebSocket`, which needs none.
+        /// The HTTP session token the client sends as `X-Gateway-Session`, on
+        /// commands and to re-attach a stream to this session. `None` on
+        /// `WebSocket`, which needs none.
         #[serde(skip_serializing_if = "Option::is_none")]
         token: Option<Secret>,
     },
