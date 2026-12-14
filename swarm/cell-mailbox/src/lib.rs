@@ -18,10 +18,12 @@ mod outgoing;
 
 use std::time::Duration;
 
-use cell_protocol::{MailboxCommand, Sri};
+use cell_protocol::{
+    DEADLETTER_TABLE, DeadLetter, MESSAGES_TABLE, MailboxCommand, Sri, scope_of_cell,
+};
 use db_client::Session;
 use db_client::v1::Client;
-use db_client::v1::models::TxId;
+use db_client::v1::models::{self, TxId};
 use myrmic_common::cells::{Command, Event};
 use uuid::Uuid;
 
@@ -108,10 +110,63 @@ impl Mailbox {
         EventStream::subscribe(self.db.clone(), event).await
     }
 
+    /// Appends `letter` to the `errors` table of `sri`'s cell in a transaction
+    /// of its own, under a server-allocated id. For messages that never sat in
+    /// the mailbox, like events.
+    ///
+    /// # Errors
+    /// The letter could not be serialised or the db refused the write.
+    pub async fn dead_letter(&self, sri: Sri, letter: &DeadLetter) -> Result<()> {
+        commit_dead_letter(&self.db, &scope_of_cell(sri), None, letter).await
+    }
+
     /// Read and remove every command currently queued for `sri` in one
     /// transaction, returning the decoded commands. For one-shot clears; use
     /// [`commands`](Self::commands) for ongoing consumption.
     pub async fn drain_commands(&self, sri: Sri) -> Result<Vec<MailboxCommand>> {
         command::drain_commands(&self.db, sri).await
     }
+}
+
+/// Appends `letter` to the dead-letter table of `scope` in one routed transaction. With
+/// `moved` the message of that id is removed from the mailbox in the same transaction, and
+/// the letter takes its id; otherwise the db allocates one.
+async fn commit_dead_letter(
+    db: &Client,
+    scope: &models::Scope,
+    moved: Option<models::Id>,
+    letter: &DeadLetter,
+) -> Result<()> {
+    let value = letter
+        .encode()
+        .map_err(|err| Error::serde("serialise dead letter", err))?;
+    let mut ops = vec![
+        models::tb_append::Op {
+            scope: scope.clone(),
+            table: String::from(DEADLETTER_TABLE),
+            eid: moved.clone(),
+            value,
+        }
+        .into(),
+    ];
+    if let Some(eid) = moved {
+        ops.push(
+            models::tb_delete::Op {
+                scope: scope.clone(),
+                table: String::from(MESSAGES_TABLE),
+                eid,
+            }
+            .into(),
+        );
+    }
+
+    db.send(models::tx_apply::Request::commit_new(
+        models::tx_begin::Constraint::Routed(scope.clone()),
+        ops,
+    ))
+    .await
+    .map_err(|err| Error::comm("dead-letter", err))?
+    .map_err(|err| Error::db("dead-letter", err.message))?;
+
+    Ok(())
 }

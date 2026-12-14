@@ -404,28 +404,93 @@ fn styles_the_app_section_rules() {
     assert!(out.contains(&format!("{DIMMED}────{RESET} {BOLD}beta{RESET}")));
 }
 
-#[test]
-fn shows_placeholders_as_na() {
-    let cells = vec![PlacementEntry {
-        sri: sri("pending"),
+/// A placement as a gateway session claims it: a placeholder with no app,
+/// no instance row and no restart spec.
+fn session(sri: Sri) -> PlacementEntry {
+    PlacementEntry {
+        sri,
         kind: PlacementKind::Placeholder,
         app: None,
         gen_id: Gen::from_parts(1, 1),
-    }];
+    }
+}
+
+#[test]
+fn leaves_gateway_sessions_out_of_the_listing() {
+    let (cells, instances) = tree_fixture();
+    let mut with_session = cells.clone();
+    with_session.push(session(sri("session")));
+
+    assert_eq!(
+        show(
+            with_session,
+            instances.clone(),
+            &[],
+            false,
+            SystemTime::UNIX_EPOCH
+        ),
+        show(cells, instances, &[], false, SystemTime::UNIX_EPOCH)
+    );
+}
+
+#[test]
+fn reports_no_cells_when_only_sessions_are_registered() {
+    assert_eq!(
+        show(
+            vec![session(sri("session"))],
+            vec![],
+            &[],
+            false,
+            SystemTime::UNIX_EPOCH
+        ),
+        "No cells registered\n"
+    );
+}
+
+#[test]
+fn shows_a_named_placeholder_as_na() {
+    let targets = [("pending".to_owned(), sri("pending"))];
 
     let expected = format!(
         "  cell  sri                                   kind  runtime  age  policy  class  srn
-{rule}
   —     {pending}  N/A   —        0s   —       —      —
 ",
-        rule = "─".repeat(84),
         pending = sri("pending"),
     );
 
     assert_eq!(
-        show(cells, vec![], &[], false, SystemTime::UNIX_EPOCH),
+        show(
+            vec![session(sri("pending"))],
+            vec![],
+            &targets,
+            false,
+            SystemTime::UNIX_EPOCH
+        ),
         expected
     );
+}
+
+/// An app section lives only as long as one of its cells is listed: once the
+/// last one is gone and its fade is over, the app's heading goes with it.
+#[test]
+fn drops_the_section_of_an_app_without_cells() {
+    let t0 = Instant::now();
+    let (cells, instances) = apped_fixture();
+    let without_alpha: Vec<PlacementEntry> = cells
+        .iter()
+        .filter(|c| c.app.as_deref() != Some("alpha"))
+        .cloned()
+        .collect();
+
+    let mut listing = Listing::new(vec![]);
+    listing.apply(snapshot(cells, instances.clone(), HashMap::new()), t0);
+    assert!(listing.draw(t0, false).contains(" alpha "));
+
+    listing.apply(snapshot(without_alpha, instances, HashMap::new()), t0);
+    let out = listing.draw(t0 + live::FADE, false);
+
+    assert!(!out.contains("alpha"));
+    assert!(out.contains(" beta "));
 }
 
 /// One row per resolution branch: a live `always` spec, a live `on-error`

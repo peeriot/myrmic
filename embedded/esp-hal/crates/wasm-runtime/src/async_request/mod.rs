@@ -35,8 +35,8 @@ pub use ble::{Ble, BleRequest, BleResponse};
 #[cfg(feature = "ble")]
 pub use ble_task::ble_manager_task;
 pub use cell_host::{
-    CELL_MSG_CHANNEL, CellRequest, CellResponse, CommandHandledGuard, command_handled,
-    reset_command_handled,
+    CELL_MSG_CHANNEL, CellRequest, CellResponse, CommandHandledGuard, CommandOutcome,
+    command_handled, reset_command_handled,
 };
 pub use db::{DbClient, DbClientRequest, DbClientResponse, DbRequest, DbResponse};
 pub use gpio::{GpioRequest, GpioResponse};

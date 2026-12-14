@@ -52,6 +52,8 @@ impl Runtime {
             arguments,
             self.mailbox_poll_interval,
             self.mailbox_batch_size,
+            self.max_delivery_attempts,
+            self.attempts.entry(sri).or_default().clone(),
         )
         .await?;
         // The watcher owns the cell task's handle and reports its exit; the

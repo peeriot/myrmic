@@ -537,7 +537,9 @@ impl Shared {
             // runtime allows (the test attribute makes one)
             let tokio = tokio::runtime::Handle::current();
             if tokio.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-                tokio::task::block_in_place(|| tokio.block_on(self.probe_plugins(entry.get_zid())))
+                tokio::task::block_in_place(|| {
+                    tokio.block_on(self.probe_plugins_until_reconnected(entry.get_zid()))
+                })
             } else {
                 Err("the check needs a multi-threaded tokio runtime".to_owned())
             }
@@ -556,6 +558,18 @@ impl Shared {
                 panic!("{message}");
             }
         }
+    }
+
+    /// [`Self::probe_plugins`], tried again on a failure until [`RECONNECT_TIME`] has passed since
+    /// the first try, for a runtime that zenoh doesn't reach yet. Returns the last try's result.
+    async fn probe_plugins_until_reconnected(&self, zid: ZenohId) -> Result<(), String> {
+        let started = tokio::time::Instant::now();
+        let mut probed = self.probe_plugins(zid).await;
+        while probed.is_err() && started.elapsed() < RECONNECT_TIME {
+            tokio::time::sleep(crate::wait::DEFAULT_POLL_INTERVAL).await;
+            probed = self.probe_plugins(zid).await;
+        }
+        probed.map_err(|failure| format!("{failure}, on every try for {RECONNECT_TIME:?}"))
     }
 
     /// Check that the runtime `zid` answers the status query, and each of its plugins that has a
@@ -650,6 +664,13 @@ impl Shared {
 /// How long each query of the plugin check (`Shared::check_plugins_on_drop`) waits for the runtime to
 /// answer.
 const PLUGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long zenoh may take to reach a runtime again after its link went silent (e.g. the runtime
+/// moved to another address): zenoh's link lease (10 s by default), until both ends drop the dead
+/// link, plus zenoh's longest scout period (8 s), until the runtime scouts again and dials anew,
+/// plus 5 s for the new session's handshake and declarations, before a query can reach the runtime.
+/// The lease's expiry is checked periodically, so it can also come late by a bit of that margin.
+const RECONNECT_TIME: Duration = Duration::from_secs(10 + 8 + 5);
 
 impl RuntimeEntry {
     /// The zid of a runtime the test has running. Panics for one that was never started: only a

@@ -175,6 +175,7 @@ default-members = [
     "tests/fixtures/cell-counter-logic",
     "tests/fixtures/cell-crash-logic",
     "tests/fixtures/cell-crash-parent",
+    "tests/fixtures/cell-dead-letter-logic",
     "tests/fixtures/cell-docs-counter",
     "tests/fixtures/cell-event-pub-logic",
     "tests/fixtures/cell-failing-init-logic",
@@ -650,18 +651,18 @@ myrmic-build = { path = "swarm/myrmic-build" }
 myrmic-flash = { path = "swarm/myrmic-flash" }
 
 # Zenoh
-zenoh = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false, features = [
+zenoh = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false, features = [
     "tracing-instrument",
 ] }
-zenoh-result = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false }
-zenoh-protocol = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false }
-zenoh-keyexpr = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false }
-zenoh-buffers = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false }
-zenoh-util = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84" }
-zenoh-codec = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false }
-zenoh-plugin-trait = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84", default-features = false }
-zenoh_backend_traits = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84" }
-zenoh-plugin-storage-manager = { git = "https://github.com/peeriot/zenoh.git", rev = "55e949c84" }
+zenoh-result = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
+zenoh-protocol = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
+zenoh-keyexpr = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
+zenoh-buffers = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
+zenoh-util = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884" }
+zenoh-codec = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
+zenoh-plugin-trait = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
+zenoh_backend_traits = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884" }
+zenoh-plugin-storage-manager = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884" }
 
 wamr-rust-sdk = { git = "https://github.com/peeriot/wamr-rust-sdk.git", branch = "fvs-no-std-support", default-features = false }
 

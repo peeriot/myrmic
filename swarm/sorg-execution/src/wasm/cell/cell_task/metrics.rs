@@ -20,6 +20,9 @@ struct ProcessedMetrics {
     commands: Counter<u64>,
     events: Counter<u64>,
     commands_failed: Counter<u64>,
+    commands_dead_lettered: Counter<u64>,
+    events_failed: Counter<u64>,
+    events_dead_lettered: Counter<u64>,
     commit_nanos: Counter<u64>,
     commits: Counter<u64>,
     recv_lag_nanos: Counter<u64>,
@@ -46,6 +49,9 @@ static METRICS: LazyLock<ProcessedMetrics> = LazyLock::new(|| {
         commands: meter.u64_counter("cell_commands_processed").build(),
         events: meter.u64_counter("cell_events_processed").build(),
         commands_failed: meter.u64_counter("cell_commands_failed").build(),
+        commands_dead_lettered: meter.u64_counter("cell_commands_dead_lettered").build(),
+        events_failed: meter.u64_counter("cell_events_failed").build(),
+        events_dead_lettered: meter.u64_counter("cell_events_dead_lettered").build(),
         commit_nanos: meter.u64_counter("cell_commit_nanos").build(),
         commits: meter.u64_counter("cell_commits").build(),
         recv_lag_nanos: meter.u64_counter("cell_recv_lag_nanos").build(),
@@ -189,6 +195,13 @@ pub(crate) fn record_command_failed(sri: &Sri, cmd: &str) {
         .add(1, &attributes(sri, "cmd", "command", cmd));
 }
 
+/// Records that `sri`'s command `cmd` was moved to the cell's dead letters.
+pub(crate) fn record_command_dead_lettered(sri: &Sri, cmd: &str) {
+    METRICS
+        .commands_dead_lettered
+        .add(1, &attributes(sri, "cmd", "command", cmd));
+}
+
 /// Records the wall time one handler's commit round trip took.
 ///
 /// A handler runs in microseconds, so this is what a command's service time
@@ -214,6 +227,20 @@ pub(crate) fn record_commit(sri: &Sri, elapsed: std::time::Duration) {
 pub(crate) fn record_event_processed(sri: &Sri, event: &str) {
     METRICS
         .events
+        .add(1, &attributes(sri, "event", "event", event));
+}
+
+/// Records that `sri`'s handler for `event` failed on one attempt.
+pub(crate) fn record_event_failed(sri: &Sri, event: &str) {
+    METRICS
+        .events_failed
+        .add(1, &attributes(sri, "event", "event", event));
+}
+
+/// Records that `sri`'s event `event` was moved to the cell's dead letters.
+pub(crate) fn record_event_dead_lettered(sri: &Sri, event: &str) {
+    METRICS
+        .events_dead_lettered
         .add(1, &attributes(sri, "event", "event", event));
 }
 

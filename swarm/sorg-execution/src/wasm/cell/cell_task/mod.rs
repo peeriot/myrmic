@@ -1,7 +1,7 @@
 //! The per-cell runtime: owns a cell's Wasm instance and store and drives its
 //! single message loop.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cell_mailbox::Settlement;
 use cell_protocol::Sri;
@@ -14,7 +14,11 @@ use crate::{
     Result,
     wasm::cell::{
         CellCommand, CellMessage, CommandOrigin, IncomingMessage,
-        cell_task::{commands::handle_command, events::handle_event, timers::handle_timer_tick},
+        cell_task::{
+            commands::handle_command,
+            events::{deliver_event, handle_event},
+            timers::handle_timer_tick,
+        },
         observability,
         state::CellState,
     },
@@ -36,6 +40,8 @@ pub(crate) struct CellRuntime {
     msg_rcv: mpsc::Receiver<IncomingMessage>,
     sri: Sri,
     runner_fuel: u64,
+    max_delivery_attempts: u32,
+    retry_delay: Duration,
 }
 
 impl CellRuntime {
@@ -45,6 +51,8 @@ impl CellRuntime {
         msg_rcv: mpsc::Receiver<IncomingMessage>,
         sri: Sri,
         runner_fuel: u64,
+        max_delivery_attempts: u32,
+        retry_delay: Duration,
     ) -> Self {
         Self {
             instance,
@@ -52,6 +60,8 @@ impl CellRuntime {
             msg_rcv,
             sri,
             runner_fuel,
+            max_delivery_attempts,
+            retry_delay,
         }
     }
 
@@ -64,10 +74,12 @@ impl CellRuntime {
             mut msg_rcv,
             sri,
             runner_fuel,
+            max_delivery_attempts,
+            retry_delay,
         } = self;
 
         tokio::select! {
-            cell_result = Self::message_loop(&instance, &mut store, &mut msg_rcv, &sri, runner_fuel) => {
+            cell_result = Self::message_loop(&instance, &mut store, &mut msg_rcv, &sri, runner_fuel, max_delivery_attempts, retry_delay) => {
                 cell_result
             }
             poison_result = poison_rcv => {
@@ -86,6 +98,8 @@ impl CellRuntime {
         msg_rcv: &mut mpsc::Receiver<IncomingMessage>,
         sri: &Sri,
         runner_fuel: u64,
+        max_delivery_attempts: u32,
+        retry_delay: Duration,
     ) -> Result<()> {
         loop {
             let Some(incoming) = msg_rcv.recv().await else {
@@ -98,8 +112,35 @@ impl CellRuntime {
 
             let recv_lag = incoming.queued_at.map(|queued_at| queued_at.elapsed());
             let began = Instant::now();
-            let mut message = store.data_mut().begin_message(incoming);
+            let message = store.data_mut().begin_message(incoming);
             let span_open = began.elapsed();
+
+            // Events are retried in place, so they bypass the one-shot dispatch.
+            let mut message = match message {
+                CellMessage::Event(event) => {
+                    let dispatched = Instant::now();
+                    let turn = deliver_event(
+                        instance,
+                        store,
+                        sri,
+                        event,
+                        runner_fuel,
+                        max_delivery_attempts,
+                        retry_delay,
+                    )
+                    .await?;
+                    let dispatch_time = dispatched.elapsed().saturating_sub(turn.slept);
+                    metrics::record_turn_split(sri, recv_lag, dispatch_time);
+                    metrics::record_span(sri, span_open + turn.span_close);
+                    // A trap leaves the instance memory undefined: end the
+                    // incarnation, the watcher reports it Crashed.
+                    if turn.trapped {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                message => message,
+            };
 
             let ready = match &mut message {
                 CellMessage::Command(cmd) => cmd.ready.take(),
@@ -121,11 +162,10 @@ impl CellRuntime {
             // record the `*_processed` metric once the message has actually finished (as
             // opposed to `*_queued`, recorded when it first arrived — see `cell_task::metrics`).
             let processed = match &message {
-                CellMessage::Command(cmd) => Some(Processed::Command(cmd.cmd.as_ref().to_owned())),
-                CellMessage::Event(event) => {
-                    Some(Processed::Event(event.event.as_ref().to_owned()))
-                }
-                CellMessage::TimerTick(_) | CellMessage::TimerFinished(_) => None,
+                CellMessage::Command(cmd) => Some(cmd.cmd.as_ref().to_owned()),
+                CellMessage::Event(_)
+                | CellMessage::TimerTick(_)
+                | CellMessage::TimerFinished(_) => None,
             };
 
             let dispatched = Instant::now();
@@ -134,7 +174,7 @@ impl CellRuntime {
 
             // Always finish — the span and per-message state are cleaned up
             // whichever way the call went; only the transaction's fate differs.
-            let finished = finish_message(store, outcome).await;
+            let finished = finish_message(store, &outcome).await;
             metrics::record_span(sri, span_open + finished.span_close);
 
             if let Some(settle) = settle {
@@ -149,26 +189,32 @@ impl CellRuntime {
             // A retried command is still counted, just separately: keeping it out
             // of `processed` is what lets `loss` mean anything, and the retry
             // volume is worth a number of its own rather than vanishing.
-            match (processed, outcome) {
-                (Some(Processed::Command(name)), Outcome::Succeeded) => {
+            match (processed, &outcome) {
+                (Some(name), Outcome::Succeeded) => {
                     metrics::record_command_processed(sri, &name);
                 }
-                (Some(Processed::Command(name)), Outcome::Failed | Outcome::Trapped) => {
+                (Some(name), Outcome::Failed(_) | Outcome::Trapped(_)) => {
                     metrics::record_command_failed(sri, &name);
                 }
-                (Some(Processed::Event(name)), Outcome::Succeeded) => {
-                    metrics::record_event_processed(sri, &name);
-                }
-                (Some(Processed::Event(_)), Outcome::Failed | Outcome::Trapped) | (None, _) => {}
+                (Some(_), Outcome::NoHandler) | (None, _) => {}
             }
 
+            let trapped = matches!(outcome, Outcome::Trapped(_));
             if let Some(ready) = ready {
-                let _ = ready.send(());
+                // The producer decides on the retry, so tell it a handler that ran
+                // but whose transaction did not commit has failed too.
+                let reported = match outcome {
+                    Outcome::Succeeded if finished.settlement == Settlement::Retry => {
+                        Outcome::Failed("handler transaction did not commit".to_owned())
+                    }
+                    outcome => outcome,
+                };
+                let _ = ready.send(reported);
             }
 
             // A trap leaves the instance memory undefined: end the incarnation,
             // the watcher reports it Crashed.
-            if outcome == Outcome::Trapped {
+            if trapped {
                 return Ok(());
             }
         }
@@ -178,24 +224,15 @@ impl CellRuntime {
 /// How a cell function's run ended. Only a succeeded call commits: a failed or
 /// trapped call's transaction is rolled back, so nothing it did - writes,
 /// emitted messages, the mailbox delete that consumed it - survives.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Outcome {
+pub(crate) enum Outcome {
     Succeeded,
     /// The handler returned an error code, or the host could not run it.
-    Failed,
+    Failed(String),
     /// The call itself errored: the guest trapped. Ends the incarnation, see
     /// [`CellRuntime::message_loop`].
-    Trapped,
-}
-
-impl Outcome {
-    fn of(succeeded: bool) -> Self {
-        if succeeded {
-            Self::Succeeded
-        } else {
-            Self::Failed
-        }
-    }
+    Trapped(String),
+    /// The cell exports no handler for a command.
+    NoHandler,
 }
 
 async fn dispatch(
@@ -220,13 +257,6 @@ fn log_crash(sri: &Sri, kind: &str, handler: &str, trap: &wasmtime::Error) {
     tracing::error!("cell '{sri}' crashed: trap in {kind} handler '{handler}': {trap:#}");
 }
 
-/// A message kind pending the `*_processed` metric, captured before the message is moved into
-/// its handler (see [`CellRuntime::message_loop`]).
-enum Processed {
-    Command(String),
-    Event(String),
-}
-
 /// What finishing a message cost and what became of it.
 struct Finished {
     /// Closing the observability span, paired by the caller with opening it
@@ -241,7 +271,7 @@ struct Finished {
 /// Finalizes a message: closes its observability span, clears per-message
 /// state, and closes the transaction the call opened, if any - committed when
 /// the call succeeded, rolled back when it failed or trapped.
-async fn finish_message(store: &mut Store<CellState>, outcome: Outcome) -> Finished {
+async fn finish_message(store: &mut Store<CellState>, outcome: &Outcome) -> Finished {
     let sri = *store.data().sri();
     let closing = Instant::now();
     let span = store.data_mut().take_current_span();
@@ -250,16 +280,21 @@ async fn finish_message(store: &mut Store<CellState>, outcome: Outcome) -> Finis
 
     store.data_mut().clear_arguments();
 
-    // No transaction means nothing was deferred into one — including the
-    // mailbox delete, so the command is still there.
+    // No transaction means nothing was deferred into one, the mailbox delete
+    // included, so a command is still there.
     let Some(application) = store.data_mut().take_application() else {
+        let settlement = match outcome {
+            Outcome::Succeeded => Settlement::Consumed,
+            Outcome::Failed(_) | Outcome::Trapped(_) | Outcome::NoHandler => Settlement::Retry,
+        };
+
         return Finished {
             span_close,
-            settlement: Settlement::Retry,
+            settlement,
         };
     };
 
-    if outcome != Outcome::Succeeded {
+    if !matches!(outcome, Outcome::Succeeded) {
         if let Err(err) = application.rollback().await {
             tracing::error!("failed to roll back handler transaction: {err}");
         }

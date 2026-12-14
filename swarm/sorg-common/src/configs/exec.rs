@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use cell_protocol::DEFAULT_MAX_DELIVERY_ATTEMPTS;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -47,6 +48,7 @@ pub struct Config {
     init_timeout_secs: Option<f64>,
     mailbox_poll_interval_ms: Option<u64>,
     mailbox_batch_size: Option<usize>,
+    max_delivery_attempts: Option<u32>,
     event_buffer_size: Option<usize>,
     tags: Vec<CapabilityTag>,
 }
@@ -63,6 +65,7 @@ impl Default for Config {
             init_timeout_secs: None,
             mailbox_poll_interval_ms: Some(millis(DEFAULT_MAILBOX_POLL_INTERVAL)),
             mailbox_batch_size: Some(DEFAULT_MAILBOX_BATCH_SIZE),
+            max_delivery_attempts: Some(DEFAULT_MAX_DELIVERY_ATTEMPTS),
             event_buffer_size: Some(DEFAULT_EVENT_BUFFER_SIZE),
             tags: vec![],
         }
@@ -149,6 +152,13 @@ impl Config {
         self
     }
 
+    /// Sets how often a failing message is delivered before it is dead-lettered
+    /// (`0` = unlimited).
+    pub fn set_max_delivery_attempts(&mut self, attempts: u32) -> &mut Self {
+        self.max_delivery_attempts = Some(attempts);
+        self
+    }
+
     pub fn set_event_buffer_size(&mut self, size: usize) -> &mut Self {
         self.event_buffer_size = Some(size);
         self
@@ -215,6 +225,12 @@ impl Config {
     pub fn mailbox_batch_size(&self) -> usize {
         self.mailbox_batch_size
             .unwrap_or(DEFAULT_MAILBOX_BATCH_SIZE)
+    }
+
+    #[must_use]
+    pub fn max_delivery_attempts(&self) -> u32 {
+        self.max_delivery_attempts
+            .unwrap_or(DEFAULT_MAX_DELIVERY_ATTEMPTS)
     }
 
     #[must_use]
@@ -358,5 +374,18 @@ mod tests {
 
             assert_eq!(err.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn max_delivery_attempts_defaults_to_three_and_zero_means_unlimited() -> serde_json::Result<()>
+    {
+        let default: Config = serde_json::from_value(json!({}))?;
+        let unlimited: Config = serde_json::from_value(json!({ "max_delivery_attempts": 0 }))?;
+        let five: Config = serde_json::from_value(json!({ "max_delivery_attempts": 5 }))?;
+
+        assert_eq!(default.max_delivery_attempts(), 3);
+        assert_eq!(unlimited.max_delivery_attempts(), 0);
+        assert_eq!(five.max_delivery_attempts(), 5);
+        Ok(())
     }
 }

@@ -26,7 +26,7 @@ Applications and tools (the CLI, the gateway, your own programs) attach to a swa
 
 Configures the execution behavior.
 
-- `mailbox_poll_interval_ms` *(optional)* - How often the runtime checks for new inbound messages, in milliseconds. Defaults to `5000`.
+- `mailbox_poll_interval_ms` *(optional)* - How often the runtime checks for new inbound messages, in milliseconds. On OS Nodes it also spaces the retries of a failing Event (give or take 20%). Defaults to `5000`.
 - `mailbox_batch_size` *(optional)* - Number of event rows fetched per mailbox poll interval. Defaults to `64`.
 - `tags` *(optional)* - Capability tags this runtime advertises. Controls which Cells are placed on this runtime. Tags set here are combined with any additional tags passed via the CLI at startup. Defaults to none.
 - `runner_fuel` *(optional)* - Compute budget of one handler invocation, counted in wasmtime fuel (roughly one unit per executed wasm instruction). Every invocation gets a fresh budget, independent of the Cell and of previous invocations; time the Cell spends waiting in runtime operations does not use fuel. Defaults to `1000000000`, which takes about 2 seconds to burn on a current desktop CPU; slower CPUs need proportionally longer. A handler that exceeds the budget runs out of fuel, which is a trap and so a crash of the Cell, not a handler error: see [Trap or panic](../03_myrmic-sdk/11_error-model.md#trap-or-panic) for what happens to the Cell and to the invocation. The old name `max_fuel_per_handler` is still accepted. See [External Links](#external-links) for the underlying wasmtime fuel mechanism.
@@ -35,6 +35,7 @@ Configures the execution behavior.
 - `cell_memory_max` *(optional)* - The largest memory limit this runtime allows. Reserved for per-Cell limits, which do not exist yet: every Cell currently runs with `cell_memory`. Defaults to `cell_memory`. A `cell_memory` above `cell_memory_max` is a configuration error and the runtime does not start.
 - `fuel_yield_interval` *(optional)* - Number of fuel units a Cell consumes before yielding to the async scheduler, letting other tasks run. See [External Links](#external-links) for the underlying wasmtime fuel mechanism. Defaults to `1000`.
 - `init_timeout_secs` *(optional)* - How long to wait for a Cell to initialize, in seconds. If exceeded, initialization fails and the entire deployment is rolled back. Defaults to `10.0`.
+- `max_delivery_attempts` *(optional)* - How often a failing message is handed to its Handler before it is moved to the Cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md). A Handler error and a trap both count as a failed attempt; a trap also ends the Cell's incarnation, so on an OS Node an Event whose Handler traps goes to the dead letters at once. The count is kept in memory per message and starts again after a Node restart. `0` means unlimited: a failing message is retried until it succeeds, but a Command without a Handler is still dead-lettered. An Event that always fails then holds back the other Messages of its Cell. Defaults to `3`. Boards use the fixed default and have no setting.
 
 ## `db`
 

@@ -1,9 +1,10 @@
 use std::{
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     sync::atomic::{AtomicU8, Ordering},
 };
 
-use bollard::models::NetworkCreateRequest;
+use bollard::models::{Ipam, IpamConfig, NetworkCreateRequest};
+use rand::seq::SliceRandom;
 
 use super::{ConnectedContainer, Daemon};
 use crate::run_cleanup;
@@ -28,15 +29,10 @@ pub struct ManagedNetwork {
 const FIRST_MOVED_HOST: u8 = 200;
 
 impl ManagedNetwork {
-    /// create a bridge network named `name`, with the running container `outsider` attached
+    /// create a bridge network named `name` on a free subnet of the [`TEST_RANGE`], with the
+    /// running container `outsider` attached
     pub(crate) async fn create(docker: Daemon, name: &str, outsider: Option<&str>) -> Self {
-        docker
-            .create_network(NetworkCreateRequest {
-                name: name.to_owned(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_or_else(|err| panic!("failed to create docker network `{name}`: {err}"));
+        create_on_free_subnet(&docker, name).await;
         // owned from here on, so a failure below still removes the network
         let mut network = Self {
             docker,
@@ -134,6 +130,58 @@ impl ManagedNetwork {
             panic!("docker gave the subnet `{subnet}` a bad prefix length: {err}")
         })
     }
+}
+
+/// The range the test networks' subnets are cut from, one /24 each ([`NETWORK_PREFIX_LEN`]).
+///
+/// Without an explicit subnet, docker gives every network a whole subnet from its default address
+/// pools, which hold only about 30, too few for the tests that run in parallel on one daemon. The
+/// range is reserved for benchmarking network devices (RFC 2544), so no real network a host or
+/// container must reach can be in it: docker refuses a subnet that overlaps one of its own
+/// networks, but not one that overlaps a network the host reaches.
+const TEST_RANGE: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
+/// the prefix length of [`TEST_RANGE`]
+const TEST_RANGE_PREFIX_LEN: u32 = 15;
+/// The prefix length of each test network's subnet. A /24 leaves room for the addresses docker
+/// hands out and for the moved hosts' ones, from [`FIRST_MOVED_HOST`] up.
+const NETWORK_PREFIX_LEN: u32 = 24;
+
+/// The daemon's error message when a requested subnet overlaps one of its networks.
+const SUBNET_TAKEN: &str = "Pool overlaps with other one on this address space";
+
+/// Create the bridge network `name` on a free subnet of the [`TEST_RANGE`]. The subnets are
+/// tried in random order, so concurrent test processes rarely ask for the same one; the daemon
+/// refuses one that another network holds already.
+async fn create_on_free_subnet(docker: &Daemon, name: &str) {
+    let count = 1u32 << (NETWORK_PREFIX_LEN - TEST_RANGE_PREFIX_LEN);
+    let mut indices: Vec<u32> = (0..count).collect();
+    indices.shuffle(&mut rand::rng());
+    for index in indices {
+        let base = u32::from(TEST_RANGE) + (index << (32 - NETWORK_PREFIX_LEN));
+        let subnet = format!("{}/{NETWORK_PREFIX_LEN}", Ipv4Addr::from(base));
+        let request = NetworkCreateRequest {
+            name: name.to_owned(),
+            ipam: Some(Ipam {
+                config: Some(vec![IpamConfig {
+                    subnet: Some(subnet.clone()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        match docker.create_network(request).await {
+            Ok(_) => return,
+            // another network holds the subnet: try the next one
+            Err(bollard::errors::Error::DockerResponseServerError { message, .. })
+                if message.contains(SUBNET_TAKEN) => {}
+            Err(err) => panic!("failed to create docker network `{name}` on {subnet}: {err}"),
+        }
+    }
+    panic!(
+        "failed to create docker network `{name}`: other networks hold all {count} subnets of \
+         {TEST_RANGE}/{TEST_RANGE_PREFIX_LEN}"
+    );
 }
 
 impl Drop for ManagedNetwork {
