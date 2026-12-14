@@ -59,7 +59,7 @@ pub struct Cursor<B>
 where
     B: MyrmicBackend,
 {
-    /// each log, with how many of its lines were read
+    /// each log, with how many of its bytes were read: always up to the end of a line
     logs: Vec<(Handle<B>, usize)>,
     /// lines read but not handed out yet, oldest first
     pending: VecDeque<Line>,
@@ -115,19 +115,36 @@ where
     /// Every line the runtime logged so far, in order, as it wrote it, but for a line it is still
     /// writing. Empty before its first start. Reads the whole file on each call.
     pub async fn get_lines(&self) -> Vec<String> {
+        self.get_complete_text_from(0)
+            .await
+            .split_terminator('\n')
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The text of the log from byte `offset` on, up to the end of its last complete line: empty,
+    /// or ending in `\n`. Transfers only what comes after `offset`. Panics if the log has fewer
+    /// than `offset` bytes: it only grows.
+    async fn get_complete_text_from(&self, offset: usize) -> String {
         // a runtime that never started logged nothing
         let Some(dir) = self.dir.get() else {
-            return vec![];
+            assert_eq!(offset, 0, "the log of `{}` has no file", self.runtime);
+            return String::new();
         };
         let path = dir.get_path().join(LOG_FILE);
         let path = path
             .to_str()
             .expect("the directory came from `mktemp` output, which is UTF-8");
-        // `$1`: the file, missing until the runtime first logs something
-        let read = r#"[ ! -e "$1" ] || cat "$1""#;
-        let output = self
+        // `$1`: the file, missing until the runtime first logs something; `$2`: the offset
+        let read = r#"
+            size=0
+            [ ! -e "$1" ] || size=$(wc -c < "$1")
+            [ "$size" -ge "$2" ] || { echo "it shrank from $2 to $size bytes" >&2; exit 1; }
+            [ "$size" -eq "$2" ] || tail -c "+$(($2 + 1))" "$1"
+        "#;
+        let mut output = self
             .myrmic
-            .run_program("sh", &["-c", read, "sh", path])
+            .run_program("sh", &["-c", read, "sh", path, &offset.to_string()])
             .await;
         assert!(
             output.success,
@@ -135,12 +152,9 @@ where
             self.runtime, output.stderr
         );
         // the runtime may be writing its last line: only a line that ends in `\n` is complete
-        output
-            .stdout
-            .split_inclusive('\n')
-            .filter_map(|line| line.strip_suffix('\n'))
-            .map(str::to_owned)
-            .collect()
+        let complete = output.stdout.rfind('\n').map_or(0, |end| end + 1);
+        output.stdout.truncate(complete);
+        output.stdout
     }
 }
 
@@ -165,7 +179,7 @@ where
     pub async fn start(logs: impl IntoIterator<Item = Handle<B>>) -> Self {
         let mut followed = vec![];
         for log in logs {
-            let read = log.get_lines().await.len();
+            let read = log.get_complete_text_from(0).await.len();
             followed.push((log, read));
         }
         Self {
@@ -178,8 +192,8 @@ where
     /// even with no time left.
     pub async fn get_next_timeout(&mut self, timeout: Duration) -> Option<Line> {
         let deadline = Instant::now() + timeout;
-        // Each read takes every log whole, so the lines of one read are handed out before the
-        // next: a read per line falls behind busy logs.
+        // Each read takes all that is new in every log, so the lines of one read are handed out
+        // before the next: a read per line falls behind busy logs.
         if self.pending.is_empty() {
             self.read_new_lines().await;
         }
@@ -194,15 +208,9 @@ where
     async fn read_new_lines(&mut self) {
         let mut new = vec![];
         for (log, read) in &mut self.logs {
-            let lines = log.get_lines().await;
-            assert!(
-                lines.len() >= *read,
-                "the log of `{}` shrank from {read} to {} lines",
-                log.runtime,
-                lines.len()
-            );
-            new.extend(lines[*read..].iter().map(|line| parse_line(line)));
-            *read = lines.len();
+            let text = log.get_complete_text_from(*read).await;
+            *read += text.len();
+            new.extend(text.split_terminator('\n').map(parse_line));
         }
         // the lines of each log are in order already, but not those of several
         new.sort_by_key(|line| line.time);

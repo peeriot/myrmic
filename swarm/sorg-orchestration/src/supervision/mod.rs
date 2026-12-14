@@ -43,7 +43,10 @@ pub(crate) struct HygienePlan {
     /// exists. Both releases are fenced by the generations of the scan that
     /// produced this plan, so a cell redeployed since is left alone.
     pub release_cells: Vec<Sri>,
-    pub remove_instances: Vec<Sri>,
+    /// The instance rows of the released cells, the roots among them recorded
+    /// as lost first. A cell whose instance is newer than its placement has
+    /// none here (see [`plan_hygiene`]).
+    pub remove_instances: Vec<CellInstance>,
     /// Nodes whose every placed cell is being released: only then may the
     /// exec row and (last) the lease row go — while any placement row
     /// remains, the expired lease must survive as evidence.
@@ -84,6 +87,12 @@ fn lease_missing(placed: &[RuntimeId], leased: &HashSet<RuntimeId>) -> Vec<Runti
 /// death boundary: a parent that is itself due gets nothing (its own parent
 /// is told about *it*), and detached edges get nothing. Every due cell is
 /// cleaned up, detached included.
+///
+/// `instances` are read after `cells`, so a deploy can take a cell over in
+/// between: an instance newer than its cell's placement is that deploy's live
+/// instance, not the dead one's, and is left out. An older one stays: the
+/// placement's own deploy never registered, and the older row is all that
+/// says whether the cell is a root.
 pub(crate) fn plan_hygiene(
     silence: &HashMap<RuntimeId, Duration>,
     teardown_ready: &[RuntimeId],
@@ -98,7 +107,17 @@ pub(crate) fn plan_hygiene(
         .iter()
         .filter_map(|c| placement_node(c).map(|node| (c.sri, node)))
         .collect();
-    let by_sri: HashMap<Sri, &CellInstance> = instances.iter().map(|i| (i.sri, i)).collect();
+    let placement_gen: HashMap<Sri, Gen> = cells.iter().map(|c| (c.sri, c.gen_id)).collect();
+    // Only the instances of placed cells are looked up.
+    let by_sri: HashMap<Sri, &CellInstance> = instances
+        .iter()
+        .filter(|i| {
+            placement_gen
+                .get(&i.sri)
+                .is_some_and(|gen_id| i.gen_id <= *gen_id)
+        })
+        .map(|i| (i.sri, i))
+        .collect();
 
     let deadline = |sri: &Sri, node: RuntimeId| {
         by_sri
@@ -127,11 +146,11 @@ pub(crate) fn plan_hygiene(
             continue;
         }
         plan.release_cells.push(cell.sri);
-        plan.remove_instances.push(cell.sri);
 
         let Some(instance) = by_sri.get(&cell.sri) else {
             continue;
         };
+        plan.remove_instances.push((*instance).clone());
         if instance.lineage.detached {
             continue;
         }
@@ -372,16 +391,18 @@ async fn run_hygiene(
     // A root lost to node death records a death signal, so the restart
     // processor handles node-loss uniformly with live-node deaths and the
     // reconciliation sweep doesn't mistake it for a deliberate removal.
-    let instance_by_sri: HashMap<Sri, &CellInstance> =
-        instances.iter().map(|i| (i.sri, i)).collect();
-    for sri in &plan.remove_instances {
-        if let Some(inst) = instance_by_sri
-            .get(sri)
-            .filter(|i| i.lineage.parent.is_none())
-            && let Err(err) =
-                root_death::record(session, *sri, inst.gen_id, LostReason::NodeLost).await
+    for inst in plan
+        .remove_instances
+        .iter()
+        .filter(|i| i.lineage.parent.is_none())
+    {
+        if let Err(err) =
+            root_death::record(session, inst.sri, inst.gen_id, LostReason::NodeLost).await
         {
-            warn!("hygiene: recording root death '{sri}': {err}");
+            warn!(
+                "hygiene: recording root death '{sri}': {err}",
+                sri = inst.sri
+            );
         }
     }
 
@@ -418,10 +439,8 @@ async fn run_hygiene(
             Err(err) => warn!("hygiene: releasing placement row '{sri}' failed: {err}"),
         }
     }
-    for sri in &plan.remove_instances {
-        let Some(inst) = instance_by_sri.get(sri) else {
-            continue;
-        };
+    for inst in &plan.remove_instances {
+        let sri = &inst.sri;
         match instance_registry::remove_instance(session, sri, inst.gen_id).await {
             Ok(FenceOutcome::Applied) => {}
             Ok(outcome) => debug!("hygiene: instance row '{sri}' was not the newest: {outcome:?}"),
@@ -845,7 +864,14 @@ mod tests {
             &TIMING,
         );
         assert_eq!(plan.release_cells, vec![p, c, d]);
-        assert_eq!(plan.remove_instances, vec![p, c, d]);
+        assert_eq!(
+            plan.remove_instances,
+            vec![
+                instances[1].clone(),
+                instances[2].clone(),
+                instances[3].clone()
+            ]
+        );
         assert_eq!(plan.notes.len(), 1);
         assert_eq!(plan.notes[0].parent, gp);
         assert_eq!(plan.notes[0].cell, p);
@@ -890,6 +916,34 @@ mod tests {
             &TIMING,
         );
         assert_eq!(plan.release_cells, vec![p]);
+        assert!(plan.notes.is_empty());
+    }
+
+    /// Bug reproduction and regression test: the instances are read after the placements, and a
+    /// deploy that took the dead cell over in between was taken for the dead one: its parent was
+    /// told the live cell was lost, and its instance row was planned for removal (a root's also
+    /// recorded as lost).
+    #[test]
+    fn an_instance_newer_than_the_placement_is_left_alone() {
+        let (dead_rt, live_rt) = (rt(1), rt(2));
+        let (p, c) = (sri("p"), sri("c"));
+        let cells = vec![entry(p, live_rt), entry(c, dead_rt)];
+        let newer = CellInstance {
+            gen_id: Gen::from_parts(2, 1),
+            ..instance(c, Some(p), false)
+        };
+        let instances = vec![instance(p, None, false), newer];
+
+        let plan = plan_hygiene(
+            &silent(&[(dead_rt, 61)]),
+            &[dead_rt],
+            &cells,
+            &instances,
+            &no_ttls(),
+            &TIMING,
+        );
+        assert_eq!(plan.release_cells, vec![c]);
+        assert!(plan.remove_instances.is_empty());
         assert!(plan.notes.is_empty());
     }
 
