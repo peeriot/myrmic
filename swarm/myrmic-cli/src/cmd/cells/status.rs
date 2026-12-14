@@ -181,6 +181,20 @@ struct Node {
     children: Vec<usize>,
 }
 
+impl Node {
+    /// Whether the row is a bare claim rather than a cell: a placeholder with
+    /// no app, no instance row and no restart spec. The gateway claims one per
+    /// open session so replies can reach it. A cell that is deploying or
+    /// restarting has an instance row or a spec by then.
+    fn is_bare_claim(&self) -> bool {
+        matches!(self.entry.kind, PlacementKind::Placeholder)
+            && self.entry.app.is_none()
+            && self.instance.is_none()
+            && self.policy == NONE
+            && self.children.is_empty()
+    }
+}
+
 struct Forest {
     nodes: Vec<Node>,
     roots: Vec<usize>,
@@ -379,15 +393,17 @@ fn render(
     let mut groups: Vec<Group> = vec![];
 
     if targets.is_empty() {
-        if forest.nodes.is_empty() {
+        // Bare claims are listed only when named as a target.
+        let listed = |idx: &usize| !forest.nodes[*idx].is_bare_claim();
+        if !(0..forest.nodes.len()).any(|idx| listed(&idx)) {
             return "No cells registered\n".to_owned();
         }
         let mut visited = HashSet::new();
-        for &root in &forest.roots {
+        for &root in forest.roots.iter().filter(|idx| listed(idx)) {
             place_tree(forest, root, &mut groups, &mut visited);
         }
         // Nodes stranded by a parent cycle still get a top-level row.
-        for idx in 0..forest.nodes.len() {
+        for idx in (0..forest.nodes.len()).filter(listed) {
             place_tree(forest, idx, &mut groups, &mut visited);
         }
         groups.sort_by_key(|(app, _)| (app.is_none(), app.clone().unwrap_or_default()));

@@ -12,7 +12,7 @@ myrmic cells [OPTIONS] [SRI/SRN]...
 ## Description
 List all registered cells, or inspect specific ones by passing one or more SRIs (UUID) or SRN names. Each match is rendered with its whole spawn subtree.
 
-If no `SRI/SRN` is provided, all deployed cells are listed.
+If no `SRI/SRN` is provided, all deployed cells are listed. A claim that belongs to no cell is left out of that listing: the gateway holds one per open session so that cells can address replies to it. Such a claim has no app, no name and no restart policy, and shows only when its SRI is passed.
 
 `status` is the default subcommand, so `myrmic cells` accepts the same arguments directly.
 
