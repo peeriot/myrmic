@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+#
+# Check the book against the code before a pull request is submitted.
+#
+# Run it on your branch before you open a pull request or mark it ready for
+# review; CI runs the same checks (.github/workflows/docs.yml). It answers, in
+# seconds and without an LLM:
+#
+#   - Coverage (blocking): did code that a book page lists in its `covers:`
+#     change without that page? See .ci/verify/docs-coverage. A pull request
+#     can answer with `Docs: none (<reason>)` in its description.
+#   - Generated pages (blocking): are the Signal Layer driver and step pages
+#     current with their descriptors?
+#   - Prose (blocking for errors): Vale and typos on the book pages this
+#     branch changes. Skipped with a notice when the tools are not installed.
+#   - Stale mentions (report): does the book still mention a value, alias or
+#     constant that this branch removed from the code?
+#   - Names (report): does every code name added to the book exist?
+#   - CLI completeness (report, local only): do the CLI reference pages and
+#     `myrmic --help` list the same commands and options? Needs a built CLI.
+#
+# What it does not do: write or judge prose. The docs-in-step skill drafts doc
+# changes, the docs-proofreader agent reviews them, and a person decides.
+#
+# Usage: doc/tools/docs-check [--base <ref>] [--ci]
+#   --base <ref>      compare with the merge base of <ref> (default origin/master)
+#   --ci              CI mode: no CLI build lookup, plain output
+#   DOCS_PR_BODY      the pull-request description, read from the environment
+#
+# Exit: 0 when no blocking check failed, 1 when one did, 2 on a usage error.
+# Needs: bash, git, python3 (PyYAML for the generated-page check). Optional:
+# vale, typos, the CLI command tree (target/docs-tools/myrmic-cli.json).
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$REPO_ROOT" || exit 2
+
+base="origin/master"
+ci=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --base) base="${2:?--base needs a ref}"; shift 2 ;;
+        --ci) ci=true; shift ;;
+        -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "usage: doc/tools/docs-check [--base <ref>] [--ci]" >&2; exit 2 ;;
+    esac
+done
+
+merge_base="$(git merge-base "$base" HEAD)" || {
+    echo "cannot find the merge base with $base; fetch it first (git fetch origin)" >&2
+    exit 2
+}
+
+blocking=()
+section() { printf '\n--== %s ==--\n\n' "$1"; }
+
+# The checks must only read. Compare the working tree before and after.
+status_before="$(git status --porcelain=v1 --untracked-files=all)"
+
+# Book pages this branch changes, committed or not.
+changed_pages=()
+while IFS= read -r page; do
+    [ -f "$page" ] && changed_pages+=("$page")
+done < <(
+    { git diff --name-only --no-renames "$merge_base" -- 'doc/chapters/*.md' 'doc/chapters/*.mdx'
+      git ls-files --others --exclude-standard -- 'doc/chapters/*.md' 'doc/chapters/*.mdx'; } | sort -u
+)
+
+section "Coverage"
+DOCS_BASE="$base" "$REPO_ROOT/.ci/verify/docs-coverage" 2>&1 || blocking+=("coverage")
+
+section "Generated pages"
+if python3 -c 'import yaml' 2>/dev/null; then
+    python3 doc/tools/gen-signal-layer-reference.py --check || blocking+=("generated pages")
+else
+    echo "skipped: PyYAML is not installed (pip install pyyaml)"
+fi
+
+section "Prose"
+if [ "${#changed_pages[@]}" -eq 0 ]; then
+    echo "no book pages changed"
+else
+    if command -v vale >/dev/null && command -v typos >/dev/null; then
+        # Only lines this branch adds count, so existing problems never block a PR.
+        python3 doc/tools/lint-changed-lines.py --base "$base"
+        case $? in
+            0) ;;
+            1) blocking+=("prose") ;;
+            *) echo "lint-changed-lines.py failed to run" >&2; blocking+=("prose") ;;
+        esac
+    else
+        echo "skipped: Vale and typos are not both installed (versions in .github/workflows/docs.yml)"
+    fi
+fi
+
+section "Stale mentions (report)"
+python3 doc/tools/stale-mentions.py --base "$base"
+
+section "Names (report)"
+# The CLI command tree, written by an ignored test for one revision. The
+# scripts refuse a tree from another revision, so a stale build cannot answer.
+cli_json="target/docs-tools/myrmic-cli.json"
+json_args=()
+[ -f "$cli_json" ] && json_args=(--cli-json "$cli_json")
+python3 doc/tools/check-doc-names.py --base "$base" "${json_args[@]}"
+
+if ! $ci; then
+    section "CLI completeness (report)"
+    if [ -f "$cli_json" ]; then
+        python3 doc/tools/cli-reference-drift.py --json "$cli_json"
+    else
+        echo "skipped: write the CLI command tree first:"
+        echo "  MYRMIC_CLI_JSON=$cli_json MYRMIC_CLI_REV=\$(git rev-parse HEAD) CARGO_TARGET_DIR=target/docs-tools \\"
+        echo "    CARGO_BUILD_JOBS=4 cargo test -p myrmic-cli --bin myrmic dump_cli_json -- --ignored"
+    fi
+fi
+
+if [ "$(git status --porcelain=v1 --untracked-files=all)" != "$status_before" ]; then
+    echo "docs-check changed the working tree; a check wrote files it should only read" >&2
+    blocking+=("read-only")
+fi
+
+section "Result"
+if [ "${#blocking[@]}" -eq 0 ]; then
+    echo "no blocking problems"
+else
+    echo "blocking: ${blocking[*]}"
+fi
+
+[ "${#blocking[@]}" -eq 0 ]

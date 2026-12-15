@@ -1,0 +1,64 @@
+name: Docs
+
+# Deterministic documentation checks for a pull request (doc/tools/docs-check):
+# every book page that documents changed code changes with it, generated pages
+# match their source, and the book pages the pull request changes pass Vale and
+# typos. Stale mentions of removed values and unknown code names are reported.
+# The checks take seconds and use no LLM.
+#
+# A draft pull request runs nothing until it is marked ready for review.
+# Editing the description reruns the checks, so adding `Docs: none (<reason>)`
+# takes effect without a new push.
+#
+# The doc agent that drafts missing changes is a separate workflow
+# (docs-agent.yml) and runs once per pull request, not on every push.
+
+on:
+  pull_request:
+    types: [ 'opened', 'reopened', 'synchronize', 'ready_for_review', 'edited' ]
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    if: ${{ !github.event.pull_request.draft }}
+    name: Docs
+    runs-on: ubuntu-latest
+    concurrency:
+      group: docs-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The coverage check diffs against the merge base, so it needs history.
+          fetch-depth: 0
+
+      - name: Install the doc linters
+        env:
+          VALE_VERSION: "3.30.0"
+          VALE_SHA256: "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819"
+          TYPOS_VERSION: "1.53.0"
+          TYPOS_SHA256: "e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681"
+        run: |
+          set -eu
+          python3 -m pip install --user --quiet pyyaml==6.0.3
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/vale" "$RUNNER_TEMP/typos"
+          curl -fsSL -o "$RUNNER_TEMP/vale.tar.gz" \
+            "https://github.com/vale-cli/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
+          echo "${VALE_SHA256}  $RUNNER_TEMP/vale.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/vale.tar.gz" -C "$RUNNER_TEMP/vale" vale
+          curl -fsSL -o "$RUNNER_TEMP/typos.tar.gz" \
+            "https://github.com/crate-ci/typos/releases/download/v${TYPOS_VERSION}/typos-v${TYPOS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${TYPOS_SHA256}  $RUNNER_TEMP/typos.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/typos.tar.gz" -C "$RUNNER_TEMP/typos" ./typos
+          install -m 755 "$RUNNER_TEMP/vale/vale" "$RUNNER_TEMP/typos/typos" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check the docs
+        env:
+          DOCS_BASE: origin/${{ github.base_ref }}
+          # Passed through the environment, never interpolated into the script,
+          # so a crafted description cannot run commands.
+          DOCS_PR_BODY: ${{ github.event.pull_request.body }}
+        run: doc/tools/docs-check --ci --base "$DOCS_BASE"
