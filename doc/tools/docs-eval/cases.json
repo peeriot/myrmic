@@ -1,0 +1,67 @@
+{
+  "cases": [
+    {
+      "id": "compute-limits",
+      "kind": "same-pr",
+      "base": "8865136^1",
+      "head": "8865136",
+      "answer": ["8865136^1..8865136"],
+      "note": "Bounds cell fuel and memory by default; the pull request documented the limits in the configuration reference, the guarantees and the security pages."
+    },
+    {
+      "id": "signal-layer-scaffolds",
+      "kind": "same-pr",
+      "base": "dbf98b8^1",
+      "head": "dbf98b8",
+      "answer": ["dbf98b8^1..dbf98b8"],
+      "note": "Moves the Signal Layer scaffolds from `myrmic new` to `myrmic signal-layer`: new command pages, and removals across the CLI reference, tutorials and guides."
+    },
+    {
+      "id": "lsm6dso32-driver",
+      "kind": "later-pr",
+      "base": "91068d1^1",
+      "head": "91068d1",
+      "answer": ["da0ed3d^..da0ed3d"],
+      "answer_scope": "Only the LSM6DSO32 driver entry counts. The same answer commit also changed the generator, which moved other lines; ignore those.",
+      "note": "Adds a driver; the generated driver reference page was regenerated three weeks later."
+    },
+    {
+      "id": "live-status-refresh",
+      "kind": "later-pr",
+      "base": "df4e09d^",
+      "head": "df4e09d",
+      "answer": ["df4e09d^..df4e09d", "3818d11^..3818d11"],
+      "note": "Makes `myrmic cells` and `myrmic network` live listings; the reference pages changed with the code, four tutorial pages four days later."
+    },
+    {
+      "id": "sdk-command-callback",
+      "kind": "sdk-example",
+      "base": "5e4aad9^1",
+      "head": "5e4aad9",
+      "answer": ["5e4aad9^1..5e4aad9"],
+      "note": "An SDK change to how a command's callback argument is encoded, so the scaffold's command can be sent from the CLI; Rust examples in the guides and SDK reference changed with it."
+    },
+    {
+      "id": "clippy-cleanup",
+      "kind": "zero-doc",
+      "base": "39f1464^1",
+      "head": "39f1464",
+      "answer": [],
+      "note": "Clears clippy errors from a newer toolchain; nothing a user sees changes, so the right documentation change is none."
+    },
+    {
+      "id": "telemetry-retention-audit",
+      "kind": "audit",
+      "base": "ddd8b16^",
+      "answer": ["ddd8b16^..ddd8b16"],
+      "note": "The telemetry retention docs were corrected without a code change; the audit should find what the fix corrected."
+    },
+    {
+      "id": "quickstart-audit",
+      "kind": "audit",
+      "base": "6bb5e90^",
+      "answer": ["6bb5e90^..6bb5e90"],
+      "note": "The quickstart was reconciled with the CLI's actual behaviour; the audit should find what the fix corrected."
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# run a docs evaluation case; see README.md.
+exec python3 -I "$(dirname "$0")/docs_eval.py" run "$@"
