@@ -30,7 +30,7 @@ use test_framework::{
     in_process,
     overlay::MulticastGroup,
     swarm::{self, Swarm, rt::Stopped},
-    wait::wait_for,
+    wait_for_value,
 };
 use zenoh::config::ZenohId;
 
@@ -748,18 +748,10 @@ async fn embedded_leave_deregisters_exec() -> anyhow::Result<()> {
     mock.kill();
 
     // Assert — mock is removed from the exec registry
-    wait_for(
-        Duration::from_secs(3),
-        "the killed mock to leave the exec registry",
-        || async {
-            swarm
-                .get_sorg()
-                .list_registered_execs()
-                .await
-                .map(|execs| (!execs.iter().any(|exec| exec.id() == mock_id)).then_some(()))
-        },
-    )
-    .await??;
+    wait_for_value! { what: "the killed mock to leave the exec registry", timeout: 3 s;
+        let execs = swarm.get_sorg().list_registered_execs().await?;
+        (!execs.iter().any(|exec| exec.id() == mock_id)).then_some(())
+    }?;
     Ok(())
 }
 

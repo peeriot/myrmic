@@ -22,7 +22,7 @@ fn log_body(record: &LogRecord) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn db_export_follows_runtime_retention() {
+async fn db_export_follows_runtime_retention() -> anyhow::Result<()> {
     let run_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -93,7 +93,7 @@ async fn db_export_follows_runtime_retention() {
             log_body,
             |l| l == on_msg.as_str(),
         )
-        .await;
+        .await?;
     assert!(
         bodies.contains(&on_msg),
         "a log emitted with a db retention must be persisted"
@@ -137,4 +137,5 @@ async fn db_export_follows_runtime_retention() {
     );
 
     test_runtime.shutdown().await;
+    Ok(())
 }

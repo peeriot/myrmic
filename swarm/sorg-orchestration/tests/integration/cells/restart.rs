@@ -18,13 +18,14 @@ use sorg_common::{
 };
 use test_fixtures::register_fixture_class_with;
 use test_framework::{
-    myrmic,
+    loop_for_duration, myrmic,
     overlay::MulticastGroup,
     swarm::{
         self, SorgExt, Swarm,
         rt::{Running, Stopped},
     },
-    wait::{DEFAULT_POLL_INTERVAL, check_throughout, wait_until},
+    wait::DEFAULT_POLL_INTERVAL,
+    wait_until,
 };
 use zenoh::{Session, config::ZenohId};
 
@@ -89,10 +90,7 @@ async fn wait_for_lease(swarm: &Swarm, node: &NodeRt, after: Option<u64>) -> any
     let session = swarm.get_session();
     let zid = node.get_zid();
     anyhow::ensure!(
-        wait_until(BOOT_WAIT, DEFAULT_POLL_INTERVAL, || async move {
-            lease_seq(session, zid).await > after
-        })
-        .await,
+        wait_until! { timeout: BOOT_WAIT; lease_seq(session, zid).await > after },
         "node did not lease within {BOOT_WAIT:?}"
     );
     Ok(())
@@ -152,15 +150,6 @@ async fn stored_count(session: &Session) -> Option<i32> {
     postcard::from_bytes(&raw).ok()
 }
 
-async fn count_reaches(session: &Session, want: i32) -> bool {
-    wait_until(
-        Duration::from_secs(5),
-        DEFAULT_POLL_INTERVAL,
-        || async move { stored_count(session).await == Some(want) },
-    )
-    .await
-}
-
 async fn restart_specs(session: &Session) -> anyhow::Result<Vec<Sri>> {
     Ok(root_restart::list_specs(session)
         .await
@@ -189,7 +178,7 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
     sorg.send(COUNTER_SRI, "increment", Some(&incr_payload(1)))
         .await?;
     assert!(
-        count_reaches(session, 1).await,
+        wait_until! { timeout: 5 s; stored_count(session).await == Some(1) },
         "counter root should process the increment before the restart (count -> 1)"
     );
 
@@ -198,12 +187,11 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
 
     // Assert I - the root is placed again, at a newer generation
     assert!(
-        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+        wait_until! { timeout: RESTART_WAIT;
             placement_gen(session, sri)
                 .await
                 .is_some_and(|gen_id| gen_id > first_gen)
-        })
-        .await,
+        },
         "root with restart: always was not re-placed within {RESTART_WAIT:?}"
     );
 
@@ -213,12 +201,11 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
     // Assert III - the restarted root runs: once its init wrote the instance
     // row, a further increment lands
     assert!(
-        wait_until(BOOT_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+        wait_until! { timeout: BOOT_WAIT;
             instance_gen(session, sri)
                 .await
                 .is_some_and(|gen_id| gen_id > first_gen)
-        })
-        .await,
+        },
         "restarted root did not initialise within {BOOT_WAIT:?}"
     );
     let before = stored_count(session)
@@ -227,7 +214,7 @@ async fn restart_always_root_returns_after_single_node_restart() -> anyhow::Resu
     sorg.send(COUNTER_SRI, "increment", Some(&incr_payload(1)))
         .await?;
     assert!(
-        count_reaches(session, before + 1).await,
+        wait_until! { timeout: 5 s; stored_count(session).await == Some(before + 1) },
         "restarted counter root should process the increment (count -> {})",
         before + 1
     );
@@ -268,16 +255,13 @@ async fn startup_sweep_leaves_a_newer_deploys_instance_alone() -> anyhow::Result
     // counter's placement row
     let _node = restart(&swarm, node).await?;
     assert!(
-        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
-            placement_gen(session, sri).await.is_none()
-        })
-        .await,
+        wait_until! { timeout: RESTART_WAIT; placement_gen(session, sri).await.is_none() },
         "the sweep did not release the counter's placement within {RESTART_WAIT:?}"
     );
 
     // Assert - the newer instance row stays; the sweep removes an instance row
     // right after the placement row, so a few seconds cover it
-    check_throughout(Duration::from_secs(5), async || {
+    loop_for_duration! { duration: 5 s;
         let current = instance_registry::get_instance(session, &sri)
             .await?
             .map(|instance| instance.gen_id);
@@ -286,9 +270,8 @@ async fn startup_sweep_leaves_a_newer_deploys_instance_alone() -> anyhow::Result
             "the sweep removed the newer deploy's instance row: newest is now {current:?}"
         );
         tokio::time::sleep(DEFAULT_POLL_INTERVAL).await;
-        Ok(())
-    })
-    .await
+    }
+    Ok(())
 }
 
 /// Bug reproduction and regression test: a restart whose new incarnation dies before its init
@@ -338,12 +321,11 @@ async fn startup_sweep_reports_a_remnant_whose_instance_row_is_older() -> anyhow
 
     // Assert - the root is placed again, past the unregistered generation
     assert!(
-        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+        wait_until! { timeout: RESTART_WAIT;
             placement_gen(session, sri)
                 .await
                 .is_some_and(|gen_id| gen_id > unregistered)
-        })
-        .await,
+        },
         "the root was not restarted within {RESTART_WAIT:?}"
     );
     Ok(())

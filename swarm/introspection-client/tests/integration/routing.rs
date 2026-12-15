@@ -3,7 +3,7 @@ use std::time::Duration;
 use swarm::{Swarm, SwarmConfig};
 use zenoh::{Session, config::ZenohId};
 
-use test_framework::{enable_test_logging, wait::DEFAULT_TIMEOUT, wait_for};
+use test_framework::{enable_test_logging, wait_for_value};
 
 const KEY: &str = "test/nonclique/ping";
 
@@ -29,12 +29,11 @@ async fn data_crosses_a_router_between_unconnected_runtimes() -> anyhow::Result<
     let (r_id, a_id, b_id) = (r.session().zid(), a.session().zid(), b.session().zid());
 
     // Assert - both are linked to R and not to each other
-    wait_for(DEFAULT_TIMEOUT, "A and B to be linked to R", || async {
+    wait_for_value! { what: "A and B to be linked to R";
         let a_links = linked_zids(a.session()).await;
         let b_links = linked_zids(b.session()).await;
-        anyhow::Ok((a_links.contains(&r_id) && b_links.contains(&r_id)).then_some(()))
-    })
-    .await??;
+        (a_links.contains(&r_id) && b_links.contains(&r_id)).then_some(())
+    }?;
     assert!(!linked_zids(a.session()).await.contains(&b_id));
     assert!(!linked_zids(b.session()).await.contains(&a_id));
 
@@ -44,19 +43,16 @@ async fn data_crosses_a_router_between_unconnected_runtimes() -> anyhow::Result<
         .declare_subscriber(KEY)
         .await
         .expect("failed to declare subscriber on B");
-    let received = wait_for(DEFAULT_TIMEOUT, "data from A to arrive at B", || async {
+    let received = wait_for_value! { what: "data from A to arrive at B";
         a.session()
             .put(KEY, "ping")
             .await
             .map_err(|err| anyhow::anyhow!("failed to publish on A: {err}"))?;
-        anyhow::Ok(
-            tokio::time::timeout(Duration::from_millis(200), subscriber.recv_async())
-                .await
-                .ok()
-                .and_then(Result::ok),
-        )
-    })
-    .await??;
+        tokio::time::timeout(Duration::from_millis(200), subscriber.recv_async())
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }?;
 
     // Assert - the sample is the one A sent
     assert_eq!("ping", received.payload().try_to_string()?);

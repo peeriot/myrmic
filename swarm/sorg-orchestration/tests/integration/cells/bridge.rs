@@ -4,7 +4,6 @@
 //! undeploy cycle for both bridge kinds, plus the deploy/undeploy edge cases.
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -21,7 +20,8 @@ use test_framework::{
     myrmic::mqtt::MqttBroker,
     setup::{start_cell_node, start_in_process_node},
     swarm::SorgExt,
-    wait::wait_for,
+    wait::Timeout,
+    wait_for_value,
 };
 use tokio::time::Instant;
 
@@ -62,24 +62,19 @@ fn http_bridge_api(cell_name: &str, base_url: &str) -> HttpBridgeApi {
 
 /// Start an MQTT broker on a free port, which acts like an external broker in the tests: not one
 /// a swarm plugin provides. Returns it with the URL a bridge reaches it under.
-async fn start_broker() -> (MqttBroker, u16) {
+async fn start_broker() -> Result<(MqttBroker, u16), Timeout> {
     let port = host::Local.get_free_port().get();
-    (MqttBroker::start(port).await, port)
+    Ok((MqttBroker::start(port).await?, port))
 }
 
 /// Waits until the mock server has received at least one `POST {endpoint_path}`. The bridge's
 /// outbound call is fire-and-forget, so it lands some time after the command.
 async fn wait_for_post(mock_server: &HttpMockHandle, endpoint_path: &str) -> anyhow::Result<()> {
-    let Ok(()) = wait_for(
-        Duration::from_millis(2500),
-        &format!("a POST to {endpoint_path} on the mock server"),
-        || async {
-            Ok::<_, Infallible>(
-                (mock_server.received_post_count(endpoint_path).await >= 1).then_some(()),
-            )
-        },
-    )
-    .await?;
+    wait_for_value! {
+        what: format!("a POST to {endpoint_path} on the mock server"),
+        timeout: 2500 ms;
+        (mock_server.received_post_count(endpoint_path).await >= 1).then_some(())
+    }?;
     Ok(())
 }
 
@@ -166,7 +161,7 @@ async fn mqtt_bridge_deploy_round_trip_undeploy() -> anyhow::Result<()> {
     // Arrange — orch + exec + db, plus an external-looking MQTT broker
     let t = start_cell_node([]).await?;
     let sorg = t.swarm.get_sorg();
-    let (broker, broker_port) = start_broker().await;
+    let (broker, broker_port) = start_broker().await?;
 
     let bridge = MqttBridge {
         cell_name: MQTT_BRIDGE_SRI.to_owned(),
@@ -266,7 +261,7 @@ async fn mqtt_bridge_reconnects_after_broker_outage() -> anyhow::Result<()> {
     // Arrange — the bridge reaches the broker through a proxy whose link can be cut
     let t = start_cell_node([]).await?;
     let sorg = t.swarm.get_sorg();
-    let (broker, broker_port) = start_broker().await;
+    let (broker, broker_port) = start_broker().await?;
     let mut egress = broker.subscribe(EGRESS_TOPIC).await;
     let proxy = MqttOutageProxy::start(broker_port).await;
 
@@ -373,7 +368,7 @@ async fn mqtt_bridge_wildcard_ingress_matches_filters() -> anyhow::Result<()> {
     // so once it delivers the broker has processed all three subscriptions
     let t = start_cell_node([]).await?;
     let sorg = t.swarm.get_sorg();
-    let (broker, broker_port) = start_broker().await;
+    let (broker, broker_port) = start_broker().await?;
 
     let ingress = |id: &str, topic: &str| WireMqttIngress {
         id: id.to_owned(),

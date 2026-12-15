@@ -186,7 +186,7 @@ async fn read(
 #[cfg(all(test, feature = "plugin-db"))]
 mod tests {
     use cell_protocol::RuntimeId;
-    use test_framework::assert_eventually;
+    use test_framework::wait_until;
 
     use super::*;
 
@@ -284,16 +284,16 @@ mod tests {
 
     /// Waits for the overlay row to be gone, which is the watcher reporting it
     /// finished the boot drop.
-    async fn await_cleared(db: &db_client::v1::Client, node: RuntimeId) {
-        assert_eventually!(
-            PATIENCE,
-            matches!(read(db, node).await, Ok(None)),
+    async fn await_cleared(db: &db_client::v1::Client, node: RuntimeId) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            wait_until! { timeout: PATIENCE; matches!(read(db, node).await, Ok(None)) },
             "the overlay was still there after {PATIENCE:?}"
         );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_boot_drops_the_overlay_it_finds() {
+    async fn a_boot_drops_the_overlay_it_finds() -> anyhow::Result<()> {
         let (session, _drop_tx) = start_node().await;
         let db = db_client::v1::Client::new(&session);
         let node: RuntimeId = session.zid().into();
@@ -301,7 +301,7 @@ mod tests {
         tag(&db, node, "gpu").await;
 
         let tags = start_watcher(&session);
-        await_cleared(&db, node).await;
+        await_cleared(&db, node).await?;
 
         let carried = tags.get();
         assert!(
@@ -310,10 +310,11 @@ mod tests {
             carried.join(", ")
         );
         assert!(carried.contains(&String::from("region-1")));
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_tag_written_after_the_boot_is_carried() {
+    async fn a_tag_written_after_the_boot_is_carried() -> anyhow::Result<()> {
         let (session, _drop_tx) = start_node().await;
         let db = db_client::v1::Client::new(&session);
         let node: RuntimeId = session.zid().into();
@@ -323,7 +324,7 @@ mod tests {
         tag(&db, node, "gpu").await;
 
         let tags = start_watcher(&session);
-        await_cleared(&db, node).await;
+        await_cleared(&db, node).await?;
 
         tag(&db, node, "cuda").await;
 
@@ -344,5 +345,6 @@ mod tests {
                 .is_some(),
             "the overlay written after the boot was dropped too"
         );
+        Ok(())
     }
 }
