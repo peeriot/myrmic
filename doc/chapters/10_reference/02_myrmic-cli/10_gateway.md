@@ -60,7 +60,7 @@ The lifetime of the routing configuration is tied to the cell that declared it. 
 
 By default, mounts are first-come. A cell may re-mount its own path freely, but mounting a path another cell holds will fail.
 
-A common pitfall is when embedding assets into the cell, you might need to increase the memory limits acoordingly
+A common pitfall is when embedding assets into the cell, you might need to increase the memory limits accordingly
 (see [Cell and Application Configuration](../01_configuration/02_cell-and-application-configuration.md)).
 
 ### Routing configuration
@@ -93,7 +93,7 @@ cell owns which routes, and OIDC configuration.
 }
 ```
 
-When a `routes` block is declared, it acts as an allow-list. Only serving mounts that appear in this block. This permits the gateway administator to control what resources should be accessible.
+When a `routes` block is declared, it acts as an allow-list. Only serving mounts that appear in this block. This permits the gateway administrator to control what resources should be accessible.
 
 The `srn` pins it to a specific cell, but can be omitted. The `oidc` block enables OIDC support for that route, and will only permit users that have the correct permissions.
 

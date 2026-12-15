@@ -12,11 +12,13 @@ covers:
 
 ## Synopsis
 ```
-myrmic runtimes list [OPTIONS]
+myrmic runtimes list [OPTIONS] [NAME]
 ```
 
 ## Description
-List runtime instances started by the Myrmic CLI. Shows the name, status (`running`, `stale`, or `invalid`), and PID of each.
+List runtime instances started by the Myrmic CLI. Shows the name, status (`running`, `stale`, or `unreadable`), and PID of each.
+
+- `NAME` - optional. Only shows the runtime with this name. If no runtime has that name, the command fails.
 
 ## Options
 `--pid-path PATH`
@@ -38,4 +40,10 @@ Prints help information.
 
 ```bash
 myrmic runtimes list
+```
+
+2. Show only the runtime named `my-runtime`:
+
+```bash
+myrmic runtimes list my-runtime
 ```
