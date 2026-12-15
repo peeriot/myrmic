@@ -1,0 +1,225 @@
+name: Docs agent
+
+# Drafts the documentation a pull request needs, once, just before review.
+# It never runs on later pushes, and it never pushes: it posts a proposal the
+# author can apply.
+#
+# Triggers:
+#   - a member comments `/docs` on a pull request, or someone starts it by hand
+#     (the manual path, always available);
+#   - a pull request is opened ready for review or marked ready, only when the
+#     repository variable DOCS_AGENT_AUTO is `true` (off until the replay
+#     results in doc/tools/docs-eval justify it).
+#
+# Jobs:
+#   1. decide (no secrets, nothing from the pull request is executed): rejects
+#      forks and drafts before any checkout, then runs the coverage gate and the
+#      stale-mentions report from the BASE branch against a checkout of the pull
+#      request. Automatic runs stop unless a covered page is stale or the book
+#      still mentions something the code removed. It also skips a head that
+#      already has a proposal.
+#   2. draft (Anthropic key, read-only token): runs Claude Code with the
+#      docs-in-step skill in branch mode, including its proofreading step. Only
+#      for pull requests from branches of this repository, because it runs on the
+#      pull request's code.
+#   3. comment (write token, no pull request code): rechecks that the head has
+#      not moved, then posts the report and the patch with a marker naming the
+#      head commit.
+#
+# The agent action is on trial: smoke-test authentication, permissions, that it
+# loads .claude/skills/, and the cost per run before enabling DOCS_AGENT_AUTO.
+
+on:
+  pull_request:
+    types: [ 'opened', 'ready_for_review' ]
+  issue_comment:
+    types: [ 'created' ]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions: {}
+
+jobs:
+  decide:
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft && vars.DOCS_AGENT_AUTO == 'true') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/docs') &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
+      github.event_name == 'workflow_dispatch'
+    name: Decide
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+      base: ${{ steps.pr.outputs.base }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      # Before anything is checked out: which pull request, and may it run here?
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
+        run: |
+          set -eu
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" \
+            --json number,baseRefName,headRefOid,isCrossRepository,isDraft > "$RUNNER_TEMP/pr.json"
+          if [ "$(jq -r .isCrossRepository "$RUNNER_TEMP/pr.json")" = "true" ]; then
+            echo "::notice::Skipped: the docs agent does not run on pull requests from forks."
+            echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$(jq -r .isDraft "$RUNNER_TEMP/pr.json")" = "true" ]; then
+            echo "::notice::Skipped: the pull request is a draft."
+            echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          head_sha="$(jq -r .headRefOid "$RUNNER_TEMP/pr.json")"
+          # One proposal per head commit.
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq '.[].body' \
+              | grep -qF "<!-- docs-agent head=$head_sha -->"; then
+            echo "::notice::Skipped: a proposal for $head_sha already exists."
+            echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          {
+            echo "ok=true"
+            echo "pr=$(jq -r .number "$RUNNER_TEMP/pr.json")"
+            echo "base=$(jq -r .baseRefName "$RUNNER_TEMP/pr.json")"
+            echo "head_sha=$head_sha"
+          } >> "$GITHUB_OUTPUT"
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$RUNNER_TEMP/pr-body.txt"
+
+      # The tools come from the base branch; the pull request is only data.
+      - uses: actions/checkout@v6
+        if: steps.pr.outputs.ok == 'true'
+        with:
+          ref: ${{ steps.pr.outputs.base }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        if: steps.pr.outputs.ok == 'true'
+        with:
+          ref: ${{ steps.pr.outputs.head_sha }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether docs are needed
+        id: check
+        if: steps.pr.outputs.ok == 'true'
+        env:
+          BASE: ${{ steps.pr.outputs.base }}
+          ASKED: ${{ github.event_name != 'pull_request' }}
+        working-directory: pr
+        run: |
+          set -u
+          stale=0
+          DOCS_ROOT="$PWD" DOCS_BASE="origin/$BASE" DOCS_PR_BODY="$(cat "$RUNNER_TEMP/pr-body.txt")" \
+            ../trusted/.ci/verify/docs-coverage > "$RUNNER_TEMP/coverage.txt" 2>&1 || stale=1
+          cat "$RUNNER_TEMP/coverage.txt"
+          mentions=0
+          python3 ../trusted/doc/tools/stale-mentions.py --base "origin/$BASE" --strict || mentions=1
+          run=false
+          if [ "$ASKED" = "true" ] || [ "$stale" = 1 ] || [ "$mentions" = 1 ]; then
+            run=true
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  draft:
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    name: Draft doc changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # The action authenticates through GitHub's OIDC token by default.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.decide.outputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run the docs-in-step skill
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # A read-only token: the agent cannot push or comment.
+          github_token: ${{ github.token }}
+          prompt: |
+            Use the docs-in-step skill in branch mode. The base is origin/${{ needs.decide.outputs.base }}.
+            Bring the Myrmic book up to date with the changes on this branch, including the
+            proofreading step. Do not commit or push. When you finish, write the report from
+            the skill's last step to docs-agent-report.md in the repository root.
+          claude_args: >-
+            --max-turns 80
+            --allowedTools "Bash,Read,Edit,Write,Glob,Grep,Skill,Agent"
+
+      - name: Collect the proposed changes
+        run: |
+          set -eu
+          git add --intent-to-add doc
+          git diff -- doc > docs.patch
+          [ -f docs-agent-report.md ] || echo "The agent wrote no report." > docs-agent-report.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs-agent
+          path: |
+            docs.patch
+            docs-agent-report.md
+          retention-days: 14
+
+  comment:
+    needs: [ decide, draft ]
+    name: Post the proposal
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: docs-agent
+
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.decide.outputs.pr }}
+          HEAD_SHA: ${{ needs.decide.outputs.head_sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          # The proposal is for one head commit; drop it if the branch moved on.
+          current="$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "::notice::The pull request moved from $HEAD_SHA to $current; comment /docs to draft again."
+            exit 0
+          fi
+          {
+            echo "<!-- docs-agent head=$HEAD_SHA -->"
+            echo "### Proposed doc changes for ${HEAD_SHA:0:7}"
+            echo
+            cat docs-agent-report.md
+            echo
+            if [ -s docs.patch ]; then
+              echo "<details><summary>Patch ($(grep -c '^+[^+]' docs.patch) lines added)</summary>"
+              echo
+              echo '```diff'
+              head -c 50000 docs.patch
+              echo '```'
+              echo "</details>"
+              echo
+              echo "Apply it with \`gh run download $RUN_ID -R $GITHUB_REPOSITORY -n docs-agent && git apply docs.patch\`,"
+              echo "then review and commit what you agree with. Comment \`/docs\` to draft again."
+            else
+              echo "The agent proposed no doc changes."
+            fi
+          } > comment.md
+          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file comment.md
