@@ -194,6 +194,7 @@ default-members = [
     "tests/fixtures/cell-runtime-tags-logic",
     "tests/fixtures/cell-seq-helper-logic",
     "tests/fixtures/cell-seq-main-logic",
+    "tests/fixtures/cell-shared-counter-logic",
     "tests/fixtures/cell-spawn-child",
     "tests/fixtures/cell-spawner",
     "tests/fixtures/cell-thermometer",

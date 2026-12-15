@@ -8,7 +8,7 @@ pub(crate) mod cell_task;
 mod observability;
 pub(crate) mod state;
 
-use cell_protocol::{BlobHash, CellAttachment, Gen, Sri};
+use cell_protocol::{AttemptLimits, BlobHash, CellAttachment, Gen, Sri};
 use db_client::Session;
 use futures::FutureExt;
 use opentelemetry::trace::SpanContext;
@@ -147,7 +147,7 @@ pub(crate) async fn run_cell(
     arguments: Option<Vec<u8>>,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
-    max_delivery_attempts: u32,
+    limits: AttemptLimits,
     attempts: Attempts,
 ) -> Result<(PoisonSnd, tokio::task::JoinHandle<Result<()>>)> {
     let module = load_module(session, class, &wasm_env.engine, wasm_env.max_cell_memory).await?;
@@ -161,7 +161,7 @@ pub(crate) async fn run_cell(
         event_handlers.clone(),
         mailbox_poll_interval,
         mailbox_batch_size,
-        max_delivery_attempts,
+        limits,
         attempts,
     );
 
@@ -198,7 +198,7 @@ pub(crate) async fn run_cell(
             msg_rcv,
             sri,
             wasm_env.runner_fuel,
-            max_delivery_attempts,
+            limits,
             mailbox_poll_interval,
         )
         .run(poison_rcv),
@@ -265,6 +265,8 @@ async fn call_cell_inits(
     }
     .await;
 
+    // Init is not retried, and its note must not reach the first message.
+    store.data_mut().take_placement_error();
     let application = store.data_mut().take_application();
 
     if let Err(err) = result {

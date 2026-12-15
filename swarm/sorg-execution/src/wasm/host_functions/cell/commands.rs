@@ -65,7 +65,14 @@ pub(super) async fn send_command_impl(
     // check was most of a sending cell's per-command wall clock at load — see
     // `CellState::verified_targets` for the measurements and the semantics.
     if sri != self_sri && !caller.data().target_verified(&sri) {
-        ensure_placement_exists(&session, &sri).await?;
+        if let Err(err) = ensure_placement_exists(&session, &sri).await {
+            if matches!(err, CellCommandError::Internal) {
+                caller.data_mut().note_unreadable_placement(&sri);
+            }
+
+            return Err(err);
+        }
+
         caller.data_mut().mark_target_verified(sri);
     }
 
@@ -85,4 +92,47 @@ pub(super) async fn send_command_impl(
         })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use cell_protocol::Sri;
+    use myrmic_common::cells::Command;
+    use wasmtime::{Engine, Func, Store, Val};
+
+    use super::*;
+
+    /// Nothing answers the placement read here, as no db node is on the session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_send_that_cannot_read_the_placement_is_noted() -> zenoh::Result<()> {
+        let target = Sri::from_target("cell_b")?;
+        let state = CellState::for_test(Sri::from_target("cell_a")?).await?;
+        let mut store = Store::new(&Engine::default(), state);
+        let command = Command::try_from("increment")?;
+        let send = Func::wrap_async(
+            &mut store,
+            move |mut caller: Caller<'_, CellState>, (): ()| {
+                let request = CommandRequest {
+                    sri: target,
+                    command: command.clone(),
+                    payload: None,
+                };
+
+                Box::new(async move {
+                    let sent = send_command_impl(&mut caller, request).await;
+
+                    i32::from(matches!(sent, Err(CellCommandError::Internal)))
+                })
+            },
+        );
+
+        let mut unreadable = [Val::I32(0)];
+        send.call_async(&mut store, &[], &mut unreadable).await?;
+
+        let noted = store.data_mut().take_placement_error();
+        assert_eq!(unreadable[0].unwrap_i32(), 1);
+        assert!(noted.is_some_and(|err| err.is_temporary()));
+
+        Ok(())
+    }
 }

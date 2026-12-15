@@ -1316,6 +1316,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zenoh",
 ]
 
 [[package]]
@@ -1409,6 +1410,14 @@ version = "0.7.1"
 dependencies = [
  "myrmic-sdk",
  "serde",
+]
+
+[[package]]
+name = "cell-shared-counter-logic"
+version = "0.7.1"
+dependencies = [
+ "myrmic-sdk",
+ "postcard",
 ]
 
 [[package]]
