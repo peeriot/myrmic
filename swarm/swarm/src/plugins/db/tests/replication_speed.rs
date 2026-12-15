@@ -183,7 +183,7 @@ fn others(ids: &[NodeId], writer: NodeId) -> Vec<NodeId> {
     ids.iter().copied().filter(|id| *id != writer).collect()
 }
 
-async fn measure_catch_up(nodes: &[Node], client: &Client, scope: &Scope) {
+async fn measure_catch_up(nodes: &[Node], client: &Client, scope: &Scope) -> anyhow::Result<()> {
     let rows = std::env::var("REPL_ROWS")
         .ok()
         .and_then(|rows| rows.parse().ok())
@@ -197,7 +197,7 @@ async fn measure_catch_up(nodes: &[Node], client: &Client, scope: &Scope) {
         .expect("unable to create replica client");
 
     replicate_onto(client, scope, &[&nodes[0].0, &nodes[1].0]).await;
-    locate_eventually(&replica, scope, None).await;
+    locate_eventually(&replica, scope, None).await?;
     insert_rows(client, scope, &load).await;
 
     let head = replica
@@ -219,6 +219,7 @@ async fn measure_catch_up(nodes: &[Node], client: &Client, scope: &Scope) {
         Some(took) => println!("  newest version held after {took:.2?}"),
         None => println!("  newest version never arrived within {ARRIVAL_CAP:?}"),
     }
+    Ok(())
 }
 
 async fn measure_propagation(
@@ -310,7 +311,7 @@ async fn measure_sustained(
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "timing harness; run on demand"]
-async fn replication_speed() {
+async fn replication_speed() -> anyhow::Result<()> {
     let nodes = start_mesh(NODES).await;
     let ids: Vec<NodeId> = nodes.iter().map(|(session, _)| node_id(session)).collect();
     let client = Client::new(&nodes[0].0);
@@ -318,7 +319,7 @@ async fn replication_speed() {
 
     println!();
     println!("== replication speed ({NODES} nodes) ==");
-    measure_catch_up(&nodes, &client, &scope).await;
+    measure_catch_up(&nodes, &client, &scope).await?;
 
     let replica = db_client::replica_v1::Client::new(&nodes[0].0, &Subject::Scope(scope.clone()))
         .expect("unable to create replica client");
@@ -333,4 +334,5 @@ async fn replication_speed() {
     measure_propagation(&client, &replica, &scope, &ids, &events).await;
     measure_sustained(&client, &replica, &scope, &ids, &events).await;
     println!();
+    Ok(())
 }

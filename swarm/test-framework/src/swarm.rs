@@ -69,7 +69,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    convert::Infallible,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
@@ -97,7 +96,8 @@ pub use sorg_ext::SorgExt;
 use crate::{
     myrmic::{self, Myrmic, cell::DeployedCell},
     overlay::{self, Overlay},
-    wait::{Timeout, wait_for},
+    wait::Timeout,
+    wait_for_value,
 };
 
 pub mod cell;
@@ -348,18 +348,12 @@ impl Swarm {
             aots.push((*platform, read_binary(path).await));
         }
         let hash = self.sorg.add_class(&binaries.name, wasm, aots).await?;
-        // a failing read ends the wait with its error
-        wait_for(
-            CLASS_VISIBLE_TIMEOUT,
-            &format!("class {} to be readable", binaries.name),
-            || async {
-                self.sorg
-                    .get_class_info(hash)
-                    .await
-                    .map(|info| info.map(|_| ()))
-            },
-        )
-        .await??;
+        wait_for_value! {
+            what: format!("class {} to be readable", binaries.name),
+            timeout: CLASS_VISIBLE_TIMEOUT;
+            // a failing read ends the wait with its error
+            self.sorg.get_class_info(hash).await?
+        }?;
         Ok(cell::Class { hash })
     }
 
@@ -703,34 +697,30 @@ async fn wait_for_exec_runtime(
     tags: &[&str],
     timeout: Duration,
 ) -> Result<(), Timeout> {
-    wait_for(
-        timeout,
-        &format!("an exec runtime with tags {tags:?} to be placeable"),
-        || async {
-            // `list_registered_execs` reads the same DB-backed exec registry the orchestrator
-            // itself reads before placing cells (see `sorg_common::exec_registry`). A runtime's
-            // own `TOPIC_EXEC_RUNTIMES` queryable is not equivalent: that queryable starts
-            // answering as soon as the exec runtime's queryables are registered, which happens
-            // *before* it registers itself in the DB-backed registry (see
-            // `sorg-execution/src/spawn.rs`) — racing ahead of that registration let a
-            // subsequent `load_cell` reach the orchestrator before it could see the runtime,
-            // failing with `NoRuntimesAvailable`.
-            // A failed read finds nothing this round: the registry and the leases are written
-            // while runtimes come up, so reads can miss them for a while.
-            let placeable = if let Ok(execs) = list_registered_execs(session).await
-                && let Ok(fresh) = fresh_lease_ids(session).await
-            {
-                execs
-                    .iter()
-                    .any(|info| runtime_has_tags(info, tags) && fresh.contains(&info.id()))
-            } else {
-                false
-            };
-            Ok::<_, Infallible>(placeable.then_some(()))
-        },
-    )
-    .await
-    .map(|Ok(())| ())
+    wait_for_value! {
+        what: format!("an exec runtime with tags {tags:?} to be placeable"),
+        timeout: timeout;
+        // `list_registered_execs` reads the same DB-backed exec registry the orchestrator
+        // itself reads before placing cells (see `sorg_common::exec_registry`). A runtime's
+        // own `TOPIC_EXEC_RUNTIMES` queryable is not equivalent: that queryable starts
+        // answering as soon as the exec runtime's queryables are registered, which happens
+        // *before* it registers itself in the DB-backed registry (see
+        // `sorg-execution/src/spawn.rs`) — racing ahead of that registration let a
+        // subsequent `load_cell` reach the orchestrator before it could see the runtime,
+        // failing with `NoRuntimesAvailable`.
+        // A failed read finds nothing this round: the registry and the leases are written
+        // while runtimes come up, so reads can miss them for a while.
+        let placeable = if let Ok(execs) = list_registered_execs(session).await
+            && let Ok(fresh) = fresh_lease_ids(session).await
+        {
+            execs
+                .iter()
+                .any(|info| runtime_has_tags(info, tags) && fresh.contains(&info.id()))
+        } else {
+            false
+        };
+        placeable.then_some(())
+    }
 }
 
 fn runtime_has_tags(info: &ExecRuntimeInfo, tags: &[&str]) -> bool {

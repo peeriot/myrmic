@@ -1,4 +1,4 @@
-use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use introspection_client::v1::Client;
 use introspection_common::v1::NodeStatus;
@@ -7,8 +7,8 @@ use test_framework::{
     in_process, myrmic,
     overlay::MulticastGroup,
     swarm::{self, Swarm, rt::Running},
-    wait::{DEFAULT_TIMEOUT, Timeout},
-    wait_for,
+    wait::Timeout,
+    wait_for_value,
 };
 use tokio::sync::Mutex;
 use zenoh::config::ZenohId;
@@ -151,24 +151,14 @@ async fn track_members(client: &Client) -> anyhow::Result<Members> {
 
 /// Wait until the node `zid` is among `members`; returns its status from `on_join`.
 async fn wait_until_member(members: &Members, zid: ZenohId) -> Result<NodeStatus, Timeout> {
-    wait_for(
-        DEFAULT_TIMEOUT,
-        &format!("node {zid} to reach on_join"),
-        move || async move { Ok::<_, Infallible>(members.lock().await.get(&zid).cloned()) },
-    )
-    .await
-    .map(|Ok(status)| status)
+    wait_for_value! { what: format!("node {zid} to reach on_join");
+        members.lock().await.get(&zid).cloned()
+    }
 }
 
 /// Wait until the node `zid` is no longer among `members`.
 async fn wait_until_gone(members: &Members, zid: ZenohId) -> Result<(), Timeout> {
-    wait_for(
-        DEFAULT_TIMEOUT,
-        &format!("node {zid} to reach on_leave"),
-        move || async move {
-            Ok::<_, Infallible>((!members.lock().await.contains_key(&zid)).then_some(()))
-        },
-    )
-    .await
-    .map(|Ok(())| ())
+    wait_for_value! { what: format!("node {zid} to reach on_leave");
+        (!members.lock().await.contains_key(&zid)).then_some(())
+    }
 }
