@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+#
+# A book page that documents some code says so in its `covers:` frontmatter, but
+# nothing made a pull request that changes the code look at the page: the page
+# went stale in silence, and a reader found out first. This fails a change whose
+# code a page covers when the page did not change with it and nobody said why.
+#
+# It gathers the git data and hands it to doc/tools/covers.py, the one reader of
+# `covers:`; the rules are documented there. In short:
+#   stale             (blocking) a changed path outside doc/ that a page covers,
+#                     at the base or at the head, where the page did not change
+#                     beyond its covers: list and is not acknowledged with
+#                     `Docs: no change <page> (<reason>)` in the description.
+#                     `Docs: none (<reason>)` waives them all; a reviewer must
+#                     judge the reason.
+#   new               (report) an added non-test file under swarm/myrmic-cli/src/
+#                     that no page covers
+#   vacuous, malformed-covers, missing-covers, missing-path, duplicate,
+#   bad-status, bad-verified
+#                     (blocking) the frontmatter itself, checked on every run
+#
+# It does not catch a page that changed but still says the wrong thing, or code
+# no page lists. A rename in the working tree that is not yet staged reads as a
+# deleted page and a new one, which both count as changed.
+#
+# The description is read from DOCS_PR_BODY by covers.py only. This script never
+# expands it, so nothing in it runs.
+#
+# Usage:
+#   .ci/verify/docs-coverage                  check the changes since the merge
+#                                             base with $DOCS_BASE, working tree
+#                                             included
+#   .ci/verify/docs-coverage --map [PATH...]  path<TAB>page per match, and
+#                                             path<TAB>(no page), for the given
+#                                             paths or the changed ones
+#   .ci/verify/docs-coverage --covers         page<TAB>entry for every entry
+#   .ci/verify/docs-coverage --validate       the frontmatter rules only, no git
+#   .ci/verify/docs-coverage --coverage       the share of non-test files under
+#                                             swarm/myrmic-cli/src/cmd/ that a
+#                                             page covers
+#
+# Environment:
+#   DOCS_BASE            what to diff against (default origin/master)
+#   DOCS_PR_BODY         the pull request description
+#   DOCS_ROOT            the tree to check (default this repository)
+#   DOCS_PAGES_DIR       the book (default doc/chapters)
+#   DOCS_REQUIRED_DIRS   space-separated directories whose pages, and index
+#                        page, must declare covers: (default
+#                        the reference, concepts and architecture chapters)
+#   PYTHON               the interpreter (default python3)
+#
+# Exit: 0 pass, 1 a blocking failure, 2 usage, git or input error.
+#
+# Needs: bash, git, tar, python3 (stdlib only). No network.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+COVERS="$REPO_ROOT/doc/tools/covers.py"
+
+ROOT=${DOCS_ROOT:-$REPO_ROOT}
+BASE=${DOCS_BASE:-origin/master}
+PAGES_DIR=${DOCS_PAGES_DIR:-doc/chapters}
+REQUIRED_DIRS=${DOCS_REQUIRED_DIRS:-doc/chapters/10_reference/01_configuration doc/chapters/10_reference/02_myrmic-cli doc/chapters/10_reference/03_myrmic-sdk doc/chapters/10_reference/04_signal-layer doc/chapters/06_concepts doc/chapters/07_architecture}
+PYTHON=${PYTHON:-python3}
+
+usage() {
+    sed -n '/^# Usage:/,/^# Needs:/p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+mode=check
+case "${1:-}" in
+    -h | --help) usage; exit 0 ;;
+    --map) mode=map; shift ;;
+    --covers) mode=covers; shift ;;
+    --validate) mode=validate; shift ;;
+    --coverage) mode=coverage; shift ;;
+    '') ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+if [ "$mode" != map ] && [ "$#" -ne 0 ]; then
+    usage >&2
+    exit 2
+fi
+
+if ! command -v "$PYTHON" >/dev/null; then
+    printf 'error: %s not found\n' "$PYTHON" >&2
+    exit 2
+fi
+
+common=(--root "$ROOT" --pages-dir "$PAGES_DIR")
+required=()
+read -ra dirs <<<"$REQUIRED_DIRS"
+for dir in "${dirs[@]}"; do
+    required+=(--required "$dir")
+done
+
+case "$mode" in
+    covers) exec "$PYTHON" "$COVERS" covers "${common[@]}" ;;
+    validate) exec "$PYTHON" "$COVERS" validate "${common[@]}" "${required[@]}" ;;
+    coverage) exec "$PYTHON" "$COVERS" coverage "${common[@]}" ;;
+    map)
+        if [ "$#" -ne 0 ]; then
+            exec "$PYTHON" "$COVERS" map "${common[@]}" -- "$@"
+        fi
+        ;;
+esac
+
+# --- the changes since the merge base ---------------------------------------
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+git_lines() { # git_lines <out-file> <git args...>: NUL-separated paths, one per line
+    local out="$1"
+    shift
+    git -C "$ROOT" "$@" -z | tr '\0' '\n' >"$out"
+}
+
+if ! merge_base="$(git -C "$ROOT" merge-base "$BASE" HEAD)"; then
+    printf 'error: no merge base between %s and HEAD; fetch %s, or set DOCS_BASE\n' \
+        "$BASE" "$BASE" >&2
+    exit 2
+fi
+
+git_lines "$WORK/tracked" diff --name-only --no-renames "$merge_base" || exit 2
+git_lines "$WORK/added-tracked" diff --name-only --no-renames --diff-filter=A "$merge_base" || exit 2
+git_lines "$WORK/untracked" ls-files --others --exclude-standard || exit 2
+cat "$WORK/tracked" "$WORK/untracked" >"$WORK/changed"
+cat "$WORK/added-tracked" "$WORK/untracked" >"$WORK/added"
+
+if [ "$mode" = map ]; then
+    exec "$PYTHON" "$COVERS" map "${common[@]}" --paths-file "$WORK/changed"
+fi
+
+# Rename detection for the pages only, so a page that moved without an edit is not
+# read as a deleted page and a new one, which would both count as changed.
+git -C "$ROOT" -c core.quotePath=false diff -M --name-status "$merge_base" -- "$PAGES_DIR" \
+    >"$WORK/page-status" || exit 2
+
+# The pages as they were at the merge base, for the mapping there and for telling
+# an edit from a change to the covers: list alone.
+mkdir "$WORK/base"
+if git -C "$ROOT" cat-file -e "$merge_base:$PAGES_DIR" 2>/dev/null; then
+    git -C "$ROOT" archive --format=tar "$merge_base" -- "$PAGES_DIR" | tar -x -C "$WORK/base" \
+        || exit 2
+fi
+
+"$PYTHON" "$COVERS" check "${common[@]}" "${required[@]}" \
+    --base-root "$WORK/base" \
+    --changed "$WORK/changed" \
+    --added "$WORK/added" \
+    --untracked "$WORK/untracked" \
+    --page-status "$WORK/page-status" \
+    --base-label "$(git -C "$ROOT" rev-parse --short "$merge_base") (merge base with $BASE)"
