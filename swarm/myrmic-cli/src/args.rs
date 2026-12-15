@@ -90,6 +90,74 @@ mod tests {
             ["tcp/192.0.2.10:7447", "tcp/192.0.2.11:7447"]
         );
     }
+
+    /// Writes the whole command tree, as clap sees it, to the JSON file named by
+    /// `MYRMIC_CLI_JSON`, for `doc/tools/cli-reference-drift.py` to compare with the
+    /// CLI reference pages. `MYRMIC_CLI_REV` is recorded as the revision it was built from.
+    ///
+    /// Ignored, so it only runs when asked for:
+    /// `cargo test -p myrmic-cli --bin myrmic dump_cli_json -- --ignored`.
+    #[test]
+    #[ignore = "writes a file for the docs tools; run on request"]
+    fn dump_cli_json() {
+        use clap::CommandFactory as _;
+        use serde_json::{Value, json};
+
+        fn arg_json(cmd: &clap::Command, arg: &clap::Arg) -> Value {
+            json!({
+                "id": arg.get_id().as_str(),
+                "long": arg.get_long(),
+                "short": arg.get_short().map(String::from),
+                "aliases": arg.get_all_aliases().unwrap_or_default(),
+                "value_names": arg
+                    .get_value_names()
+                    .map(|names| names.iter().map(ToString::to_string).collect::<Vec<_>>()),
+                "positional": arg.is_positional(),
+                "required": arg.is_required_set(),
+                "default": arg
+                    .get_default_values()
+                    .iter()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+                "global": arg.is_global_set(),
+                "hide": arg.is_hide_set(),
+                "conflicts": cmd
+                    .get_arg_conflicts_with(arg)
+                    .iter()
+                    .map(|other| other.get_id().as_str())
+                    .collect::<Vec<_>>(),
+                "help": arg.get_help().map(ToString::to_string),
+            })
+        }
+
+        fn command_json(cmd: &clap::Command) -> Value {
+            json!({
+                "name": cmd.get_name(),
+                "about": cmd.get_about().map(ToString::to_string),
+                "aliases": cmd.get_all_aliases().collect::<Vec<_>>(),
+                "hide": cmd.is_hide_set(),
+                "args": cmd
+                    .get_arguments()
+                    .filter(|arg| !matches!(arg.get_id().as_str(), "help" | "version"))
+                    .map(|arg| arg_json(cmd, arg))
+                    .collect::<Vec<_>>(),
+                "subcommands": cmd
+                    .get_subcommands()
+                    .filter(|sub| sub.get_name() != "help")
+                    .map(command_json)
+                    .collect::<Vec<_>>(),
+            })
+        }
+
+        let path =
+            std::env::var("MYRMIC_CLI_JSON").expect("set MYRMIC_CLI_JSON to the output path");
+        let mut cmd = Args::command();
+        cmd.build();
+        let mut tree = command_json(&cmd);
+        tree["rev"] =
+            json!(std::env::var("MYRMIC_CLI_REV").unwrap_or_else(|_| "unknown".to_owned()));
+        std::fs::write(&path, serde_json::to_string_pretty(&tree).unwrap() + "\n").unwrap();
+    }
 }
 
 #[derive(clap::Subcommand)]
@@ -197,8 +265,9 @@ pub enum Command {
     Cells(cells::Cells),
     /// Manage local myrmic runtimes.
     ///
-    /// Subcommands list, start, and stop runtime instances.
-    /// With no subcommand, lists known runtimes.
+    /// Subcommands list, start, stop, and inspect runtime instances, and print
+    /// their logs. With no subcommand, lists known runtimes; given only a
+    /// runtime name, prints that runtime's info.
     #[clap(alias = "runtime", alias = "rt")]
     Runtimes(runtimes::Runtimes),
     /// Show the nodes on the myrmic network.
@@ -211,7 +280,8 @@ pub enum Command {
 
     /// Query telemetry data.
     ///
-    /// Subcommands logs, and traces.
+    /// Subcommands print logs, traces, and metrics, change the log filter, set
+    /// or clear the database retention, and stream live debug output.
     #[cfg(feature = "telemetry")]
     Telemetry(telemetry::Telemetry),
 
