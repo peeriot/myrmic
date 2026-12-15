@@ -1,5 +1,17 @@
-"""Generate the driver and step reference pages from the module descriptors."""
+"""Generate the driver and step reference pages from the module descriptors.
+
+Usage (from the repository root):
+  python3 doc/tools/gen-signal-layer-reference.py            regenerate both pages
+  python3 doc/tools/gen-signal-layer-reference.py --check    exit 1 with a diff if either
+                                                             page differs; writes nothing
+"""
+import argparse, difflib, sys
 import yaml, glob, os, textwrap
+
+_args = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+_args.add_argument("--check", action="store_true",
+                   help="compare the generated pages with the files; write nothing")
+ARGS = _args.parse_args()
 
 class Loader(yaml.SafeLoader):
     """YAML 1.1 turns bare Off/On/Yes/No into booleans; the Rust side (serde)
@@ -112,7 +124,7 @@ for d in drivers:
         lines.append(f"\n**Accepts** - `{w.get('type')}` in `{w.get('mode')}` mode\n")
     lines.append("\n**Configuration**\n")
     lines.append(cfg_table(d.get("config_schema")))
-open(f"{OUT}/03_drivers.md", "w").write("\n".join(lines) + "\n")
+pages = {f"{OUT}/03_drivers.md": "\n".join(lines) + "\n"}
 
 # ---- steps -----------------------------------------------------------------
 steps = load("steps")
@@ -142,5 +154,47 @@ for s in steps:
                      "whatever it carries.\n")
     lines.append("\n**Configuration**\n")
     lines.append(cfg_table(s.get("config_schema")))
-open(f"{OUT}/04_steps.md", "w").write("\n".join(lines) + "\n")
+pages[f"{OUT}/04_steps.md"] = "\n".join(lines) + "\n"
+
+
+def frontmatter(path):
+    """The page's leading `---` block (its `covers:` list), kept across regeneration."""
+    try:
+        with open(path, newline="") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return ""
+    if not text.startswith("---\n"):
+        return ""
+    end = text.find("\n---\n", 3)
+    if end == -1:
+        return ""
+    return text[:end + 5] + "\n"
+
+
+pages = {path: frontmatter(path) + text for path, text in pages.items()}
+
+if ARGS.check:
+    drift = False
+    for path, text in pages.items():
+        try:
+            with open(path, newline="") as handle:
+                current = handle.read()
+        except FileNotFoundError:
+            current = ""
+        if current != text:
+            drift = True
+            sys.stderr.writelines(difflib.unified_diff(
+                current.splitlines(keepends=True), text.splitlines(keepends=True),
+                fromfile=path, tofile=f"{path} (generated)"))
+    if drift:
+        print("\nerror: the signal layer reference pages do not match the descriptors.\n"
+              "       Regenerate them with: python3 doc/tools/gen-signal-layer-reference.py",
+              file=sys.stderr)
+        sys.exit(1)
+    print(f"  up to date: drivers page {len(drivers)} modules, steps page {len(steps)} modules")
+    sys.exit(0)
+
+for path, text in pages.items():
+    open(path, "w").write(text)
 print(f"  drivers page: {len(drivers)} modules   steps page: {len(steps)} modules")
