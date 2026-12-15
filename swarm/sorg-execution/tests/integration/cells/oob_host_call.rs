@@ -7,7 +7,7 @@ use myrmic_common::types::error::{EFAULT, EINVAL};
 use test_framework::{
     setup::{Fixture, start_cell_node},
     swarm::{SorgExt, Swarm},
-    wait::{DEFAULT_TIMEOUT, wait_for},
+    wait_for_value,
 };
 
 const OOB: Fixture = Fixture {
@@ -65,35 +65,25 @@ async fn out_of_range_host_calls_are_refused_and_the_cell_runs_on() -> anyhow::R
     }
 
     // Assert - all of them counted, and another deploy still works
-    wait_for(
-        DEFAULT_TIMEOUT,
-        &format!("the counter to count {COMMANDS} after the oob calls"),
-        || async {
-            let count = get_stored(&t.swarm, COUNTER_SRI, COUNT_KEY).await?;
-            anyhow::Ok((count == Some(COMMANDS)).then_some(()))
-        },
-    )
-    .await??;
+    wait_for_value! { what: format!("the counter to count {COMMANDS} after the oob calls");
+        let count = get_stored(&t.swarm, COUNTER_SRI, COUNT_KEY).await?;
+        (count == Some(COMMANDS)).then_some(())
+    }?;
     sorg.deploy_by_name("counter.wasm", OTHER_SRI).await?;
     Ok(())
 }
 
 /// The codes the oob cell stored after `prefix`, once it stored all of them.
 async fn get_codes(swarm: &Swarm, prefix: &str) -> anyhow::Result<Vec<(&'static str, i32)>> {
-    let codes = wait_for(
-        DEFAULT_TIMEOUT,
-        &format!("the oob cell to store its {prefix} codes"),
-        || async {
-            let mut codes = vec![];
-            for (name, _) in EXPECTED {
-                let key = format!("oob/{prefix}_{name}");
-                let code = get_stored(swarm, OOB_SRI, &key).await?;
-                codes.push(code.map(|code| (name, code)));
-            }
-            anyhow::Ok(codes.into_iter().collect::<Option<Vec<_>>>())
-        },
-    )
-    .await??;
+    let codes = wait_for_value! { what: format!("the oob cell to store its {prefix} codes");
+        let mut codes = vec![];
+        for (name, _) in EXPECTED {
+            let key = format!("oob/{prefix}_{name}");
+            let code = get_stored(swarm, OOB_SRI, &key).await?;
+            codes.push(code.map(|code| (name, code)));
+        }
+        codes.into_iter().collect::<Option<Vec<_>>>()
+    }?;
     Ok(codes)
 }
 

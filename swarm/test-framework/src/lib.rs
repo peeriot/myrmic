@@ -193,11 +193,12 @@
 //! Most of what a test checks in a swarm only becomes true some time after the action that causes
 //! it. So a test waits for it instead of checking once:
 //!
-//! - [`wait_for`] waits for a state and returns a value from it;
-//! - [`assert_eventually!`] waits for a condition to become true, and fails the test if it
-//!   doesn't;
-//! - [`wait_until`] waits for a condition and returns whether it became true;
-//! - [`wait::check_throughout`] checks that a state holds for a whole period.
+//! - [`wait_for_value!`] waits for a state and returns a value from it;
+//! - [`wait_until!`] waits for a condition and returns whether it became true;
+//! - [`loop_for_duration!`] checks that a state holds for a whole period.
+//!
+//! They are macros whose body is polled like the body of a loop, so a `?` in it ends the test
+//! (see [`wait`]).
 //!
 //! # The binaries under test
 //!
@@ -246,8 +247,6 @@ pub mod setup;
 pub mod swarm;
 pub mod wait;
 mod world;
-
-pub use wait::{wait_for, wait_until};
 
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -380,6 +379,10 @@ fn run_cleanup(guard: &str, mut command: std::process::Command) {
 /// for [`start_runtimes!`], which expands to `futures::join!` in the caller's crate
 #[doc(hidden)]
 pub use futures as __futures;
+
+/// for the wait macros ([`wait`]), which expand to tokio's timers in the caller's crate
+#[doc(hidden)]
+pub use tokio as __tokio;
 
 /// Mark an `async fn` without arguments that returns `anyhow::Result<()>` as a test, which runs on
 /// a multi-threaded tokio runtime, like `#[tokio::test(flavor = "multi_thread")]`. It takes one

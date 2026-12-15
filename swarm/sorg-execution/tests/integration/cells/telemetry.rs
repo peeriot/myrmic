@@ -13,7 +13,7 @@ use test_framework::{
     overlay::MulticastGroup,
     setup::Fixture,
     swarm::{self, SorgExt, Swarm, rt::Stopped},
-    wait::wait_for,
+    wait_for_value,
 };
 
 const TRACE_EXAMPLE_INTERMEDIATE: Fixture = Fixture {
@@ -180,23 +180,17 @@ pub async fn cell_telemetry() -> anyhow::Result<()> {
     let intermediate_id = Sri::from_target(INTERMEDIATE_SRI)?.to_string();
 
     // the spans are in the db once the child span and its parent are
-    let spans = wait_for(
-        Duration::from_secs(10),
-        "the sink's handler span and its parent in the db",
-        || async {
-            get_spans(&swarm).await.map(|spans| {
-                find_child_span(&spans)
-                    .and_then(|child| {
-                        let parent = opentelemetry::SpanId::from_bytes(
-                            child.parent_span_id.clone().try_into().ok()?,
-                        );
-                        spans.contains_key(&parent).then_some(())
-                    })
-                    .map(|()| spans)
+    let spans = wait_for_value! { what: "the sink's handler span and its parent in the db";
+        let spans = get_spans(&swarm).await?;
+        find_child_span(&spans)
+            .and_then(|child| {
+                let parent = opentelemetry::SpanId::from_bytes(
+                    child.parent_span_id.clone().try_into().ok()?,
+                );
+                spans.contains_key(&parent).then_some(())
             })
-        },
-    )
-    .await??;
+            .map(|()| spans)
+    }?;
 
     // find the one child span that has parent set
     let child_span = find_child_span(&spans).context("the child span")?;
@@ -232,18 +226,12 @@ pub async fn cell_telemetry() -> anyhow::Result<()> {
     // and metric (below) assertions cover the cell-to-cell fire-and-forget path.
 
     // check metrics stored in the DB, once both cells' counts are there
-    let (sink_processed, intermediate_processed) = wait_for(
-        Duration::from_secs(10),
-        "both cells' command counts in the db",
-        || async {
-            get_commands_processed(&swarm, &sink_id, &intermediate_id)
-                .await
-                .map(|(sink, intermediate)| {
-                    (sink > 0 && intermediate > 0).then_some((sink, intermediate))
-                })
-        },
-    )
-    .await??;
+    let (sink_processed, intermediate_processed) = wait_for_value! {
+        what: "both cells' command counts in the db";
+        let (sink, intermediate) =
+            get_commands_processed(&swarm, &sink_id, &intermediate_id).await?;
+        (sink > 0 && intermediate > 0).then_some((sink, intermediate))
+    }?;
 
     assert_eq!(1, sink_processed);
     assert_eq!(1, intermediate_processed);

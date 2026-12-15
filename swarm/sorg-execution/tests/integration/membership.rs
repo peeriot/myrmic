@@ -1,10 +1,10 @@
 use cell_protocol::RuntimeId;
 use test_framework::enable_test_logging;
 use test_framework::{
-    assert_eventually, in_process,
+    in_process,
     overlay::MulticastGroup,
     swarm::{Swarm, rt::Running},
-    wait::DEFAULT_TIMEOUT,
+    wait_until,
 };
 
 #[test_framework::test]
@@ -25,13 +25,14 @@ async fn joining_execs_are_registered() -> anyhow::Result<()> {
     // Act + Assert — both execs appear in the DB registry
     for runtime in [&one, &two] {
         let id = RuntimeId::from(runtime.get_zid());
-        assert_eventually!(
-            DEFAULT_TIMEOUT,
-            swarm
-                .get_sorg()
-                .list_registered_execs()
-                .await
-                .is_ok_and(|execs| execs.iter().any(|exec| exec.id() == id)),
+        assert!(
+            wait_until! {
+                swarm
+                    .get_sorg()
+                    .list_registered_execs()
+                    .await
+                    .is_ok_and(|execs| execs.iter().any(|exec| exec.id() == id))
+            },
             "exec {id} never showed up in the registry"
         );
     }
@@ -68,13 +69,14 @@ async fn leaving_exec_is_deregistered() -> anyhow::Result<()> {
     two.delete().await?;
 
     // Assert — second exec removed from registry
-    assert_eventually!(
-        DEFAULT_TIMEOUT,
-        swarm
-            .get_sorg()
-            .list_registered_execs()
-            .await
-            .is_ok_and(|execs| execs.iter().all(|exec| exec.id() != id)),
+    assert!(
+        wait_until! {
+            swarm
+                .get_sorg()
+                .list_registered_execs()
+                .await
+                .is_ok_and(|execs| execs.iter().all(|exec| exec.id() != id))
+        },
         "exec {id} is still in the registry"
     );
     Ok(())

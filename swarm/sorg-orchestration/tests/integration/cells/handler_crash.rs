@@ -14,7 +14,7 @@ use sorg_common::{
 use test_framework::{
     setup::{Fixture, start_cell_node},
     swarm::{SorgExt, Swarm},
-    wait::{DEFAULT_POLL_INTERVAL, wait_for, wait_until},
+    wait_for_value, wait_until,
 };
 
 use super::restart::{RESTART_WAIT, placement_gen};
@@ -74,16 +74,9 @@ async fn wait_for_stored(
     want: i32,
     timeout: Duration,
 ) -> anyhow::Result<()> {
-    wait_for(
-        timeout,
-        &format!("the crash cell to store {want} under {key}"),
-        || async {
-            get_stored(swarm, key)
-                .await
-                .map(|stored| (stored == Some(want)).then_some(()))
-        },
-    )
-    .await??;
+    wait_for_value! { what: format!("the crash cell to store {want} under {key}"), timeout: timeout;
+        (get_stored(swarm, key).await? == Some(want)).then_some(())
+    }?;
     Ok(())
 }
 
@@ -154,25 +147,23 @@ async fn handler_crash_on_error_root_restarts_and_gets_the_command_again() -> an
     // Assert I - the root died as a crash. The record lingers until the exec
     // released the placement and the leader acted on it, so polling sees it.
     assert!(
-        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+        wait_until! { timeout: RESTART_WAIT;
             root_death::list(session).await.is_ok_and(|deaths| {
                 deaths
                     .iter()
                     .any(|death| death.sri == sri && death.reason == LostReason::Crashed)
             })
-        })
-        .await,
+        },
         "no Crashed root death was recorded for the panicking root"
     );
 
     // Assert II - restarted as a new instance whose init ran again
     assert!(
-        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
+        wait_until! { timeout: RESTART_WAIT;
             placement_gen(session, sri)
                 .await
                 .is_some_and(|gen_id| gen_id > first_gen)
-        })
-        .await,
+        },
         "the crashed root was not re-placed at a newer generation"
     );
     wait_for_stored(&t.swarm, INCARNATION_KEY, 2, RESTART_WAIT)
@@ -213,12 +204,9 @@ async fn handler_crash_never_root_stays_down_and_a_redeploy_gets_the_command() -
     // spec to restart it from, and no second init ran
     let sri = to_sri(CRASH_SRI);
     assert!(
-        wait_until(RESTART_WAIT, DEFAULT_POLL_INTERVAL, || async move {
-            sorg.placement_exists(&sri)
-                .await
-                .is_ok_and(|exists| !exists)
-        })
-        .await,
+        wait_until! { timeout: RESTART_WAIT;
+            sorg.placement_exists(&sri).await.is_ok_and(|exists| !exists)
+        },
         "the root kept running after a handler panic"
     );
     assert!(
