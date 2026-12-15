@@ -1,3 +1,11 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/ble.rs                            # subscribe, Subscription, Notification
+  - sdk/myrmic-common/src/types/ble.rs                                  # NotifyError
+  - swarm/sorg-execution/src/wasm/cell/state/ble.rs                     # Linux holds values for queue space
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/ble_task.rs  # 8 subscriptions on embedded
+---
+
 # BLE notifications and subscriptions
 
 > **Availability:** Linux and embedded runtimes, on a node with Bluetooth hardware

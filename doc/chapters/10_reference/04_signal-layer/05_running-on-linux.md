@@ -1,3 +1,12 @@
+---
+covers:
+  - sdk/signal-layer/signal-layer-ipc/src/path.rs           # socket path rule, fail closed
+  - sdk/signal-layer/signal-layer-ipc/src/client.rs         # lazy connect, 5 s bound, handles
+  - swarm/signal-layer/signal-layer-linux-rt/src/server.rs  # socket mode, stale socket
+  - sdk/signal-layer/linux-codegen/src/backend.rs           # dev_path buses, startup order
+  - swarm/signal-layer/linux-spi-shim/src/linux.rs          # kernel chip-select disabled
+---
+
 # Running on Linux
 
 On a microcontroller the Signal Layer is part of the firmware, so it is there whenever a cell is.

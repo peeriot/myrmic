@@ -1,3 +1,11 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/cell/spawning.rs             # ClassHandle, SpawnBuilder options
+  - sdk/myrmic-common/src/cells/spawn_ref.rs                       # declare!
+  - sdk/myrmic-common/src/cells/mod.rs                             # SpawnError, SpawnRequest
+  - swarm/sorg-execution/src/wasm/host_functions/cell/spawning.rs  # name in use, detached, spawn stays
+---
+
 # Cell classes and spawning
 
 > **Availability:** Linux runtime only

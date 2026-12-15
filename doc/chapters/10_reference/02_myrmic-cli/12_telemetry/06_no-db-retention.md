@@ -1,3 +1,11 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/telemetry.rs                   # args
+  - swarm/myrmic-cli/src/cmd/telemetry/set_db_retention.rs  # publish
+  - swarm/swarm-telemetry/src/subscribers.rs                # clearing on nodes
+  - swarm/swarm-telemetry/src/config/mod.rs                 # default
+---
+
 # myrmic telemetry no-db-retention
 
 ## Name

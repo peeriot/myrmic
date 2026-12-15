@@ -1,3 +1,8 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/db/store.rs  # BlobStore operations, 1 KiB and 8 KiB buffers
+---
+
 # Blob store
 
 > **Availability:** Linux and embedded runtimes

@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/cells/classes/info.rs  # args, output
+  - swarm/myrmic-cli/src/cmd/cells/classes.rs       # kind text
+  - swarm/myrmic-cli/src/render.rs                  # class names
+---
+
 # myrmic cells classes info
 
 ## Name

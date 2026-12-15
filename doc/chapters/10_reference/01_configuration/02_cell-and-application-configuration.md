@@ -1,3 +1,17 @@
+---
+covers:
+  - swarm/myrmic-build/src/compile.rs                        # memory keys, defaults, WASM_SDK_HEAP_SIZE
+  - swarm/myrmic-build/src/cargo.rs                          # lib and bin.<name> tables, unknown binary
+  - swarm/myrmic-build/src/firmware.rs                       # firmware key, aliases, deprecated chip names
+  - swarm/myrmic-build/src/platform_family.rs                # platforms, linux default
+  - swarm/myrmic-cli/src/models.rs                           # app spec keys, aliases, cell: rejected
+  - swarm/myrmic-cli/src/build.rs                            # name defaults to the spec's directory
+  - swarm/myrmic-cli/src/payload.rs                          # init as JSON, non-JSON as a string
+  - swarm/myrmic-cli/src/deploy.rs                           # --policy replaces restart, warning
+  - swarm/sorg-common/src/records/app_deployment/restart.rs  # policy names, onerror, bound defaults
+  - sdk/myrmic-sdk/src/panic_handlers.rs                     # SDK heap default, kept in step with compile.rs
+---
+
 # Cell and Application Configuration
 This page covers how to configure Cells and application suites during the build and the deployment process.
 

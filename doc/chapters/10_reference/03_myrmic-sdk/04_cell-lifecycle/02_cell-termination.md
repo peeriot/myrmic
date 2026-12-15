@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/cell/spawning.rs             # terminate_cell, stop_self
+  - sdk/myrmic-common/src/cells/mod.rs                             # TerminateError
+  - swarm/sorg-execution/src/wasm/host_functions/cell/spawning.rs  # self or descendant only
+---
+
 # Cell termination
 
 > **Availability:** Linux runtime only

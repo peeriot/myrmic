@@ -1,3 +1,12 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/cells/dead_letters.rs          # args, list and inspect output
+  - swarm/cell-protocol/src/dead_letter.rs                  # kinds, reasons, version marker
+  - swarm/sorg-execution/src/wasm/cell/state/commands.rs    # when a Command is dead-lettered
+  - swarm/sorg-execution/src/wasm/cell/cell_task/events.rs  # when an Event is dead-lettered
+  - swarm/sorg-common/src/configs/exec.rs                   # max_delivery_attempts default
+---
+
 # myrmic cells dead-letters
 
 ## Name

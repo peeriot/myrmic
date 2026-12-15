@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Security
 
 This page covers the security mechanisms the developer preview implements today.

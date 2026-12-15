@@ -1,3 +1,14 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/gateway.rs             # mount builder, bind, unmount
+  - sdk/myrmic-common/src/gateway.rs                         # GatewayError
+  - swarm/sorg-execution/src/wasm/host_functions/gateway.rs  # first-come paths, transactional mounts
+  - swarm/swarm-gateway/src/api.rs                           # API stream, session id, WebSocket
+  - swarm/swarm-gateway/src/routes.rs                        # lost-cell grace
+  - sdk/myrmic-common/src/types/web.rs                       # sessions, request and response types
+  - sdk/myrmic-common/src/types/web/status_code.rs           # StatusCode
+---
+
 # Gateway routes
 
 > **Availability:** Linux runtime only

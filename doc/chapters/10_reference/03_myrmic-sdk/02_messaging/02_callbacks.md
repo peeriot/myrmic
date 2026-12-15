@@ -1,3 +1,9 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/messages.rs        # Callback::of, Callback::to, invoke
+  - sdk/myrmic-common/src/cells/names.rs  # command name rules
+---
+
 # Callbacks
 
 > **Availability:** Linux and embedded runtimes

@@ -1,3 +1,8 @@
+---
+covers:
+  - doc/tools/gen-signal-layer-reference.py  # driver and step pages are generated
+---
+
 # Signal Layer
 
 Reference for the Signal Layer: the two files that describe a system, and the modules they can

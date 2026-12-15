@@ -1,3 +1,13 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/signal_layer/driver.rs  # args
+  - swarm/myrmic-cli/src/cmd/signal_layer/module.rs  # shared args, layout
+  - swarm/myrmic-cli/src/cmd/signal_layer.rs         # subcommands
+  - swarm/myrmic-cli/templates/driver-i2c/           # I2C template
+  - swarm/myrmic-cli/templates/driver-spi/           # SPI template
+  - sdk/signal-layer/esp-codegen/src/lib.rs          # shipped drivers
+---
+
 # myrmic signal-layer driver
 
 ## Name

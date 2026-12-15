@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/tap.rs             # Tap, kinds, typed reads, 64-byte scratch
+  - sdk/signal-layer/signal-layer-core/src/lib.rs        # 32 taps, 8 events per event tap
+  - swarm/sorg-execution/src/wasm/host_functions/tap.rs  # Linux tap reads
+---
+
 # Signal taps
 
 > **Availability:** Linux and embedded runtimes

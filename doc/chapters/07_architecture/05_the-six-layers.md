@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # The Six Layers
 
 Myrmic uses one canonical layer model across concepts, architecture, and reference documentation.

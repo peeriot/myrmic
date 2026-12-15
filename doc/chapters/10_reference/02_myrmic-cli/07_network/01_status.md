@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/network/status.rs  # args, columns
+  - swarm/myrmic-cli/src/cmd/network.rs         # alias, default subcommand
+  - swarm/myrmic-cli/src/live.rs                # --once, --interval, live refresh
+---
+
 # myrmic network status
 
 ## Name

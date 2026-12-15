@@ -1,3 +1,9 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/gpio.rs                 # pin types, read, write, wait
+  - embedded/esp-hal/crates/wasm-runtime/src/imports/gpio.rs  # blocking wait, offered pins
+---
+
 # GPIO
 
 > **Availability:** embedded runtime only

@@ -1,3 +1,15 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/build.rs          # args, FeatureArgs
+  - swarm/myrmic-cli/src/build.rs              # crate, workspace, app, firmware
+  - swarm/myrmic-cli/src/nest.rs               # bundle contents
+  - swarm/myrmic-build/src/compile.rs          # target, toolchain, --target
+  - swarm/myrmic-build/src/firmware.rs         # firmware builds
+  - swarm/myrmic-build/src/cargo.rs            # CARGO, toolchain pin
+  - swarm/myrmic-build/src/platform_family.rs  # --platform default
+status: partial  # cli-reference-drift.py: --features and --no-default-features missing
+---
+
 # myrmic build
 
 ## Name

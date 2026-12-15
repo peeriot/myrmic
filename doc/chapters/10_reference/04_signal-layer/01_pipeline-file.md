@@ -1,3 +1,16 @@
+---
+covers:
+  - sdk/signal-layer/pipeline-codegen/src/pipeline.rs          # keys, required fields, list defaults
+  - sdk/signal-layer/pipeline-codegen/src/validate.rs          # references, limits, one outlet per device
+  - sdk/signal-layer/pipeline-codegen/src/emit/helpers.rs      # payload type names
+  - sdk/signal-layer/pipeline-codegen/src/emit/taps.rs         # injected health taps
+  - sdk/signal-layer/pipeline-codegen/src/emit/source_task.rs  # sample_interval_ms, batch taps refused
+  - sdk/signal-layer/pipeline-codegen/src/emit/sink_task.rs    # write_interval_ms default and minimum
+  - sdk/signal-layer/signal-layer-types/src/lib.rs             # source id length
+  - sdk/signal-layer/signal-layer-core/src/lib.rs              # events held per event tap
+  - sdk/myrmic-sdk/src/host_functions/tap.rs                   # cell-side type check, strict decode
+---
+
 # Pipeline file
 
 The pipeline file says what a node does with its hardware: which devices produce readings, what

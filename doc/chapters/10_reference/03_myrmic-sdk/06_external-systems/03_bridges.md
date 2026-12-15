@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk-macros/src/import.rs          # import! macro
+  - sdk/myrmic-common/src/codegen/generate.rs    # generated client
+  - sdk/myrmic-common/src/codegen/bridge_api.rs  # spec parsed at compile time
+---
+
 # Bridges
 
 > **Availability:** Linux runtime only

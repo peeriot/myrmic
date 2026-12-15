@@ -1,3 +1,14 @@
+---
+covers:
+  - sdk/myrmic-sdk-macros/src/handler.rs                      # cmd macro, name override, payload decoding
+  - sdk/myrmic-sdk/src/messaging.rs                           # send
+  - sdk/myrmic-sdk/src/host_functions/cell/commands.rs        # send errors
+  - sdk/myrmic-common/src/cells/names.rs                      # command name rules
+  - swarm/sorg-execution/src/wasm/cell/cell_task/commands.rs  # failure redelivers, missing handler discarded
+  - sdk/myrmic-common/src/codegen/parse.rs                    # #[command] attributes, arg_buf, return types
+status: partial  # the 128-byte name limit (cells/names.rs MAX_NAME_LEN) is missing
+---
+
 # Commands
 
 > **Availability:** Linux and embedded runtimes

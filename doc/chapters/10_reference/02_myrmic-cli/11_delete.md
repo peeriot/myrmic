@@ -1,3 +1,9 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/delete.rs  # args, prompt, actions
+status: partial  # cli-reference-drift.py: argument named SRI/SRN/APP in the CLI
+---
+
 # myrmic delete
 
 ## Name

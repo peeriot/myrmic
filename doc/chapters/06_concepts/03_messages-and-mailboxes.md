@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Messages and Mailboxes
 
 Cells communicate through Messages.

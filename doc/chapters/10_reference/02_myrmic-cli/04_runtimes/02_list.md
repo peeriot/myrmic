@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/runtimes/list.rs  # args, status words
+  - swarm/myrmic-cli/src/cmd/runtimes.rs       # PID discovery
+  - swarm/myrmic-cli/src/pid.rs                # PID file location
+---
+
 # myrmic runtimes list
 
 ## Name

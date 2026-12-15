@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/time.rs                 # now, uptime, wait
+  - swarm/sorg-execution/src/wasm/host_functions/time.rs      # Linux clock and wait
+  - embedded/esp-hal/crates/wasm-runtime/src/imports/time.rs  # unsynchronised clock fails now
+---
+
 # Clock, uptime, and pausing
 
 > **Availability:** Linux and embedded runtimes

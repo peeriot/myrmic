@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/gateway.rs  # assets(), index, fallback, scope
+  - sdk/myrmic-common/src/gateway.rs              # Fallback, asset_scope
+  - swarm/sorg-common/src/gateway_config.rs       # assets deleted on undeploy
+---
+
 # Gateway assets
 
 > **Availability:** Linux runtime only

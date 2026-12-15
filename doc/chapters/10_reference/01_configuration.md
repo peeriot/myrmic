@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Configuration
 
 Reference documentation for all Myrmic configuration files.

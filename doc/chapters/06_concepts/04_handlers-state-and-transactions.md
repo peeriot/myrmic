@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Handlers, State, and Transactions
 
 A **Handler** is a Cell's reaction to one Message. It is also the conceptual boundary for a state transition.

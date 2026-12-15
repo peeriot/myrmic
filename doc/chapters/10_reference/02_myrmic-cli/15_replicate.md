@@ -1,3 +1,9 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/replicate.rs       # args, output
+  - swarm/cell-protocol/src/replication.rs      # identifiers, tag matching
+---
+
 # myrmic replicate
 
 ## Name

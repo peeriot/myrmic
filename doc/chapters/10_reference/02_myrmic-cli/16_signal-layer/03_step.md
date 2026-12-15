@@ -1,3 +1,14 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/signal_layer/step.rs    # args
+  - swarm/myrmic-cli/src/cmd/signal_layer/module.rs  # shared args, layout
+  - swarm/myrmic-cli/src/cmd/signal_layer.rs         # subcommands
+  - swarm/myrmic-cli/templates/step/                 # step template
+  - swarm/myrmic-cli/src/main.rs                     # default SDK
+  - swarm/myrmic-cli/src/models.rs                   # --sdk forms
+  - sdk/signal-layer/esp-codegen/src/lib.rs          # shipped steps
+---
+
 # myrmic signal-layer step
 
 ## Name

@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/metadata.rs         # Metadata id and sender
+  - sdk/myrmic-common/src/cells/ids.rs     # Sri constructors and conversions
+  - sdk/myrmic-common/src/cells/naming.rs  # SRN derivation, segment rules, UUID-or-path
+---
+
 # Cell identity and metadata
 
 > **Availability:** Linux and embedded runtimes

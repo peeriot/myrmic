@@ -1,3 +1,13 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/ble.rs                       # read, write, write_no_response
+  - sdk/myrmic-common/src/types/ble.rs                             # ReadError, WriteError, outcomes
+  - swarm/sorg-execution/src/wasm/cell/state/ble.rs                # Linux runs requests concurrently
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/ble.rs  # embedded runs one request at a time
+  - sdk/myrmic-common/src/types/ble/uuid.rs                        # Uuid, 16- and 128-bit
+  - sdk/myrmic-common/src/types/ble/macros.rs                      # uuid128!, mac_addr_pub!, mac_addr_rand!
+---
+
 # BLE characteristic reads and writes
 
 > **Availability:** Linux and embedded runtimes, on a node with Bluetooth hardware

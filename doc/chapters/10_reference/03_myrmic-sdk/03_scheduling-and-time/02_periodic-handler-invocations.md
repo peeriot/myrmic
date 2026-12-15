@@ -1,3 +1,12 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/cell/timers.rs                     # interval, interval_at, fixed_delay, count
+  - swarm/sorg-execution/src/wasm/cell/state/message_handler.rs          # timer limit, count 0, queue size, late ticks (Linux)
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/timers.rs     # per-cell timer limit (embedded)
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/cell_host.rs  # cell queue size (embedded)
+status: partial  # Linux timer limit 8 and queue capacity 16 differ from the page
+---
+
 # Periodic handler invocations
 
 > **Availability:** Linux and embedded runtimes

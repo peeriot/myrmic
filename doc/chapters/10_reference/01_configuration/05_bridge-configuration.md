@@ -1,3 +1,18 @@
+---
+covers:
+  - sdk/myrmic-common/src/codegen/bridge_api.rs       # spec keys, aliases, qos default
+  - sdk/myrmic-common/src/codegen/template.rs         # ${type:name} and ${db:...} templates
+  - sdk/myrmic-common/src/codegen/generate.rs         # reply enum variants, Unknown(u16)
+  - sdk/myrmic-common/src/types/web/url.rs            # mqtt/mqtts schemes, default ports
+  - swarm/sorg-common/src/mqtt.rs                     # broker URL rules, topic filter rules
+  - swarm/sorg-execution/src/mqtt.rs                  # TLS with webpki roots, no plaintext fallback
+  - swarm/sorg-execution/src/bridge/http.rs           # timeout_ms
+  - sdk/myrmic-common/src/codegen/status.rs           # status code to Reply variant names
+  - sdk/myrmic-common/src/codegen/generate/schema.rs  # types: JSON Schema to Rust types
+  - swarm/myrmic-cli/src/models/http.rs               # HTTP bridge checks, base_url http(s) only
+  - swarm/myrmic-cli/src/models/mqtt.rs               # MQTT bridge checks
+---
+
 # Bridge Configuration
 A bridge is a special cell that connects the swarm to the outside world. There are two bridge types:
 

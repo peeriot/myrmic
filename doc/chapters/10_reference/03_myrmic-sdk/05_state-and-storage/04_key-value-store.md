@@ -1,3 +1,8 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/db/tree.rs  # typed store, 8 KiB and 16 KiB buffers
+---
+
 # Key-value store
 
 > **Availability:** Linux and embedded runtimes

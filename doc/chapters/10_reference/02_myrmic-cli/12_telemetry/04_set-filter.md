@@ -1,3 +1,11 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/telemetry.rs             # args
+  - swarm/myrmic-cli/src/cmd/telemetry/set_filter.rs  # validation
+  - swarm/swarm-telemetry/src/subscribers.rs          # filter replaced on nodes
+  - swarm/myrmic-cli/src/utils.rs                     # default filter
+---
+
 # myrmic telemetry set-filter
 
 ## Name

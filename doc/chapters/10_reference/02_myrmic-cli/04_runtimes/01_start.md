@@ -1,3 +1,11 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/runtimes/start.rs  # args, readiness, --detached, --tmp
+  - swarm/myrmic-cli/src/cmd/runtimes.rs        # alias, default name, data dir
+  - swarm/myrmic-cli/src/pid.rs                 # PID file location
+  - swarm/myrmic-cli/src/args.rs                # --connect, --multicast-group
+---
+
 # myrmic runtimes start
 
 ## Name

@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Architecture
 
 New to the terminology? Start with [Core Concepts](./06_concepts.md).

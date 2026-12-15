@@ -1,3 +1,16 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/deploy.rs                       # args, --init, --init-file
+  - swarm/myrmic-cli/src/deploy.rs                           # names, --policy per instance
+  - swarm/myrmic-cli/src/build.rs                            # --target on workspaces, default cell names
+  - swarm/myrmic-cli/src/nest.rs                             # bundle version check
+  - swarm/myrmic-cli/src/payload.rs                          # payload encoding
+  - swarm/myrmic-cli/src/models.rs                           # app spec and bridge input
+  - swarm/sorg-common/src/records/app_deployment/restart.rs  # restart policies and limits
+  - swarm/myrmic-build/src/platform_family.rs                # --platform default
+  - swarm/myrmic-build/src/compile.rs                        # --target
+---
+
 # myrmic deploy
 
 ## Name

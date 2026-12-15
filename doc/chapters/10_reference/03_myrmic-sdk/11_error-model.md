@@ -1,3 +1,15 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/error.rs                               # ApiError, Result
+  - sdk/myrmic-sdk/src/host_functions/errors.rs               # error string stored for the runtime
+  - swarm/sorg-execution/src/wasm/cell/cell_task/mod.rs       # rollback, crash ends the incarnation
+  - swarm/sorg-execution/src/wasm/cell/cell_task/commands.rs  # command redelivered
+  - swarm/sorg-execution/src/wasm/cell/cell_task/events.rs    # event not redelivered
+  - swarm/sorg-execution/src/wasm/cell/cell_task/timers.rs    # scheduled invocation lost
+  - swarm/sorg-common/src/records/app_deployment/restart.rs   # restart policies
+  - sdk/myrmic-common/src/types/error.rs                      # host error codes
+---
+
 # Errors
 
 A handler fails when its code returns an error, either by propagating the error from a call that engages the runtime or by returning an error explicitly. A handler that traps or panics does not fail: it crashes the cell. See [Trap or panic](#trap-or-panic).

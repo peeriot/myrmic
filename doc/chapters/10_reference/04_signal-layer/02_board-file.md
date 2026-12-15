@@ -1,3 +1,13 @@
+---
+covers:
+  - sdk/signal-layer/pipeline-backend-api/src/manifest.rs  # board keys
+  - sdk/signal-layer/pipeline-codegen/src/manifest.rs      # bus ids, pin reservation, cs, identifiers
+  - sdk/signal-layer/pipeline-codegen/src/validate.rs      # hardware and application scope
+  - sdk/signal-layer/esp-codegen/src/lib.rs                # pin layout per chip
+  - sdk/signal-layer/esp-codegen/src/backend.rs            # supported chips
+  - sdk/signal-layer/linux-codegen/src/backend.rs          # dev_path buses on Linux
+---
+
 # Board file
 
 The board file describes one physical board: which chip, which pins carry which bus, and what is

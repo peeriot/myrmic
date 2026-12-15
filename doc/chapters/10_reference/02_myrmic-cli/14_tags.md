@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/tags.rs      # args, node selection, output
+  - swarm/cell-protocol/src/node_tags.rs  # tag overlay
+  - swarm/swarm/src/node_tags.rs          # how a runtime applies changes
+---
+
 # myrmic tags
 
 ## Name

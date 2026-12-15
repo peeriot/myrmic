@@ -1,3 +1,8 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/db/state.rs  # State handle, 8 KiB read buffer
+---
+
 # Persistent cell state
 
 > **Availability:** Linux and embedded runtimes

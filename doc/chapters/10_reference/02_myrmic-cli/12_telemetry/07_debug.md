@@ -1,3 +1,11 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/telemetry.rs        # subcommand
+  - swarm/myrmic-cli/src/cmd/telemetry/debug.rs  # args, flush, levels
+  - swarm/myrmic-cli/src/cmd/telemetry/debug/    # streaming and ordering
+  - swarm/swarm-telemetry/src/debug.rs           # record types, payload decoding
+---
+
 # myrmic telemetry debug
 
 ## Name

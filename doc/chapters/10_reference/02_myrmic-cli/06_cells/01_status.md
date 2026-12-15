@@ -1,3 +1,12 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/cells/status.rs                 # args, columns
+  - swarm/myrmic-cli/src/cmd/cells.rs                        # default subcommand
+  - swarm/myrmic-cli/src/live.rs                             # --once, --interval, live refresh
+  - swarm/myrmic-cli/src/render.rs                           # id and class display
+  - swarm/sorg-common/src/records/app_deployment/restart.rs  # policy column words
+---
+
 # myrmic cells status
 
 ## Name

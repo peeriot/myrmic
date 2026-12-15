@@ -1,3 +1,9 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/send.rs  # args, trace ID
+  - swarm/myrmic-cli/src/payload.rs   # payload encoding
+---
+
 # myrmic send
 
 ## Name

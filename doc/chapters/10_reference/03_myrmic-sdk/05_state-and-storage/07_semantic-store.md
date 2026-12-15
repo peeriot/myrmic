@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/db/sem.rs  # sem_update, sem_select, 1000-byte buffers
+  - swarm/swarm/src/plugins/db/apply.rs          # 100-row default page
+  - swarm/db/src/store/fjall/tx.rs               # LOAD refused, LOAD SILENT ignored
+---
+
 # Semantic store
 
 > **Availability:** Linux and embedded runtimes

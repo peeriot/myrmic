@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/ble.rs                       # set_pair_passkey
+  - swarm/sorg-execution/src/wasm/cell/state/ble.rs                # one passkey per node, every connection
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/ble.rs  # pairs the active connection
+---
+
 # BLE pairing
 
 > **Availability:** Linux and embedded runtimes, on a node with Bluetooth hardware

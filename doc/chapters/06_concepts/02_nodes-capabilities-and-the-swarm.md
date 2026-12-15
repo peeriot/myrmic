@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Nodes, Capabilities, and the Swarm
 
 A **Node** is a device or operating-system process running Myrmic. It executes Cells, exposes local Capabilities, and connects to the swarm.

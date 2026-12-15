@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/cells/classes/delete.rs  # args
+  - swarm/myrmic-cli/src/cmd/cells/classes.rs         # aliases, kept-by report
+  - swarm/sorg-common/src/cells/class_registry.rs     # what keeps a class
+---
+
 # myrmic cells classes delete
 
 ## Name

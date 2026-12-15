@@ -1,3 +1,8 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/in_memory.rs  # InMemory, borrow errors
+---
+
 # Transient state
 
 > **Availability:** Linux and embedded runtimes

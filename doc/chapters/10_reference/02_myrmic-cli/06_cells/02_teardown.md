@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/cells/teardown.rs     # args
+  - swarm/myrmic-cli/src/cmd/cells/classes.rs      # removal output
+  - swarm/sorg-common/src/cells/class_registry.rs  # class removal rules
+---
+
 # myrmic cells teardown
 
 ## Name

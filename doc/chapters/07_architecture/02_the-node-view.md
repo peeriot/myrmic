@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # The Node View
 
 The Node view answers:

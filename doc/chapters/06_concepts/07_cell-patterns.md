@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Cell Patterns
 
 Cell patterns are design conventions, not runtime types.

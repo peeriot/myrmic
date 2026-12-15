@@ -1,3 +1,9 @@
+---
+covers:
+  - sdk/myrmic-sdk-macros/src/init.rs  # init macro, payload decoding, spawner identity
+  - sdk/myrmic-sdk/src/codec.rs        # Void rejects a payload
+---
+
 # Cell initialization
 
 > **Availability:** Linux and embedded runtimes

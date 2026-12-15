@@ -1,5 +1,6 @@
 ---
 sidebar_label: Core Concepts
+covers: []
 ---
 
 # Core Concepts

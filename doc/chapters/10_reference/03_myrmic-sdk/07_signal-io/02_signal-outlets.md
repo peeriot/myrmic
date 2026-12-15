@@ -1,3 +1,11 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/outlet.rs             # Outlet, writes, 64-byte buffer, discovery
+  - sdk/signal-layer/signal-layer-core/src/lib.rs           # 8 outlets
+  - swarm/sorg-execution/src/wasm/host_functions/outlet.rs  # outlets on Linux
+status: partial  # outlets are linked on Linux (sorg-execution wasm/mod.rs), the page says embedded only
+---
+
 # Signal outlets
 
 > **Availability:** embedded runtime only

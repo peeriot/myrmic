@@ -1,5 +1,7 @@
 ---
 sidebar_label: Myrmic SDK
+covers:
+  - sdk/myrmic-sdk/src/lib.rs  # public modules and re-exports
 ---
 
 # Myrmic SDK

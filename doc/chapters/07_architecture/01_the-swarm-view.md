@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # The Swarm View
 
 The Swarm view answers one question:

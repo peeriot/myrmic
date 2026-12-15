@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk-macros/src/handler.rs                      # monitor macro, on_cell_lost export
+  - sdk/myrmic-common/src/cells/mod.rs                        # CellLost, LostReason
+  - swarm/sorg-execution/src/wasm/cell/cell_task/commands.rs  # no handler drops it, consumed on success
+---
+
 # Cell monitoring
 
 > **Availability:** Linux runtime only

@@ -1,3 +1,9 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/telemetry.rs       # args, --trace-id
+  - swarm/myrmic-cli/src/cmd/telemetry/logs.rs  # output
+---
+
 # myrmic telemetry logs
 
 ## Name

@@ -1,3 +1,9 @@
+---
+covers:
+  - sdk/myrmic-common/src/db/mod.rs                         # Scope constructors
+  - swarm/sorg-execution/src/wasm/host_functions/db/mod.rs  # private scope from SRI, reserved namespaces
+---
+
 # Storage scopes
 
 > **Availability:** Linux and embedded runtimes

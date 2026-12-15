@@ -1,3 +1,13 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/ble.rs                       # connect, ConnectBuilder, Connection, Disconnect
+  - sdk/myrmic-common/src/types/ble.rs                             # DisconnectReason
+  - swarm/sorg-execution/src/wasm/cell/state/ble.rs                # Linux connections
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/ble.rs  # one connection on embedded
+  - sdk/myrmic-common/src/types/ble/uuid.rs                        # Uuid, 16- and 128-bit
+  - sdk/myrmic-common/src/types/ble/macros.rs                      # uuid128!, mac_addr_pub!, mac_addr_rand!
+---
+
 # BLE connections and service discovery
 
 > **Availability:** Linux and embedded runtimes, on a node with Bluetooth hardware

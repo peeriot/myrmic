@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Glossary
 Entries are listed alphabetically.
 

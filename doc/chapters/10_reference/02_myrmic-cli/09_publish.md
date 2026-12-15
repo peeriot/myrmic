@@ -1,3 +1,9 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/publish.rs  # args
+  - swarm/myrmic-cli/src/payload.rs      # payload encoding
+---
+
 # myrmic publish
 
 ## Name

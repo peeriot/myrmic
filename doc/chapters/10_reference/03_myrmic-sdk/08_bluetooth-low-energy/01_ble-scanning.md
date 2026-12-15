@@ -1,3 +1,14 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/ble.rs                       # scan, ScanHandle
+  - sdk/myrmic-common/src/types/ble.rs                             # DiscoveryFilter, ScanMode
+  - sdk/myrmic-common/src/types/ble/device.rs                      # advertisement bounds
+  - swarm/sorg-execution/src/wasm/cell/state/ble.rs                # Linux scans actively only
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/ble.rs  # embedded scan and connection exclusive
+  - sdk/myrmic-common/src/types/ble/uuid.rs                        # Uuid, 16- and 128-bit
+  - sdk/myrmic-common/src/types/ble/macros.rs                      # uuid128!, mac_addr_pub!, mac_addr_rand!
+---
+
 # BLE scanning and discovery
 
 > **Availability:** Linux and embedded runtimes, on a node with Bluetooth hardware

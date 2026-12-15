@@ -1,3 +1,8 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/database.rs  # args, S3 options, locations
+---
+
 # myrmic database import
 
 ## Name

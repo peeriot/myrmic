@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/runtimes/delete.rs  # args, --signal
+  - swarm/myrmic-cli/src/cmd/runtimes.rs         # aliases
+  - swarm/myrmic-cli/src/pid.rs                  # PID file location, signalling
+---
+
 # myrmic runtimes delete
 
 ## Name

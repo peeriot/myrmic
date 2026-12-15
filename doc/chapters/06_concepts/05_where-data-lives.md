@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Where Data Lives
 
 Myrmic separates three data categories that are easy to confuse.

@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Failure Behaviour
 
 Failure behaviour is easier to understand when each stage has its own diagram.

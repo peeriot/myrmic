@@ -1,5 +1,16 @@
 ---
 sidebar_label: Myrmic CLI
+covers:
+  - swarm/myrmic-cli/src/args.rs               # command list, top-level aliases, global flags
+  - swarm/myrmic-cli/src/cmd/cells.rs          # cells subcommand aliases
+  - swarm/myrmic-cli/src/cmd/cells/classes.rs  # classes subcommand aliases
+  - swarm/myrmic-cli/src/cmd/network.rs        # network subcommand aliases
+  - swarm/myrmic-cli/src/cmd/runtimes.rs       # runtimes subcommand aliases
+  - swarm/myrmic-cli/src/utils.rs              # DEFAULT_MYRMIC_CONNECT and DEFAULT_MYRMIC_MULTICAST_GROUP
+  - swarm/myrmic-cli/src/pid.rs                # XDG_RUNTIME_DIR
+  - swarm/myrmic-cli/src/cmd/database.rs       # AWS_REGION fallback
+  - swarm/myrmic-build/src/cargo.rs            # CARGO
+status: partial  # cli-reference-drift.py: 8 commands have no page
 ---
 
 # Myrmic CLI

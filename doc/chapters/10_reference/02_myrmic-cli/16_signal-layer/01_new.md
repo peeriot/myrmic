@@ -1,3 +1,17 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/signal_layer/new.rs   # args
+  - swarm/myrmic-cli/src/cmd/signal_layer.rs       # subcommands
+  - swarm/myrmic-cli/templates/linux-pipeline/     # Linux scaffold
+  - swarm/myrmic-cli/templates/firmware-pipeline/  # firmware scaffold
+  - swarm/myrmic-cli/src/cmd/new/project.rs        # --force, files written
+  - swarm/myrmic-build/src/firmware.rs             # supported chips
+  - swarm/myrmic-cli/src/main.rs                   # default SDK
+  - swarm/myrmic-cli/src/models.rs                 # --sdk forms
+  - sdk/signal-layer/esp-codegen/src/lib.rs        # shipped drivers and steps
+  - swarm/myrmic-cli/src/cmd/signal_layer/pins.rs  # board pins in the firmware scaffold
+---
+
 # myrmic signal-layer new
 
 ## Name

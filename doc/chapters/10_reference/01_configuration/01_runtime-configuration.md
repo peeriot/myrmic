@@ -1,3 +1,21 @@
+---
+covers:
+  - swarm/swarm/src/config.rs                        # top-level sections, unknown keys, zenoh router defaults
+  - swarm/sorg-common/src/configs/exec.rs            # execution keys, defaults, fuel and memory checks
+  - swarm/swarm/src/plugins/db/config.rs             # db keys and defaults
+  - swarm/swarm/src/plugins/db/load_from.rs          # load_from scope and prefix defaults
+  - swarm/myrmic-cli/src/cmd/runtimes.rs             # default db directory under the data folder
+  - swarm/swarm-gateway/src/lib.rs                   # gateway port, anonymous
+  - swarm/swarm/src/plugins/onboarding.rs            # onboarding timeout default
+  - swarm/swarm/src/plugins/onboarding/run.rs        # 8 waiting requests, oldest dropped
+  - swarm/swarm/src/plugins/orchestration/config.rs  # orchestration init_timeout_secs
+  - swarm/swarm-telemetry/src/config/mod.rs          # db_retention
+  - swarm/swarm-telemetry/src/config/logs.rs         # logs format, env_filter, otel_endpoint
+  - swarm/swarm-telemetry/src/config/metrics.rs      # metrics otel_endpoint
+  - swarm/swarm-telemetry/src/config/traces.rs       # traces otel_endpoint
+status: partial  # gateway, db, telemetry keys and the mqtt, introspection, embedded_log sections are missing
+---
+
 # Runtime Configuration
 
 A Myrmic runtime can be configured in two ways:

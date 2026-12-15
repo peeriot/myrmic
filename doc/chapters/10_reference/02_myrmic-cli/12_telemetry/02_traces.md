@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/telemetry.rs                # args, --trace-id
+  - swarm/myrmic-cli/src/cmd/telemetry/traces.rs         # output
+  - swarm/swarm-telemetry/src/trace_event_format/mod.rs  # Trace Event Format
+---
+
 # myrmic telemetry traces
 
 ## Name

@@ -1,3 +1,9 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/platforms.rs      # args, output
+  - swarm/myrmic-build/src/platform_family.rs  # platforms and aliases
+---
+
 # myrmic platforms
 
 ## Name

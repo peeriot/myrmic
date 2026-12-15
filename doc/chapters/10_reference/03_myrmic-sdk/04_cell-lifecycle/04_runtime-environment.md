@@ -1,3 +1,9 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/runtime.rs             # runtime_tags, runtime_id
+  - swarm/sorg-execution/src/wasm/host_functions/runtime.rs  # live tags at the call
+---
+
 # Runtime environment
 
 > **Availability:** Linux and embedded runtimes

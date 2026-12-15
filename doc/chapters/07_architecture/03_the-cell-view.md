@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # The Cell View
 
 The Cell view answers:

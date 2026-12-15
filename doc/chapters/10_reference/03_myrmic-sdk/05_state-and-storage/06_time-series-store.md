@@ -1,3 +1,10 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/db/ts.rs   # publish_measurement, find_measurement
+  - sdk/myrmic-sdk/src/host_functions/db/mod.rs  # 100-byte request buffer
+  - sdk/myrmic-common/src/db/ts.rs               # Measurement, FieldValue, order
+---
+
 # Time-series store
 
 > **Availability:** Linux and embedded runtimes

@@ -1,5 +1,6 @@
 ---
 sidebar_label: Guarantees
+covers: []
 ---
 
 # What Myrmic Guarantees Today

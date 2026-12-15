@@ -1,3 +1,11 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/cell/timers.rs                  # delay, TimerHandle, millisecond rounding
+  - swarm/sorg-execution/src/wasm/cell/state/message_handler.rs       # per-cell timer limit (Linux)
+  - embedded/esp-hal/crates/wasm-runtime/src/async_request/timers.rs  # per-cell timer limit (embedded)
+status: partial  # Linux allows 8 timers (message_handler.rs MAX_TIMERS), the page says 5
+---
+
 # Delayed handler invocations
 
 > **Availability:** Linux and embedded runtimes

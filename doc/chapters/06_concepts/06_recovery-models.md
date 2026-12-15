@@ -1,3 +1,7 @@
+---
+covers: []
+---
+
 # Recovery Models
 
 > **Roadmap concept, introduced with Partition Tolerance**  

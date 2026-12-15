@@ -1,3 +1,13 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/gateway.rs                      # args
+  - swarm/myrmic-cli/src/args.rs                             # --connect, --multicast-group
+  - swarm/myrmic-cli/src/utils.rs                            # DEFAULT_MYRMIC_* defaults
+  - swarm/swarm-gateway/src/lib.rs                           # port, fail-closed, anonymous, cookies, session inactivity
+  - swarm/swarm-gateway/src/routes.rs                        # routing allow-list, lost-cell grace
+  - swarm/sorg-execution/src/wasm/host_functions/gateway.rs  # first-come mounts
+---
+
 # myrmic gateway
 
 ## Name

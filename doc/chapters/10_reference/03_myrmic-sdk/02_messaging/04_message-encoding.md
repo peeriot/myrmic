@@ -1,3 +1,9 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/codec.rs           # Json, Postcard, Bytes, Void, Option, JsonValue
+  - sdk/myrmic-sdk-macros/src/message.rs  # Message derive, Json default
+---
+
 # Message encoding
 
 > **Availability:** Linux and embedded runtimes

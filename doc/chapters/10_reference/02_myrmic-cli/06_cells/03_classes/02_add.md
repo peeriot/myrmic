@@ -1,3 +1,10 @@
+---
+covers:
+  - swarm/myrmic-cli/src/cmd/cells/classes/add.rs  # args
+  - swarm/sorg-common/src/cells/class_registry.rs  # name moves, AOT classes
+  - swarm/cell-protocol/src/lib.rs                 # --platform spellings
+---
+
 # myrmic cells classes add
 
 ## Name

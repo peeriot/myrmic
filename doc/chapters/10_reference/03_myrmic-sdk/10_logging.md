@@ -1,3 +1,8 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/logging.rs  # levels, macros, log
+---
+
 # Logging
 
 > **Availability:** Linux and embedded runtimes

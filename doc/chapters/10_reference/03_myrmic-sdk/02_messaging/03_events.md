@@ -1,3 +1,13 @@
+---
+covers:
+  - sdk/myrmic-sdk-macros/src/handler.rs                    # evt macro, name override, payload decoding
+  - sdk/myrmic-sdk/src/messaging.rs                         # publish
+  - sdk/myrmic-common/src/cells/names.rs                    # event name rules
+  - swarm/sorg-execution/src/wasm/cell/cell_task/events.rs  # failure not redelivered, mismatch logged
+  - sdk/myrmic-common/src/codegen/parse.rs                  # #[event_handler] attributes, arg_buf
+status: partial  # the 128-byte name limit (cells/names.rs MAX_NAME_LEN) is missing
+---
+
 # Events
 
 > **Availability:** Linux and embedded runtimes

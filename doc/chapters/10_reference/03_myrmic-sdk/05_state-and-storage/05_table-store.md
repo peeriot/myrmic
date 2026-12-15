@@ -1,3 +1,8 @@
+---
+covers:
+  - sdk/myrmic-sdk/src/host_functions/db/table.rs  # typed table, 4 KiB read buffer
+---
+
 # Table store
 
 > **Availability:** Linux and embedded runtimes
