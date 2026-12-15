@@ -1,0 +1,15 @@
+# Words that add length but no meaning. Agreed by the book's CLI style and the draft guide.
+extends: existence
+message: "Delete '%s' and say the thing directly ('in order to' becomes 'to'; 'note that X' becomes 'X')."
+level: warning
+ignorecase: true
+tokens:
+  - simply
+  - easily
+  - obviously
+  - of course
+  - please
+  - basically
+  - actually
+  - in order to
+  - note that

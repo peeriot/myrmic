@@ -1,0 +1,21 @@
+# typos spell checker (https://github.com/crate-ci/typos) for the book and the agent skills:
+#   typos doc/chapters .claude/skills
+# Both British and American spellings ("behaviour", "behavior") stay accepted: the default
+# locale "en" allows either, so no locale is set here. Lock files are skipped by typos' defaults.
+
+[files]
+# Drawings, not prose: their text is diagram labels and generated markup.
+extend-exclude = ["*.svg", "*.excalidraw", "*.drawio.xml"]
+
+[default]
+# Truncated hex IDs in sample CLI output, such as "sender=4e9ba24d-...". typos only skips
+# hex strings that are long enough to look like a hash, so it reads "ba" in "4e9ba24d" as a word.
+extend-ignore-identifiers-re = ["^[0-9a-f]*[0-9][0-9a-f]*$"]
+
+[default.extend-words]
+# The prefix in "mis-wired" (a wiring fault), which the book hyphenates.
+mis = "mis"
+
+[default.extend-identifiers]
+# The SDK's real enum variant (`WriteError::NotWriteable` in sdk/myrmic-common).
+NotWriteable = "NotWriteable"

@@ -1,0 +1,8 @@
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: error
+ignorecase: true
+swap:
+  white-?list(?:s|ed|ing)?: allowlist
+  black-?list(?:s|ed|ing)?: denylist
+  sanity[- ]checks?: quick check

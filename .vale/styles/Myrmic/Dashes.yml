@@ -1,0 +1,7 @@
+extends: existence
+message: "Replace the dash ('%s'): use a comma, colon or brackets in a sentence, ' - ' as a separator, or 'to' in a range."
+level: warning
+nonword: true
+tokens:
+  - "—"
+  - "–"

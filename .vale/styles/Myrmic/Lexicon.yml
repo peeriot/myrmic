@@ -1,0 +1,10 @@
+# Only forms that both the book and the draft Peeriot writing style guide reject.
+# Points where the two disagree (spelling, capitalised terms, "runtime", "e.g.") are not here.
+extends: substitution
+message: "Use '%s' instead of '%s'."
+level: warning
+ignorecase: false
+swap:
+  WASM: wasm
+  Web[ -]?[Aa]ssembly|Webassembly: WebAssembly
+  PeerIo[Tt]: Peeriot

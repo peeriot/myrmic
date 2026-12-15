@@ -1,0 +1,13 @@
+# Internal labels and placeholders must not reach a published page.
+extends: existence
+message: "Remove the working note '%s': finish the text or leave it out of the page."
+level: warning
+ignorecase: false
+nonword: true
+tokens:
+  - '\bTODO\b'
+  - '\bFIXME\b'
+  - '\bTBD\b'
+  - '\bXXX\b'
+  - '\[GAP:'
+  - '(?i)\blorem ipsum\b'

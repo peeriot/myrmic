@@ -1,0 +1,16 @@
+# Marketing words. State what the thing does instead, with a fact or a number.
+extends: existence
+message: "Replace '%s' with a concrete fact: what it does, how fast, how much."
+level: warning
+ignorecase: true
+tokens:
+  - seamless(?:ly)?
+  - robust(?:ly|ness)?
+  - leverag(?:e|es|ed|ing)
+  - powerful(?:ly)?
+  - cutting[- ]edge
+  - world[- ]class
+  - blazing(?:ly)?
+  - utili[sz](?:e|es|ed|ing|ation)
+  - delv(?:e|es|ed|ing)
+  - streamlin(?:e|es|ed|ing)
