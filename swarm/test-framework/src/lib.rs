@@ -90,8 +90,8 @@
 //! do is a method of that kind, e.g. [`myrmic::RunningRt::kill`] (see [Faults](#faults)).
 //!
 //! The other kind of runtime is a node that runs inside the test process ([`in_process`]). A test
-//! uses one for what a CLI runtime can't do: run only some plugins, run under a zid the test
-//! chooses, or send its log events to the test process.
+//! uses one for what a CLI runtime can't do: run only some plugins, or run under a zid the test
+//! chooses.
 //!
 //! # The swarm
 //!
