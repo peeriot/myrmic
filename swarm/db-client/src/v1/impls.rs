@@ -51,17 +51,17 @@ where
 /// never asks for, which only a protocol bug produces.
 fn narrow<T: Operation>(last: Option<TxOpResponse>) -> Result<T::Response, T::Error> {
     let Some(last) = last else {
-        return Err(T::Error::from(tx_apply::Error {
-            message: String::from("application returned no response for ") + T::NAME,
-            index: None,
-        }));
+        return Err(T::Error::from(tx_apply::Error::new(
+            tx_apply::ErrorKind::Other,
+            String::from("application returned no response for ") + T::NAME,
+        )));
     };
 
     T::Response::try_from(last).map_err(|_| {
-        T::Error::from(tx_apply::Error {
-            message: String::from("application returned the wrong response for ") + T::NAME,
-            index: None,
-        })
+        T::Error::from(tx_apply::Error::new(
+            tx_apply::ErrorKind::Other,
+            String::from("application returned the wrong response for ") + T::NAME,
+        ))
     })
 }
 
@@ -211,10 +211,10 @@ impl Request for tx_apply::Request {
                 // the next locate round often sees the announce that was
                 // missing.
                 Err(err) => {
-                    refused = Some(tx_apply::Error {
-                        message: err.message,
-                        index: None,
-                    });
+                    refused = Some(tx_apply::Error::new(
+                        tx_apply::ErrorKind::Unavailable,
+                        err.message,
+                    ));
                     continue;
                 }
             };

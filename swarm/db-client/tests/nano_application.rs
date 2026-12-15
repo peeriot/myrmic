@@ -337,3 +337,71 @@ fn a_cancelled_flush_poisons_the_application() {
         }
     });
 }
+
+/// An application that died of a refusal remembers which one, so a caller that
+/// only learns of it later - through a read it swallowed - still reports why.
+#[test]
+fn a_dead_application_keeps_the_kind_it_died_of() {
+    with_linked_sessions(async |sess_a, sess_b| {
+        let replies = [
+            Ok(tx_apply::Response {
+                tx: Some(TX),
+                node: NODE_ID,
+                last: Some(tb_get::Response { value: None }.into()),
+            }),
+            Err(tx_apply::Error::new(
+                tx_apply::ErrorKind::Conflict,
+                String::from("lost"),
+            )),
+        ];
+
+        let node_side = serve(sess_a, &replies);
+
+        let client_side = async {
+            Timer::after(Duration::from_millis(300)).await;
+
+            let mut application = Application::routed(Client::new(&sess_b), scope());
+
+            application
+                .apply(read_anything())
+                .await
+                .expect("the first read");
+            assert!(application.failure().is_none());
+
+            let refused = application
+                .apply(read_anything())
+                .await
+                .expect_err("the node refuses the second read");
+
+            assert_eq!(refused.kind(), tx_apply::ErrorKind::Conflict);
+
+            let failure = application.failure().expect("the application is dead");
+            assert_eq!(failure.kind(), tx_apply::ErrorKind::Conflict);
+            assert!(failure.to_string().contains("lost"), "{failure}");
+
+            let deferred = application
+                .defer(append(b"after"))
+                .expect_err("a dead application refuses writes");
+
+            assert_eq!(deferred.kind(), tx_apply::ErrorKind::Conflict);
+            assert!(deferred.to_string().contains("lost"), "{deferred}");
+
+            let committed = application
+                .commit()
+                .await
+                .expect_err("a dead application does not commit");
+
+            assert_eq!(committed.kind(), tx_apply::ErrorKind::Conflict);
+        };
+
+        let (_received, ()) = embassy_futures::join::join(node_side, client_side).await;
+    });
+}
+
+fn read_anything() -> tb_get::Op {
+    tb_get::Op {
+        scope: scope(),
+        table: String::from("readings"),
+        eid: b"anything".to_vec(),
+    }
+}
