@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 /// Default for the node-level cap on handler attempts per message. `0` means unlimited.
 pub const DEFAULT_MAX_DELIVERY_ATTEMPTS: u32 = 3;
 
+/// Default for the node-level cap on temporary failures per message. `0` means unlimited.
+pub const DEFAULT_MAX_TEMPORARY_ATTEMPTS: u32 = 100;
+
 /// Reason recorded for a command the cell has no handler for.
 pub const NO_HANDLER_REASON: &str = "NoHandler";
 
@@ -96,18 +99,36 @@ pub enum HandlerResult<'a> {
     NoHandler,
 }
 
-/// In-memory count of handler attempts per message id.
+/// The two bounds on retrying one message. `0` is unlimited for either.
+#[derive(Clone, Copy, Debug)]
+pub struct AttemptLimits {
+    /// Handler attempts that count: an error, a trap, an uncommitted run that cannot succeed.
+    pub delivery: u32,
+    /// Runs whose transaction a retry can fix, like a conflict or an unreachable db.
+    pub temporary: u32,
+}
+
+impl Default for AttemptLimits {
+    fn default() -> Self {
+        Self {
+            delivery: DEFAULT_MAX_DELIVERY_ATTEMPTS,
+            temporary: DEFAULT_MAX_TEMPORARY_ATTEMPTS,
+        }
+    }
+}
+
+/// In-memory counts of handler attempts and temporary failures per message id.
 ///
-/// The count outlives a cell incarnation but not a node restart.
+/// The counts outlive a cell incarnation but not a node restart.
 #[derive(Debug, Default)]
-pub struct DeliveryAttempts(BTreeMap<Vec<u8>, u32>);
+pub struct DeliveryAttempts(BTreeMap<Vec<u8>, Counts>);
 
 impl DeliveryAttempts {
     /// `Some(reason)` when the count already reached `max` at read time: the last attempt ended
     /// without a result.
     #[must_use]
     pub fn crashed_out(&self, id: &[u8], max: u32) -> Option<String> {
-        let attempts = self.0.get(id).copied().unwrap_or(0);
+        let attempts = self.0.get(id).map_or(0, |counts| counts.attempts);
 
         attempts_exhausted(attempts, max).then(|| {
             format!("attempt limit {max} reached, last attempt ended without a result (crash)")
@@ -116,10 +137,21 @@ impl DeliveryAttempts {
 
     /// Counts a new attempt and returns its number, starting at 1.
     pub fn begin(&mut self, id: &[u8]) -> u32 {
-        let count = self.0.entry(id.to_vec()).or_insert(0);
-        *count = count.saturating_add(1);
+        let counts = self.0.entry(id.to_vec()).or_default();
+        counts.attempts = counts.attempts.saturating_add(1);
 
-        *count
+        counts.attempts
+    }
+
+    /// Takes the current attempt of `id` back and counts a temporary failure instead.
+    ///
+    /// Returns how many there were.
+    pub fn temporary(&mut self, id: &[u8]) -> u32 {
+        let counts = self.0.entry(id.to_vec()).or_default();
+        counts.attempts = counts.attempts.saturating_sub(1);
+        counts.temporary = counts.temporary.saturating_add(1);
+
+        counts.temporary
     }
 
     /// Records the result of `attempt`. Forgets the id on success; `Some(reason)` means the
@@ -155,10 +187,25 @@ impl DeliveryAttempts {
     }
 }
 
+/// What [`DeliveryAttempts`] counts per message.
+#[derive(Debug, Default)]
+struct Counts {
+    /// Handler attempts, the running one included.
+    attempts: u32,
+    /// Runs that ended in a temporary failure.
+    temporary: u32,
+}
+
 /// Whether `attempts` handler attempts used up the budget `max`. `0` is unlimited.
 #[must_use]
 pub fn attempts_exhausted(attempts: u32, max: u32) -> bool {
     max != 0 && attempts >= max
+}
+
+/// The reason recorded when temporary failure number `failures` of `max` ended with `err`.
+#[must_use]
+pub fn temporary_failed_reason(failures: u32, max: u32, err: &str) -> String {
+    format!("temporary failure {failures}/{max}: {err}")
 }
 
 /// The reason recorded when attempt number `attempt` of `max` failed with `err`.
@@ -223,6 +270,26 @@ mod tests {
         assert!(!attempts_exhausted(2, 3));
         assert!(attempts_exhausted(3, 3));
         assert!(!attempts_exhausted(1000, 0));
+    }
+
+    #[test]
+    fn dead_letter_temporary_failure_takes_its_attempt_back() {
+        let mut attempts = DeliveryAttempts::default();
+
+        for expected in 1..=5 {
+            assert_eq!(attempts.begin(b"a"), 1);
+            assert_eq!(attempts.temporary(b"a"), expected);
+        }
+
+        assert!(attempts.crashed_out(b"a", 1).is_none());
+        assert_eq!(
+            temporary_failed_reason(5, 100, "Conflict: lost"),
+            "temporary failure 5/100: Conflict: lost"
+        );
+
+        attempts.forget(b"a");
+        attempts.begin(b"a");
+        assert_eq!(attempts.temporary(b"a"), 1);
     }
 
     #[test]

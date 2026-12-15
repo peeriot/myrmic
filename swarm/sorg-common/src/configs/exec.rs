@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use cell_protocol::DEFAULT_MAX_DELIVERY_ATTEMPTS;
+use cell_protocol::{AttemptLimits, DEFAULT_MAX_DELIVERY_ATTEMPTS, DEFAULT_MAX_TEMPORARY_ATTEMPTS};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -49,6 +49,7 @@ pub struct Config {
     mailbox_poll_interval_ms: Option<u64>,
     mailbox_batch_size: Option<usize>,
     max_delivery_attempts: Option<u32>,
+    max_temporary_attempts: Option<u32>,
     event_buffer_size: Option<usize>,
     tags: Vec<CapabilityTag>,
 }
@@ -66,6 +67,7 @@ impl Default for Config {
             mailbox_poll_interval_ms: Some(millis(DEFAULT_MAILBOX_POLL_INTERVAL)),
             mailbox_batch_size: Some(DEFAULT_MAILBOX_BATCH_SIZE),
             max_delivery_attempts: Some(DEFAULT_MAX_DELIVERY_ATTEMPTS),
+            max_temporary_attempts: None,
             event_buffer_size: Some(DEFAULT_EVENT_BUFFER_SIZE),
             tags: vec![],
         }
@@ -159,6 +161,12 @@ impl Config {
         self
     }
 
+    /// Sets how often a message may fail temporarily, as on a conflict (`0` = unlimited).
+    pub fn set_max_temporary_attempts(&mut self, attempts: u32) -> &mut Self {
+        self.max_temporary_attempts = Some(attempts);
+        self
+    }
+
     pub fn set_event_buffer_size(&mut self, size: usize) -> &mut Self {
         self.event_buffer_size = Some(size);
         self
@@ -231,6 +239,24 @@ impl Config {
     pub fn max_delivery_attempts(&self) -> u32 {
         self.max_delivery_attempts
             .unwrap_or(DEFAULT_MAX_DELIVERY_ATTEMPTS)
+    }
+
+    /// Both retry bounds.
+    ///
+    /// Unset, the temporary one is [`DEFAULT_MAX_TEMPORARY_ATTEMPTS`], or unlimited when the
+    /// delivery bound is.
+    #[must_use]
+    pub fn attempt_limits(&self) -> AttemptLimits {
+        AttemptLimits {
+            delivery: self.max_delivery_attempts(),
+            temporary: self.max_temporary_attempts.unwrap_or(
+                if self.max_delivery_attempts() == 0 {
+                    0
+                } else {
+                    DEFAULT_MAX_TEMPORARY_ATTEMPTS
+                },
+            ),
+        }
     }
 
     #[must_use]
@@ -387,5 +413,26 @@ mod tests {
         assert_eq!(unlimited.max_delivery_attempts(), 0);
         assert_eq!(five.max_delivery_attempts(), 5);
         Ok(())
+    }
+
+    #[test]
+    fn temporary_attempts_default_and_follow_an_unlimited_delivery_bound() -> serde_json::Result<()>
+    {
+        assert_eq!(limits_of(json!({}))?, (3, 100));
+        assert_eq!(limits_of(json!({ "max_temporary_attempts": 7 }))?, (3, 7));
+        assert_eq!(limits_of(json!({ "max_delivery_attempts": 0 }))?, (0, 0));
+        assert_eq!(
+            limits_of(json!({ "max_delivery_attempts": 0, "max_temporary_attempts": 7 }))?,
+            (0, 7)
+        );
+
+        Ok(())
+    }
+
+    /// The delivery and the temporary bound of the config `value`.
+    fn limits_of(value: serde_json::Value) -> serde_json::Result<(u32, u32)> {
+        let limits = serde_json::from_value::<Config>(value)?.attempt_limits();
+
+        Ok((limits.delivery, limits.temporary))
     }
 }
