@@ -20,6 +20,25 @@ Once you submit your contribution, the Myrmic maintainers will review the change
 
 If you have questions or need help, leave a comment on your PR.
 
+## Keeping the Docs in Step with the Code
+A pull request that changes what a user can see or do also updates the pages that describe it, including removing what no longer exists.
+
+Each reference page lists the source files it documents in a `covers:` block at the top of the file. When your pull request changes one of those files, the **Docs** check fails until every page that covers it changes too. If a page needs no change, say why in the pull request description, one line per page:
+
+```text
+Docs: no change doc/chapters/10_reference/02_myrmic-cli/04_runtimes/01_start.md (only help text changed)
+```
+
+If the whole change has no user-visible effect, one line covers it:
+
+```text
+Docs: none (internal refactor of the retry helper, no behavior change)
+```
+
+Before you submit, run `doc/tools/docs-check` on your branch. With Claude Code, ask it to use the `docs-in-step` skill: it finds the affected pages, drafts the changes, and has them proofread.
+
+When you mark a pull request ready for review and docs are missing, a docs agent comments once with proposed changes as a patch. Apply what you agree with; comment `/docs` to run it again. A reviewer still checks every doc change.
+
 ## Style Guide
 This section summarizes the writing guidelines used across the Myrmic docs for contributors who are new to technical writing.
 

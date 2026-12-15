@@ -22,3 +22,15 @@ Add `hil` (in `labels`) when the pull request changes code that ends up on the d
 Documentation-only changes (`*.md`, `doc/`) under these paths do not need it. Host-only code elsewhere under `swarm/` - the database, sorg, the gateway - does not need it either, even though the `myrmic` and `swarm` binaries the suite runs are built from it.
 
 The label is independent of the verdict: add it whether you approve or escalate, and say in the summary that the hardware tests were requested. Never ask for it to be removed; a human does that.
+
+## Docs in step
+
+Book pages under `doc/chapters/` list the source files they document in a `covers:` block, and the Docs check fails when covered code changes without its page. The check cannot judge whether a doc change is right, so review every pull request that changes code a user can notice, or any page under `doc/chapters/`, against `.claude/skills/docs-in-step/references/review-checklist.md`. In short:
+
+- A user-visible change (a command, flag, default, limit, message, output, configuration key, or behaviour) updates the pages that describe it, or the description says `Docs: none (<reason>)` and the reason matches the diff.
+- Anything the change removes or renames is gone from every page, including examples, tutorials, and the CLI index.
+- Each doc change follows from the code change; wording changed for style alone belongs in another pull request.
+- New defaults, limits, aliases, and behaviour match the code, and the code names a page adds exist.
+- The new text is as plain and short as the human-written text around it.
+
+Escalate when a user-visible change has no doc change and no credible `Docs: none` reason, or when a page states behaviour the code does not have. Wording and length alone are not a reason to escalate; note them in the summary. Say in the summary which pages changed and whether they match the code.

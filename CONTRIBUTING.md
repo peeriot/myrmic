@@ -172,6 +172,8 @@ Documentation is a great entry point. Docs sources live under [`doc/chapters/`](
 - Use `TBD` when something is unknown rather than guessing.
 - Make sure any code examples are formatted and actually work.
 
+A pull request that changes user-visible behavior updates the pages that describe it in the same pull request, or says why not with a `Docs: none (<reason>)` line in its description. Run `doc/tools/docs-check` before you submit; the [Contributing](doc/chapters/14_contribution.md#keeping-the-docs-in-step-with-the-code) chapter explains the checks and the docs agent.
+
 ## License of Contributions
 
 The Myrmic platform code is dual-licensed: the open platform under `GPL-2.0-only` together with the `Myrmic Exception`, and Peeriot GmbH additionally licenses Myrmic commercially. To maintain this licensing model, Peeriot GmbH must be able to use and offer contributed code under both open source and commercial license terms.
