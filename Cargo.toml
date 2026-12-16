@@ -230,6 +230,8 @@ publish = false
 [profile.release]
 lto = "thin"
 
+# Firmware size overrides. Keep in sync with the firmware templates in
+# `swarm/myrmic-cli/templates/firmware/` and `firmware-pipeline/`.
 [profile.release.package.modem-esp32]
 opt-level = "s"
 codegen-units = 1
