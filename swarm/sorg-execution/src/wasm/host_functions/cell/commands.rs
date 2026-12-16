@@ -1,6 +1,7 @@
 use crate::tri;
 use crate::wasm::cell::state::CellState;
 use crate::wasm::host_functions::decode;
+use cell_protocol::CellCommandError;
 use myrmic_common::cells::CommandRequest;
 use myrmic_common::types::error::{GENERIC_ERROR, SUCCESS};
 use sorg_common::{OutgoingMessage, ensure_placement_exists};
@@ -12,18 +13,29 @@ pub(crate) async fn send_command(
     buffer_ptr: u32,
     length: u32,
 ) -> i32 {
-    let req = tri!(decode(
+    let req: CommandRequest = tri!(decode(
         &mut caller,
         buffer_ptr,
         length,
         "send command request"
     ));
 
+    // The `__sys` command space is host-emitted only; a cell must not be
+    // able to spoof system notifications like cell_lost.
+    if req
+        .command
+        .as_ref()
+        .starts_with(myrmic_common::cells::SYS_COMMAND_PREFIX)
+    {
+        error!("reserved system command name");
+        return GENERIC_ERROR;
+    }
+
     match send_command_impl(&mut caller, req).await {
         Ok(()) => SUCCESS,
         Err(err) => {
             error!("{err}");
-            GENERIC_ERROR
+            err.into()
         }
     }
 }
@@ -31,16 +43,7 @@ pub(crate) async fn send_command(
 pub(super) async fn send_command_impl(
     caller: &mut Caller<'_, CellState>,
     request: CommandRequest,
-) -> Result<(), &'static str> {
-    // The `__sys` command space is host-emitted only; a cell must not be
-    // able to spoof system notifications like cell_lost.
-    if request
-        .command
-        .as_ref()
-        .starts_with(myrmic_common::cells::SYS_COMMAND_PREFIX)
-    {
-        return Err("reserved system command name");
-    }
+) -> Result<(), CellCommandError> {
     let sri = request.sri;
     let self_sri = *caller.data().sri();
     let session = caller.data().session().clone();
@@ -68,14 +71,17 @@ pub(super) async fn send_command_impl(
 
     tracing::debug!("sending command to {}", sri);
 
-    let mut msg = OutgoingMessage::command(&sri, &request.command, request.payload)
-        .map_err(|_| "failed to build outgoing message")?;
+    let mut msg =
+        OutgoingMessage::command(&sri, &request.command, request.payload).map_err(|e| {
+            error!("failed to build outgoing message to {sri}: {e}");
+            CellCommandError::Internal
+        })?;
     caller.data().decorate_outgoing(&mut msg);
 
     msg.defer_into(caller.data_mut().application())
         .map_err(|e| {
             error!("cell-to-cell ff command to {sri} failed: {e}");
-            "failed to send command"
+            CellCommandError::Internal
         })?;
 
     Ok(())
