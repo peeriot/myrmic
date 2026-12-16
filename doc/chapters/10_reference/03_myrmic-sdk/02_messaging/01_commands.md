@@ -60,6 +60,8 @@ Everything a command handler does commits atomically when it completes, includin
 
 Sending fails when the command name is invalid, when the payload cannot be encoded, when no cell exists at that identity, or when the runtime rejects the request.
 
+The error text names the cause. When no cell exists at that identity, it is `Target cell not present`; a failure inside the runtime is `Internal error`.
+
 A command name may contain only ASCII letters, digits, and underscores, and may not be empty or contain whitespace.
 
 ## API documentation
