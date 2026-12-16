@@ -121,6 +121,12 @@ pub trait Dispatch {
 
     /// Append a re-declare message for every registered subscriber/queryable to `out`.
     fn collect_redeclares(&self, out: &mut Vec<NetworkMessage>);
+
+    /// Whether a registered subscriber/queryable is re-declared with `redeclare`.
+    ///
+    /// The message carries the declaration id, so a consumer that claimed the slot since then does
+    /// not count.
+    fn is_declared(&self, redeclare: &NetworkMessage) -> bool;
 }
 
 /// A statically sized pool of consumer slots backing the [`Dispatch`] routing.
@@ -280,6 +286,22 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
                 }
             }
         });
+    }
+
+    fn is_declared(&self, redeclare: &NetworkMessage) -> bool {
+        self.routes.lock(|routes| {
+            routes.borrow().iter().flatten().any(|slot| match slot {
+                Route::Subscriber {
+                    redeclare: declared,
+                    ..
+                }
+                | Route::Queryable {
+                    redeclare: declared,
+                    ..
+                } => declared == redeclare,
+                Route::Get { .. } => false,
+            })
+        })
     }
 }
 
