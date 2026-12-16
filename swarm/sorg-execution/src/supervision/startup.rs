@@ -60,8 +60,12 @@ pub(crate) async fn sweep_previous_incarnation(session: &Session, my_exec: Runti
     for (sri, gen_id) in remnants {
         // Report first: a failed report leaves the rows for the verify-pass
         // sweep to retry, and once they are gone the death cannot be derived.
-        let instance_gen = match instance_registry::get_instance(session, &sri).await {
-            Ok(Some(instance)) => {
+        let reported_instance = match instance_registry::get_instance(session, &sri).await {
+            // The remnant's own instance, or, when the remnant's deploy never
+            // registered (a restart whose init didn't finish), the row of the
+            // incarnation before it: the cell died here either way, and the
+            // report is what makes the orchestrator restart a root.
+            Ok(Some(instance)) if instance.gen_id <= gen_id => {
                 let report = report_cell_death(
                     session,
                     sri,
@@ -78,7 +82,11 @@ pub(crate) async fn sweep_previous_incarnation(session: &Session, my_exec: Runti
                 }
                 Some(instance.gen_id)
             }
-            Ok(None) => None,
+            // No incarnation of the cell ever registered, or the instance row
+            // read is a newer deploy's, one that took the cell over and runs
+            // elsewhere (the placement read before didn't see it yet): either
+            // way, no death to report and no row to remove.
+            Ok(Some(_) | None) => None,
             Err(err) => {
                 warn!("startup sweep: instance read for '{sri}' failed: {err}");
                 continue;
@@ -90,7 +98,7 @@ pub(crate) async fn sweep_previous_incarnation(session: &Session, my_exec: Runti
         }
         // Tolerant removal: undeploy or a concurrent pass may have already
         // removed the instance row, and an absent row means the work is done.
-        if let Some(instance_gen) = instance_gen
+        if let Some(instance_gen) = reported_instance
             && let Err(err) = instance_registry::remove_instance(session, &sri, instance_gen).await
         {
             debug!("startup sweep: removing instance row '{sri}': {err}");

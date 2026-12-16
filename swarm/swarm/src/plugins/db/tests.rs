@@ -11,6 +11,7 @@ use db_client::application::Application;
 use db_client::v1::Client;
 use db_commons::models::events::TableEvent;
 use db_commons::models::{self, Scope, Subject};
+use test_framework::{wait_for_value, wait_until};
 
 mod handoff_timing;
 mod partition;
@@ -421,24 +422,15 @@ async fn locate_eventually(
     replica: &db_client::replica_v1::Client,
     scope: &Scope,
     min_version: Option<models::Version>,
-) -> Vec<db_client::replica_v1::Located> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-
-    loop {
+) -> anyhow::Result<Vec<db_client::replica_v1::Located>> {
+    let holders = wait_for_value! { what: "a replicating holder to answer";
         let holders = replica
             .locate(scope, min_version)
             .await
-            .expect("locate failed");
-        if !holders.is_empty() {
-            return holders;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "no replicating holder answered within 10s"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+            .map_err(|err| anyhow::anyhow!("locate failed: {err}"))?;
+        (!holders.is_empty()).then_some(holders)
+    }?;
+    Ok(holders)
 }
 
 async fn commit_and_await_version(
@@ -468,7 +460,7 @@ async fn commit_and_await_version(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn locate_finds_a_replicating_holder_at_version() {
+async fn locate_finds_a_replicating_holder_at_version() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node().await;
     let client = Client::new(&session);
 
@@ -488,7 +480,7 @@ async fn locate_finds_a_replicating_holder_at_version() {
         .expect("unable to create replica client");
 
     // At the head version, the sole replicating node answers.
-    let holders = locate_eventually(&replica, &scope(), Some(version)).await;
+    let holders = locate_eventually(&replica, &scope(), Some(version)).await?;
     assert_eq!(holders.len(), 1, "the replicating holder should answer");
     assert!(holders[0].head >= version);
 
@@ -501,10 +493,11 @@ async fn locate_finds_a_replicating_holder_at_version() {
         unreached.is_empty(),
         "no node should claim a version it has not reached"
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn locate_hears_a_replica_holding_no_data() {
+async fn locate_hears_a_replica_holding_no_data() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node().await;
     let client = Client::new(&session);
 
@@ -516,13 +509,14 @@ async fn locate_hears_a_replica_holding_no_data() {
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
 
-    let holders = locate_eventually(&replica, &scope(), None).await;
+    let holders = locate_eventually(&replica, &scope(), None).await?;
     assert_eq!(holders.len(), 1, "the empty replica should answer");
     assert_eq!(holders[0].head, 0, "an empty replica has no head yet");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tx_begin_resumes_from_an_event_version() {
+async fn tx_begin_resumes_from_an_event_version() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node().await;
     let client = Client::new(&session);
 
@@ -547,7 +541,7 @@ async fn tx_begin_resumes_from_an_event_version() {
     // routed_at below deterministically finds it.
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
-    locate_eventually(&replica, &scope(), Some(version)).await;
+    locate_eventually(&replica, &scope(), Some(version)).await?;
 
     // A replicating node holds the scope at the version, so the resumed tx begins.
     let resumed = client
@@ -561,6 +555,7 @@ async fn tx_begin_resumes_from_an_event_version() {
         .await
         .expect("send failed")
         .expect("rollback failed");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -601,7 +596,7 @@ async fn tx_begin_rejects_a_version_no_node_has_reached() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_routed_fallback_makes_the_scope_locatable() {
+async fn a_routed_fallback_makes_the_scope_locatable() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node().await;
     let client = Client::new(&session);
 
@@ -622,17 +617,18 @@ async fn a_routed_fallback_makes_the_scope_locatable() {
     // answers locate — no durable promotion on a single miss.
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
-    let holders = locate_eventually(&replica, &scope(), None).await;
+    let holders = locate_eventually(&replica, &scope(), None).await?;
     assert!(
         matches!(holders[0].state, models::locate::HolderState::Draining),
         "a fallback sink answers locate as draining, so writes prefer real replicas",
     );
+    Ok(())
 }
 
 /// Escalates an uncovered fallback: a routed write begins (and rolls back) on
 /// a node nothing replicates the scope on, then the provisional offloader
 /// promotes itself once the (shortened) escalation window lapses.
-async fn escalate(session: &zenoh::Session, client: &Client) {
+async fn escalate(session: &zenoh::Session, client: &Client) -> anyhow::Result<()> {
     let tx = client
         .send(models::tx_begin::Request::routed(scope()))
         .await
@@ -647,22 +643,15 @@ async fn escalate(session: &zenoh::Session, client: &Client) {
 
     let key = custody_key(session, &scope());
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if read_custody_row(client, &key).await.is_some() {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "an uncovered offloader must escalate to a custody-backed replica",
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    anyhow::ensure!(
+        wait_until! { read_custody_row(client, &key).await.is_some() },
+        "an uncovered offloader must escalate to a custody-backed replica",
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_uncovered_fallback_escalates_to_a_custody_row() {
+async fn an_uncovered_fallback_escalates_to_a_custody_row() -> anyhow::Result<()> {
     // A short escalation window so the uncovered offloader promotes itself
     // within the test rather than after the production default.
     let (session, _drop_tx) = start_node_with_escalation(Duration::from_millis(300)).await;
@@ -670,7 +659,7 @@ async fn an_uncovered_fallback_escalates_to_a_custody_row() {
 
     // Nothing replicates the scope, so the routed begin falls back here, is
     // held as a provisional offloader, and escalates into a custody row.
-    escalate(&session, &client).await;
+    escalate(&session, &client).await?;
 
     // Intent stays human-only: promotion must not touch the configured sets.
     let entry_key = ReplicaSelector::Subject(Subject::Scope(scope())).to_string();
@@ -682,19 +671,20 @@ async fn an_uncovered_fallback_escalates_to_a_custody_row() {
     // The promoted node is a full replica in every functional sense.
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
-    let holders = locate_eventually(&replica, &scope(), None).await;
+    let holders = locate_eventually(&replica, &scope(), None).await?;
     assert!(
         matches!(holders[0].state, models::locate::HolderState::Replica),
         "a promoted custodian answers locate as a replica",
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pinned_custodian_deletes_its_own_row() {
+async fn a_pinned_custodian_deletes_its_own_row() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node_with_escalation(Duration::from_millis(300)).await;
     let client = Client::new(&session);
 
-    escalate(&session, &client).await;
+    escalate(&session, &client).await?;
 
     // A human pins the scope to this node: the provisional sees itself
     // configured and converts, deleting its own custody row. Replication
@@ -702,26 +692,19 @@ async fn a_pinned_custodian_deletes_its_own_row() {
     replicate(&client, &session, Subject::Scope(scope())).await;
 
     let key = custody_key(&session, &scope());
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if read_custody_row(&client, &key).await.is_none() {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a pinned custodian must delete its own custody row",
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! { read_custody_row(&client, &key).await.is_none() },
+        "a pinned custodian must delete its own custody row",
+    );
 
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
-    let holders = locate_eventually(&replica, &scope(), None).await;
+    let holders = locate_eventually(&replica, &scope(), None).await?;
     assert!(
         matches!(holders[0].state, models::locate::HolderState::Replica),
         "the converted node keeps replicating under the configured entry",
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -846,7 +829,7 @@ async fn a_commit_to_an_unreplicated_scope_starts_offloading() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn dropping_replication_stops_locate_and_starts_offloading() {
+async fn dropping_replication_stops_locate_and_starts_offloading() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node().await;
     let client = Client::new(&session);
 
@@ -864,7 +847,7 @@ async fn dropping_replication_stops_locate_and_starts_offloading() {
     // stray drain of its own, still running when the replica is dropped.
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
-    locate_eventually(&replica, &scope(), None).await;
+    locate_eventually(&replica, &scope(), None).await?;
 
     commit_and_await_version(&client, &events_rx).await;
 
@@ -919,21 +902,15 @@ async fn dropping_replication_stops_locate_and_starts_offloading() {
 
     // The replicator winds down, but the full copy stays findable as a drain
     // until a successor holds it — never as a replica, so writes pass it by.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let holders = replica.locate(&scope(), None).await.expect("locate failed");
-        if let [holder] = holders.as_slice()
-            && matches!(holder.state, models::locate::HolderState::Draining)
-        {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a dropped replica must answer locate as a drain, not a replica"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! {
+            matches!(
+                replica.locate(&scope(), None).await.expect("locate failed").as_slice(),
+                [holder] if matches!(holder.state, models::locate::HolderState::Draining)
+            )
+        },
+        "a dropped replica must answer locate as a drain, not a replica"
+    );
 
     // The data it still holds is offered up for the remaining replicas to
     // pull. A stopped replicator can have at most one announce in flight, so
@@ -950,13 +927,14 @@ async fn dropping_replication_stops_locate_and_starts_offloading() {
             announces += 1;
         }
     }
+    Ok(())
 }
 
 /// Rows committed before a node replicates their scope start a hidden drain,
 /// which only stands down on its next tick. A replica dropped inside that
 /// window must still leave its full copy findable.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_replica_dropped_beside_a_leftover_hidden_drain_stays_findable() {
+async fn a_replica_dropped_beside_a_leftover_hidden_drain_stays_findable() -> anyhow::Result<()> {
     let (session, _drop_tx) = start_node().await;
     let client = Client::new(&session);
 
@@ -975,7 +953,7 @@ async fn a_replica_dropped_beside_a_leftover_hidden_drain_stays_findable() {
     replicate(&client, &session, Subject::Scope(scope())).await;
     let replica = db_client::replica_v1::Client::new(&session, &Subject::Scope(scope()))
         .expect("unable to create replica client");
-    locate_eventually(&replica, &scope(), None).await;
+    locate_eventually(&replica, &scope(), None).await?;
 
     // Dropped straight away, while the stray drain is likely still running.
     let selector = ReplicaSelector::Subject(Subject::Scope(scope()));
@@ -1005,21 +983,16 @@ async fn a_replica_dropped_beside_a_leftover_hidden_drain_stays_findable() {
         .expect("send failed")
         .expect("commit failed");
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let holders = replica.locate(&scope(), None).await.expect("locate failed");
-        if let [holder] = holders.as_slice()
-            && matches!(holder.state, models::locate::HolderState::Draining)
-        {
-            break;
-        }
-
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the dropped replica's copy must stay findable as a drain"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! { timeout: 5 s;
+            matches!(
+                replica.locate(&scope(), None).await.expect("locate failed").as_slice(),
+                [holder] if matches!(holder.state, models::locate::HolderState::Draining)
+            )
+        },
+        "the dropped replica's copy must stay findable as a drain"
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1683,7 +1656,7 @@ async fn vouches_for(session: &zenoh::Session, scope: &Scope, peer: models::Node
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_departed_peer_stops_being_vouched_for_within_seconds() {
+async fn a_departed_peer_stops_being_vouched_for_within_seconds() -> anyhow::Result<()> {
     let ((session_a, _drop_a), (session_b, drop_b)) = start_connected_pair().await;
     let b = node_id(&session_b);
 
@@ -1704,14 +1677,10 @@ async fn a_departed_peer_stops_being_vouched_for_within_seconds() {
         .expect("send failed")
         .expect("commit failed");
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !vouches_for(&session_a, &scope, b).await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a never vouched for b within 30s"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! { timeout: 30 s; vouches_for(&session_a, &scope, b).await },
+        "a never vouched for b within 30s"
+    );
 
     // `b` leaves the way a stopped runtime does: plugin torn down, session
     // closed.
@@ -1723,14 +1692,11 @@ async fn a_departed_peer_stops_being_vouched_for_within_seconds() {
 
     // Well within PEER_TTL (42 s): until `a` stops vouching, every locate for
     // a scope whose draw `b` won routes at a node that no longer answers.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while vouches_for(&session_a, &scope, b).await {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "a still vouched for the departed b after 5s"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! { timeout: 5 s; !vouches_for(&session_a, &scope, b).await },
+        "a still vouched for the departed b after 5s"
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

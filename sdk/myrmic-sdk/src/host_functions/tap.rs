@@ -40,6 +40,7 @@ mod c_functions {
         /// - bytes written (`> 0`) on success
         /// - `0` if no value has been stored yet
         /// - [`crate::EINVAL`] if the supplied buffer is too small for the serialized value
+        /// - `EFAULT` if a buffer range lies outside the cell's memory or its length is negative
         /// - negative on error (wrong slot kind, invalid handle, timestamp buffer too small, …)
         pub(super) fn tap_read_retained(
             handle: c_int,
@@ -60,6 +61,7 @@ mod c_functions {
         /// - bytes written (`> 0`) on success
         /// - `0` if the event queue is empty
         /// - [`crate::EINVAL`] if the supplied buffer is too small for the serialized event
+        /// - `EFAULT` if the buffer range lies outside the cell's memory or its length is negative
         /// - negative on error (wrong slot kind, invalid handle, …)
         pub(super) fn tap_take_event(handle: c_int, buf: *mut u8, buf_len: c_int) -> c_int;
 
@@ -241,7 +243,7 @@ impl Tap {
         &self,
     ) -> ApiResult<Option<(u64, T)>> {
         self.check_type::<T>()?;
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; TYPED_SCRATCH_LEN];
         match self.read_retained(&mut buf)? {
             None => Ok(None),
             Some((n, ts)) => {
@@ -283,13 +285,21 @@ impl Tap {
         &self,
     ) -> ApiResult<Option<T>> {
         self.check_type::<T>()?;
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; TYPED_SCRATCH_LEN];
         match self.take_event(&mut buf)? {
             None => Ok(None),
             Some(n) => Ok(Some(decode_strict::<T>(&buf[..n])?)),
         }
     }
 }
+
+/// Size of the scratch buffer behind the typed reads.
+const TYPED_SCRATCH_LEN: usize = 64;
+
+const _: () = assert!(
+    crate::signal_layer::HealthEvent::MAX_ENCODED_LEN <= TYPED_SCRATCH_LEN,
+    "a health event with the longest source id must fit a typed read"
+);
 
 /// Postcard decode that refuses trailing bytes: a payload with a remainder
 /// was produced for a different type whose prefix happened to parse.

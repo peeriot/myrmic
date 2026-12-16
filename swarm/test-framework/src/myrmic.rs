@@ -39,7 +39,8 @@ use crate::{
     myrmic::cell::{CellSpec, DeployedApp, DeployedCell, TargetTempDir},
     overlay,
     swarm::rt,
-    wait::{DEFAULT_TIMEOUT, Timeout, wait_for},
+    wait::Timeout,
+    wait_for_value,
 };
 
 pub mod backend;
@@ -138,13 +139,15 @@ where
     /// A new runtime of this shim, not started yet. It is a new member of the shim's overlay and
     /// attaches the same way as the shim. Start it with [`rt::Stopped::start`].
     pub fn runtime(&self) -> StoppedRt<B> {
+        let mut telemetry = swarm_telemetry::TelemetryConfig::default();
+        telemetry.logs.env_filter = Some(crate::MYRMIC_LOG_FILTER.to_owned());
         StoppedRt {
             myrmic: self.clone(),
             ovl_member: self.attachment.add_member(self.backend.get_host_id()),
             tags: vec![],
             name: uuid::Uuid::new_v4().to_string(),
             persistent: false,
-            telemetry: swarm_telemetry::TelemetryConfig::default(),
+            telemetry,
             execution: sorg_common::ExecConfig::default(),
             orchestration: swarm::OrchestrationConfig::default(),
             replication_delay: None,
@@ -323,14 +326,11 @@ where
         } else {
             format!("SRI `{sri}` to leave `cells status`")
         };
-        // a failing `cells status` ends the wait with its error
-        wait_for(DEFAULT_TIMEOUT, &waited_for, || async {
-            match self.is_sri_deployed(sri).await {
-                Ok(is_deployed) => (is_deployed == deployed).then_some(Ok(())),
-                Err(err) => Some(Err(err)),
-            }
-        })
-        .await?
+        wait_for_value! { what: waited_for;
+            // a failing `cells status` ends the wait with its error
+            (self.is_sri_deployed(sri).await? == deployed).then_some(())
+        }?;
+        Ok(())
     }
 }
 
@@ -338,8 +338,10 @@ where
 /// unless the shim sets another timeout ([`Myrmic::timeout`]). The CLI's own default, 500 ms, is
 /// too short for a swarm across a VPN: a fresh session plus a reply through a router at about 30 ms
 /// round trip don't always fit in it. A runtime that answers sooner ends the wait sooner, so a fast
-/// swarm loses nothing.
-pub const DEFAULT_CLI_TIMEOUT: Duration = Duration::from_secs(5);
+/// swarm loses nothing. It matches the sorg client's own default (15 s): the orchestration ends a
+/// deploy shortly before the requester's timeout, and a debug build can need a few seconds to
+/// deploy an app.
+pub const DEFAULT_CLI_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `timeout` as the value of the CLI's `--timeout`
 fn timeout_arg(timeout: Duration) -> String {
@@ -472,8 +474,9 @@ where
     }
 
     /// How the runtime exports its telemetry (logs, metrics, traces): where to, how often, how
-    /// much; defaults to the runtime's own defaults. Its log directory, rotation and format are
-    /// replaced at the start: the runtime logs JSON into a file of this handle's
+    /// much; defaults to the runtime's own defaults, but logging with [`crate::MYRMIC_LOG_FILTER`].
+    /// A config without a log filter logs with the CLI's default. Its log directory, rotation and
+    /// format are replaced at the start: the runtime logs JSON into a file of this handle's
     /// ([`Self::get_log`]).
     pub fn telemetry(mut self, telemetry: swarm_telemetry::TelemetryConfig) -> Self {
         self.telemetry = telemetry;
@@ -536,7 +539,7 @@ where
     async fn start(self) -> Result<RunningRt<B>, Error> {
         let log_dir = self
             .log_dir
-            .get_or_init(|| TargetTempDir::create(&self.myrmic, "myrmic-runtime-logs"))
+            .get_or_init(|| log::create_dir(&self.myrmic, &self.name))
             .await;
         // one file, so that every run logs into it and it has a name known in advance, with one
         // JSON object per line, so that a test reads the fields without parsing text
@@ -590,7 +593,8 @@ where
                 self.name, output.stderr
             );
         };
-        // a CLI runtime is a zenoh peer
+        // A CLI runtime is a zenoh router, but it connects to what it scouts like a peer does, so
+        // the overlay links it like a peer.
         let ovl_up = self.ovl_member.come_up(zenoh::config::WhatAmI::Peer);
         Ok(RunningRt {
             delete_guard: DeleteGuard {

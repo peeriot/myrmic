@@ -12,3 +12,9 @@ rustflags = [
 
 [alias]
 citest = "nextest run"
+
+[env]
+# Build AWS-LC from source and link it statically, even where the build host has it installed:
+# aws-lc-sys links an installed one dynamically otherwise, and the binaries the test framework
+# copies into its containers then need that exact version there.
+AWS_LC_SYS_USE_SYSTEM = "0"

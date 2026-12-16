@@ -76,10 +76,10 @@ Left in place:
 
 Afterwards, what happens to the invocation depends on what it was:
 
-- **a command** - delivered again, so a command handler has to be idempotent
-- **an event** - not delivered again, so the event is lost
+- **a command** - delivered again, up to `max_delivery_attempts` in all (see [Runtime configuration](../01_configuration/01_runtime-configuration.md#execution)), then moved to the cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md); a command handler has to be idempotent
+- **an event** - delivered again while the cell keeps running, up to `max_delivery_attempts` in all, then moved to the dead letters
 - **a scheduled invocation** - lost, and the schedule keeps running
-- **a monitor notification** - delivered again
+- **a monitor notification** - delivered again, like a command
 - **initialization** - the deployment fails with that error message, and the cell does not start
 
 ### Trap or panic
@@ -95,10 +95,10 @@ What happens to the cell depends on how it was deployed:
 
 What happens to the invocation depends on what it was:
 
-- **a command** - it stays in the mailbox and is delivered to the next incarnation at the same identity: the restarted root, a redeployed cell, or a child spawned again under the same name. A root with `never` and a spawned cell are not restarted, so the command waits for whatever is deployed there next. A command that crashes the cell every time is delivered again on every restart until the crash-loop bound gives up on the cell; there is no other limit yet.
-- **an event** - not delivered again, so the event is lost. A restarted cell reads only events published after it started, so events published while it was down are lost too.
+- **a command** - it stays in the mailbox and is delivered to the next incarnation at the same identity: the restarted root, a redeployed cell, or a child spawned again under the same name. A root with `never` and a spawned cell are not restarted, so the command waits for whatever is deployed there next. Each crash counts as a failed delivery attempt: after `max_delivery_attempts` (see [Runtime configuration](../01_configuration/01_runtime-configuration.md#execution)) the command is moved to the cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md) instead of being delivered again.
+- **an event** - not delivered again: on an OS Node it is moved to the cell's dead letters. A restarted cell reads only events published after it started, so events published while it was down are lost too.
 - **a scheduled invocation** - lost. Timers do not survive the crash; arm them again in the initialization handler.
-- **a monitor notification** - delivered again, like a command. A trap in the monitor handler crashes the parent as well.
+- **a monitor notification** - delivered again and dead-lettered after its attempts, like a command. A trap in the monitor handler crashes the parent as well.
 - **initialization** - the deployment fails, as for a returned error, and the cell does not start.
 
 ## API documentation

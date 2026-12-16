@@ -11,18 +11,22 @@
 //!    0      success but empty / no data
 //!   ESTALE  the handle cannot serve the request — stale/never-issued handle or
 //!           IPC down; the cell should re-resolve (`ApiError::Unavailable`)
-//!   -1      not found (`resolve`) or out of range (`list_entry`, where the client
+//!   -1      name not found, too long or not UTF-8 (`resolve`), or out of range (`list_entry`, where the client
 //!           cannot distinguish out-of-range from IPC-down)
+//!   EFAULT  a buffer or out-pointer range lies outside guest memory, or a buffer
+//!           length is negative (`ApiError::InvalidAddress`)
 //!   EINVAL  a non-null scalar out-pointer (`ts_out` / `out_kind`) has a declared length
 //!           smaller than the value it must hold
 
 use std::future::Future;
 use std::sync::Arc;
 
-use myrmic_common::types::error::{EINVAL, ESTALE};
+use myrmic_common::types::error::{EFAULT, EINVAL, ESTALE};
 use wasmtime::{Caller, Linker};
 
 use crate::Result;
+
+use super::{guest_slice, guest_slice_mut};
 
 /// Register the six tap host functions on `linker` using the shared `tap_client`.
 ///
@@ -42,8 +46,8 @@ pub fn link_tap_functions<S: Send + 'static>(
     tap_client: Arc<signal_layer_ipc::TapClient>,
 ) -> Result<()> {
     // ── tap_resolve(name_ptr: i32, name_len: i32) -> i32 ─────────────────────
-    // Returns a virtual handle ≥ 1 on success, or -1 if the name is too long /
-    // not found / IPC down.
+    // Returns a virtual handle >= 1 on success, -1 if the name is too long /
+    // not UTF-8 / not found / IPC down, EFAULT if the name range is OOB.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -56,14 +60,18 @@ pub fn link_tap_functions<S: Send + 'static>(
                     // to allocate host memory or to build a request frame; the
                     // tap connection is shared by every cell, so an oversized
                     // frame would cost all of them their handles.
-                    if name_len < 0 || name_len as usize > signal_layer_ipc::MAX_RESOLVE_NAME_LEN {
+                    if name_len < 0 {
+                        return EFAULT;
+                    }
+                    if name_len as usize > signal_layer_ipc::MAX_RESOLVE_NAME_LEN {
                         return -1i32;
                     }
-                    let Some(name) =
-                        read_guest_str(&mut caller, name_ptr as usize, name_len as usize)
-                    else {
-                        return -1i32;
-                    };
+                    let name =
+                        match read_guest_str(&mut caller, name_ptr as usize, name_len as usize) {
+                            Ok(name) => name,
+                            Err(GuestStrError::OutOfBounds) => return EFAULT,
+                            Err(GuestStrError::InvalidUtf8) => return -1i32,
+                        };
                     match client.resolve(&name).await {
                         Some(vh) => vh as i32,
                         None => -1,
@@ -78,7 +86,7 @@ pub fn link_tap_functions<S: Send + 'static>(
     // non-null the little-endian u64 timestamp is written into ts_out_ptr[0..8], which
     // requires ts_out_len == 8 (any other length returns EINVAL without writing).
     // Returns bytes written > 0, 0 if empty, ESTALE if the handle is
-    // stale/never-issued or IPC is down, -1 for an OOB buffer argument.
+    // stale/never-issued or IPC is down, EFAULT for an OOB buffer argument.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -91,7 +99,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                     use signal_layer_ipc::ClientRead;
                     // Reject negative buf_len before any cast to usize.
                     if buf_len < 0 {
-                        return -1i32;
+                        return EFAULT;
                     }
                     let vh = handle as u32;
                     match client.read_retained(vh).await {
@@ -104,7 +112,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                                 && write_guest_bytes(&mut caller, buf_ptr as usize, &bytes[..n])
                                     .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             if ts_out_ptr != 0 {
                                 // The guest-declared range must hold the whole 8-byte
@@ -119,7 +127,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                                 if write_guest_i64(&mut caller, ts_out_ptr as usize, ts_i64)
                                     .is_err()
                                 {
-                                    return -1;
+                                    return EFAULT;
                                 }
                             }
                             n as i32
@@ -134,7 +142,7 @@ pub fn link_tap_functions<S: Send + 'static>(
 
     // ── tap_take_event(handle: i32, buf_ptr: i32, buf_len: i32) -> i32 ───────
     // Returns bytes written > 0, 0 if empty, ESTALE if the handle is
-    // stale/never-issued or IPC is down, -1 for an OOB buffer argument.
+    // stale/never-issued or IPC is down, EFAULT for an OOB buffer argument.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -146,7 +154,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                     use signal_layer_ipc::ClientRead;
                     // Reject negative buf_len before any cast to usize.
                     if buf_len < 0 {
-                        return -1i32;
+                        return EFAULT;
                     }
                     let vh = handle as u32;
                     match client.take_event(vh).await {
@@ -156,7 +164,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                                 && write_guest_bytes(&mut caller, buf_ptr as usize, &bytes[..n])
                                     .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             n as i32
                         }
@@ -169,14 +177,14 @@ pub fn link_tap_functions<S: Send + 'static>(
     }
 
     // ── tap_drain_batch(handle: i32, buf_ptr: i32, buf_len: i32) -> i32 ──────
-    // Batch taps are a stub in v1: 0 for any well-formed call, -1 for a
+    // Batch taps are a stub: 0 for any well-formed call, EFAULT for a
     // negative buf_len so length rejection is uniform across the tap ABI.
     {
         linker.func_wrap_async(
             "tap",
             "tap_drain_batch",
             move |_caller: Caller<'_, S>, (_handle, _buf_ptr, buf_len): (i32, i32, i32)| {
-                Box::new(async move { if buf_len < 0 { -1i32 } else { 0i32 } })
+                Box::new(async move { if buf_len < 0 { EFAULT } else { 0i32 } })
                     as Box<dyn Future<Output = i32> + Send>
             },
         )?;
@@ -207,7 +215,7 @@ pub fn link_tap_functions<S: Send + 'static>(
     // out_kind_ptr/out_kind_len are a WAMR `*~` pointer/length pair; the wire kind is
     // u8, widened to a little-endian i32 written into out_kind_ptr[0..4], which requires
     // out_kind_len == 4 (any other length returns EINVAL without writing).
-    // Returns bytes written, -1 if out of range, OOB, or IPC down.
+    // Returns bytes written, -1 if out of range or IPC down, EFAULT if OOB.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -225,7 +233,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                 Box::new(async move {
                     // Reject negative name_len before any cast to usize.
                     if name_len < 0 {
-                        return -1i32;
+                        return EFAULT;
                     }
                     match client.list_entry(index as u32).await {
                         Some((name, kind)) => {
@@ -236,7 +244,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                                 && write_guest_bytes(&mut caller, name_ptr as usize, &bytes[..n])
                                     .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             if out_kind_ptr != 0 {
                                 // The guest-declared range must hold the whole 4-byte
@@ -255,7 +263,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                                 )
                                 .is_err()
                                 {
-                                    return -1;
+                                    return EFAULT;
                                 }
                             }
                             n as i32
@@ -272,8 +280,8 @@ pub fn link_tap_functions<S: Send + 'static>(
 
     // ── tap_type_id(handle: i32, out_id_ptr: i32) -> i32 ─────────────────────
     // out_id_ptr is a guest *mut u32 (little-endian). Returns 0 on success,
-    // -1 for a stale/unknown handle, OOB pointer, or IPC down. Same ABI as the
-    // WAMR host (swarm#1315); the SDK calls it once at resolve time.
+    // -1 for a stale/unknown handle or IPC down, EFAULT for an OOB pointer.
+    // Same ABI as the WAMR host; the SDK calls it once at resolve time.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -299,7 +307,7 @@ pub fn link_tap_functions<S: Send + 'static>(
                             )
                             .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             0
                         }
@@ -315,20 +323,23 @@ pub fn link_tap_functions<S: Send + 'static>(
 
 // ── Guest-memory helpers (shared with the outlet host functions) ─────────────
 
-/// Read a UTF-8 string from guest linear memory.  Returns `None` if the range
-/// is out of bounds or the bytes are not valid UTF-8.
+/// Why a guest string could not be read.
+pub(super) enum GuestStrError {
+    /// The range lies outside guest memory.
+    OutOfBounds,
+    /// The bytes are not valid UTF-8.
+    InvalidUtf8,
+}
+
+/// Read a UTF-8 string from guest linear memory.
 pub(super) fn read_guest_str<S>(
     caller: &mut Caller<'_, S>,
     ptr: usize,
     len: usize,
-) -> Option<String> {
-    let memory = caller.get_export("memory")?.into_memory()?;
-    let data = memory.data(caller);
-    let end = ptr.checked_add(len)?;
-    if end > data.len() {
-        return None;
-    }
-    std::str::from_utf8(&data[ptr..end]).ok().map(str::to_owned)
+) -> Result<String, GuestStrError> {
+    let bytes = read_guest_bytes(caller, ptr, len).ok_or(GuestStrError::OutOfBounds)?;
+
+    String::from_utf8(bytes).map_err(|_| GuestStrError::InvalidUtf8)
 }
 
 /// Read raw bytes from guest linear memory.  Returns `None` if the range is
@@ -339,18 +350,14 @@ pub(super) fn read_guest_bytes<S>(
     len: usize,
 ) -> Option<Vec<u8>> {
     let memory = caller.get_export("memory")?.into_memory()?;
-    let data = memory.data(caller);
-    let end = ptr.checked_add(len)?;
-    if end > data.len() {
-        return None;
-    }
-    Some(data[ptr..end].to_vec())
+
+    guest_slice(memory.data(caller), ptr, len).map(<[u8]>::to_vec)
 }
 
 /// Write bytes into guest linear memory at `ptr`.
 ///
 /// Returns `Ok(())` on success or `Err(())` if the range `ptr..ptr+bytes.len()`
-/// is out of bounds — the caller must propagate this as -1 to the guest.
+/// is out of bounds - the caller must propagate this as EFAULT to the guest.
 /// Fail-closed: no partial write is performed on bounds failure.
 pub(super) fn write_guest_bytes<S>(
     caller: &mut Caller<'_, S>,
@@ -364,12 +371,10 @@ pub(super) fn write_guest_bytes<S>(
         .get_export("memory")
         .and_then(wasmtime::Extern::into_memory)
         .ok_or(())?;
-    let end = ptr.checked_add(bytes.len()).ok_or(())?;
-    let data = memory.data_mut(caller);
-    if end > data.len() {
-        return Err(());
-    }
-    data[ptr..end].copy_from_slice(bytes);
+    guest_slice_mut(memory.data_mut(caller), ptr, bytes.len())
+        .ok_or(())?
+        .copy_from_slice(bytes);
+
     Ok(())
 }
 

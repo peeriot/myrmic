@@ -1,21 +1,41 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use cell_protocol::Gen;
 use cell_protocol::{PlacementEntry, PlacementKind, RuntimeId, Sri};
 use sorg_common::{
     CellDeployment, CellFailure, CellFailureKind, DeployRequest, DeployResponse,
     DeployedCell as DeploymentResult, DeploymentError, FenceOutcome, PlacementClaimOutcome,
-    SorgPayload, bail, claim_placement, commit_placement, get_placement, list_placements,
+    SorgPayload, claim_placement, commit_placement, get_placement, list_placements,
     remove_placement, zenoh_err,
 };
+use tokio::time::Instant;
 use tracing::{debug, warn};
 use zenoh::query::Query;
 
 use crate::Result;
 use crate::event_loop::Runtime;
+use crate::event_loop::cells::get_request;
 
 use super::placement::PlacementRequest;
 use super::{cell_failure_kind, reply_deployment_err};
+
+/// How much earlier than the requester's own query timeout a deploy gives up at
+/// most, so the `Timeout` reply still reaches the requester. It covers the
+/// cancel write plus one rollback write. Each rollback write gets a fixed
+/// `BOUNDED_WRITE_TIMEOUT`, so with a slow db the reply can overrun the margin
+/// by up to a second per further deployed embedded cell.
+const REPLY_MARGIN: Duration = Duration::from_secs(2);
+
+/// The share of the requester's timeout the margin takes at most (1/5), so a
+/// short timeout still leaves the deploy most of it instead of nothing.
+const REPLY_MARGIN_DIVISOR: u32 = 5;
+
+/// The margin [`DeployTransaction::deadline`] keeps before the requester's
+/// `timeout` runs out.
+fn reply_margin(timeout: Duration) -> Duration {
+    REPLY_MARGIN.min(timeout / REPLY_MARGIN_DIVISOR)
+}
 
 /// Tracks what a deploy has claimed so a failure part-way through can be undone.
 struct DeployTransaction {
@@ -24,21 +44,26 @@ struct DeployTransaction {
     claimed: Vec<(Sri, Gen)>,
     deployed: Vec<(Sri, PlacementKind)>,
     wrote_specs: Vec<Sri>,
+    /// When the requester stops waiting, less [`reply_margin`]; `None` if it
+    /// sent no timeout.
+    deadline: Option<Instant>,
 }
 
 impl DeployTransaction {
-    fn new() -> Self {
+    fn new(deadline: Option<Instant>) -> Self {
         Self {
             claimed: Vec::new(),
             deployed: Vec::new(),
             wrote_specs: Vec::new(),
+            deadline,
         }
     }
 
     async fn rollback(&self, rt: &Runtime) {
         let gens: HashMap<Sri, Gen> = self.claimed.iter().copied().collect();
         for (sri, kind) in &self.deployed {
-            rt.teardown_cell_on_exec(sri, gens[sri], kind).await;
+            rt.teardown_cell_on_exec(sri, gens[sri], kind, self.deadline)
+                .await;
         }
         for (sri, gen_id) in &self.claimed {
             // A concurrent undeploy can have released this SRI and a redeploy
@@ -108,12 +133,19 @@ struct DeployedCell {
 
 impl Runtime {
     pub(in crate::event_loop) async fn handle_deploy_cell_query(&self, query: Query) -> Result<()> {
-        let Some(payload) = query.payload() else {
-            bail!("cell deploy query without payload");
+        let request: DeployRequest = match get_request(&query, "orch: deser deploy request") {
+            Ok(request) => request,
+            Err(err) => {
+                reply_deployment_err(&query, DeploymentError::InvalidRequest(err.to_string()))
+                    .await;
+                return Ok(());
+            }
         };
-        let request = DeployRequest::from_payload(payload, "orch: deser deploy request")?;
 
-        let mut txn = DeployTransaction::new();
+        let deadline = request.timeout.and_then(|timeout| {
+            Instant::now().checked_add(timeout.saturating_sub(reply_margin(timeout)))
+        });
+        let mut txn = DeployTransaction::new(deadline);
         match self.execute_deploy(&mut txn, request.cells).await {
             Ok(cells) => {
                 let response = DeployResponse { cells };
@@ -324,6 +356,7 @@ impl Runtime {
         cells: Vec<CellDeployment>,
         gen_ids: &HashMap<Sri, Gen>,
     ) -> std::result::Result<Vec<DeployedCell>, DeploymentError> {
+        let txn_deadline = txn.deadline;
         let placements = self.place_cells(PlacementRequest::for_cells(cells)).await?;
 
         let futs = placements.into_iter().map(|placement| {
@@ -342,6 +375,7 @@ impl Runtime {
                         gen_id,
                         cell.lineage,
                         cell.arguments,
+                        txn_deadline,
                     )
                     .await
                 {
@@ -378,5 +412,20 @@ impl Runtime {
         } else {
             Err(DeploymentError::DeploymentFailed(failures))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_margin_takes_a_fifth_of_a_short_timeout_and_at_most_2_s() {
+        assert_eq!(
+            reply_margin(Duration::from_secs(2)),
+            Duration::from_millis(400)
+        );
+        assert_eq!(reply_margin(Duration::from_secs(5)), Duration::from_secs(1));
+        assert_eq!(reply_margin(Duration::from_secs(60)), REPLY_MARGIN);
     }
 }

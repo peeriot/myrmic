@@ -313,12 +313,12 @@ fn new_seeds_the_lockfile_of_a_local_sdk() {
 }
 
 #[test]
-fn new_into_existing_dir_preserves_files_on_render_failure() {
+fn new_into_existing_dir_with_a_blocked_directory_changes_nothing() {
     let project = tempfile::TempDir::with_prefix("myrmic-").expect("can always create a tempdir");
     let dir = project.path().join("existing");
     std::fs::create_dir_all(&dir).expect("create existing dir");
     std::fs::write(dir.join("keep.txt"), "precious user data").expect("write user file");
-    // Block the template's `src/` directory with a file, so rendering fails.
+    // A file where the template's `src/` directory has to go.
     std::fs::write(dir.join("src"), "blocker").expect("write blocker");
 
     let output = Command::new(env!("CARGO_BIN_EXE_myrmic"))
@@ -331,11 +331,19 @@ fn new_into_existing_dir_preserves_files_on_render_failure() {
 
     assert!(
         !output.status.success(),
-        "render should fail when src/ is blocked"
+        "the scaffold should be refused when src/ is blocked"
     );
     assert!(
         dir.join("keep.txt").exists(),
         "a pre-existing user file must survive a failed scaffold into its directory"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src")).expect("read blocker"),
+        "blocker"
+    );
+    assert!(
+        !dir.join("Cargo.toml").exists(),
+        "a refused scaffold must not write the files that had no conflict"
     );
 
     let _ = project.close();
@@ -374,4 +382,131 @@ fn new_with_a_version_sdk_renders_a_registry_dep() {
     );
 
     let _ = project.close();
+}
+
+/// Runs `myrmic new <args> <dir> --sdk <local sdk>`.
+fn new_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_myrmic"))
+        .arg("new")
+        .args(args)
+        .arg(dir)
+        .arg("--sdk")
+        .arg(local_sdk())
+        .output()
+        .expect("failed to run myrmic new")
+}
+
+const USER_MANIFEST: &str = "# the user's own manifest\n";
+const USER_SOURCE: &str = "// the user's own code\n";
+
+#[test]
+fn new_refuses_to_overwrite_existing_files() {
+    let project = tempfile::TempDir::with_prefix("myrmic-").expect("can always create a tempdir");
+    let dir = project.path().join("existing");
+    std::fs::create_dir_all(dir.join("src")).expect("create existing dir");
+    std::fs::write(dir.join("Cargo.toml"), USER_MANIFEST).expect("write user manifest");
+    std::fs::write(dir.join("src/lib.rs"), USER_SOURCE).expect("write user source");
+
+    let output = new_in(&dir, &[]);
+
+    assert!(
+        !output.status.success(),
+        "scaffolding over existing files must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for conflict in ["Cargo.toml", "src/lib.rs"] {
+        assert!(
+            stderr.contains(conflict),
+            "the error should name {conflict}:\n{stderr}"
+        );
+    }
+    assert!(
+        stderr.contains("--force"),
+        "the error should say how to overwrite:\n{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("Cargo.toml")).expect("read manifest"),
+        USER_MANIFEST
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).expect("read source"),
+        USER_SOURCE
+    );
+    assert!(
+        !dir.join("rust-toolchain.toml").exists(),
+        "a refused scaffold must not write the files that had no conflict either"
+    );
+}
+
+#[test]
+fn new_firmware_refuses_to_overwrite_an_existing_partition_table() {
+    const USER_PARTITIONS: &str = "# the user's own partition table\n";
+    let project = tempfile::TempDir::with_prefix("myrmic-").expect("can always create a tempdir");
+    let dir = project.path().join("existing");
+    std::fs::create_dir_all(&dir).expect("create existing dir");
+    std::fs::write(dir.join("partitions.toml"), USER_PARTITIONS).expect("write user partitions");
+
+    let output = new_in(&dir, &["--firmware=esp32c6"]);
+
+    assert!(
+        !output.status.success(),
+        "scaffolding over an existing partition table must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("partitions.toml"),
+        "the error should name the partition table:\n{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("partitions.toml")).expect("read partitions"),
+        USER_PARTITIONS
+    );
+    assert!(
+        !dir.join("Cargo.toml").exists(),
+        "a refused scaffold must not write the template either"
+    );
+}
+
+#[test]
+fn new_force_overwrites_existing_files() {
+    let project = tempfile::TempDir::with_prefix("myrmic-").expect("can always create a tempdir");
+    let dir = project.path().join("existing");
+    std::fs::create_dir_all(&dir).expect("create existing dir");
+    std::fs::write(dir.join("Cargo.toml"), USER_MANIFEST).expect("write user manifest");
+    std::fs::write(dir.join("notes.txt"), "unrelated").expect("write unrelated file");
+
+    let output = new_in(&dir, &["--force"]);
+
+    assert!(
+        output.status.success(),
+        "myrmic new --force failed\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("read manifest");
+    assert!(
+        manifest.contains("name = \"existing\""),
+        "--force should replace the manifest with the scaffold's:\n{manifest}"
+    );
+    assert!(
+        dir.join("notes.txt").exists(),
+        "--force only replaces the files the scaffold writes"
+    );
+}
+
+#[test]
+fn new_into_a_directory_without_conflicts_keeps_its_files() {
+    let project = tempfile::TempDir::with_prefix("myrmic-").expect("can always create a tempdir");
+    let dir = project.path().join("existing");
+    std::fs::create_dir_all(&dir).expect("create existing dir");
+    std::fs::write(dir.join("notes.txt"), "unrelated").expect("write unrelated file");
+
+    let output = new_in(&dir, &[]);
+
+    assert!(
+        output.status.success(),
+        "myrmic new failed\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(dir.join("Cargo.toml").exists());
+    assert!(dir.join("notes.txt").exists());
 }

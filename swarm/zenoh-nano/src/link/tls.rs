@@ -16,8 +16,8 @@
 //! ```
 //!
 //! The runner task handles framing with the same 2-byte LE length prefix used
-//! by [`StreamingLinkReceive`](crate::link::StreamingLinkReceive) /
-//! [`StreamingLinkSend`](crate::link::StreamingLinkSend), so the Zenoh transport
+//! by [`crate::link::StreamingLinkReceive`] /
+//! [`crate::link::StreamingLinkSend`], so the Zenoh transport
 //! layer is unaffected.
 //!
 //! # Usage (WiFi/TCP path)

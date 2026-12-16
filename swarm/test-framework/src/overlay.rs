@@ -35,7 +35,8 @@
 //!   member, not on every address of the machine: zenoh tells peers every address something
 //!   listens on, and a link over another test's docker network dies with that network.
 //! - Groups and members keep their overlay alive, so a test that only needs a group or a member
-//!   doesn't have to keep the overlay.
+//!   doesn't have to keep the overlay. [`MulticastGroup::new_local`] is that case on the test's
+//!   machine alone.
 //!
 //! # Design notes
 //!
@@ -55,7 +56,7 @@
 
 use std::{
     collections::HashSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -222,7 +223,7 @@ impl Overlay {
     /// that starts from what the attachment is linked to and continues through the members that
     /// pass traffic on.
     ///
-    /// On a group, the test's session is a peer on the test's machine. Gossip links it to every
+    /// On a group, the test's session is a router on the test's machine. Gossip links it to every
     /// member of the group's component whose host the test's machine can dial or be dialled from.
     /// By a connect, the session is a client of the target only, and the target passes traffic on
     /// for it, as every peer does for its clients. Beyond the target, only routers pass traffic on.
@@ -239,7 +240,7 @@ impl Overlay {
                         && member.group == Some(group.id)
                         && self.scouts(&local, &member.host)
                 });
-                // and by gossip, as any peer: every member of their component that the test's
+                // and by gossip: every member of their component that the test's
                 // machine can dial or be dialled from
                 let first: Vec<usize> = self
                     .get_component(&state, scouted)
@@ -458,7 +459,9 @@ impl Member {
                 member.up.is_none(),
                 "a member that is up got a listen port it doesn't listen on until its next start"
             );
-            member.listen_port = Some(free_port());
+            // another process may take the port before the member listens on it; the member's start
+            // then fails
+            member.listen_port = Some(host::Local.get_free_port());
         }
     }
 
@@ -543,6 +546,13 @@ impl std::fmt::Debug for Member {
 }
 
 impl MulticastGroup {
+    /// A group of a new overlay on the test's machine only ([`World::local`]), for a test that
+    /// needs nothing else of the overlay than this group. The group keeps the overlay
+    /// ([`Self::get_overlay`]).
+    pub fn new_local() -> Self {
+        Overlay::new(&World::local()).new_multicast_group()
+    }
+
     /// the overlay this group belongs to
     pub fn get_overlay(&self) -> &Overlay {
         &self.overlay
@@ -554,14 +564,19 @@ impl MulticastGroup {
         self.overlay.lock().group_addresses[group].clone()
     }
 
-    /// A zenoh peer config that scouts on this group, for a test's own session: it finds every
+    /// A zenoh router config that scouts on this group, for a test's own session: it finds every
     /// runtime on the group the way they find each other, and listens where a member on the
     /// test's machine does. The session is no member of the overlay, so no swarm expects links to
     /// it.
+    ///
+    /// A router, because runtimes are routers: a peer linked to several of them gets traffic once
+    /// per router, and a client can't open before the first runtime is up. Like a peer, it connects
+    /// to the nodes it scouts and those gossip tells it about: its open waits for the first, and it
+    /// reaches a runtime that only connects to a member.
     pub fn get_zenoh_config(&self) -> zenoh::Config {
         let mut config = zenoh::Config::default();
         config
-            .set_mode(Some(zenoh::config::WhatAmI::Peer))
+            .set_mode(Some(zenoh::config::WhatAmI::Router))
             .expect("setting zenoh mode cannot fail");
         config
             .insert_json5(
@@ -569,6 +584,12 @@ impl MulticastGroup {
                 &serde_json::json!(self.get_address()).to_string(),
             )
             .expect("a multicast group is a valid scouting address");
+        config
+            .insert_json5("scouting/multicast/autoconnect", r#"["router","peer"]"#)
+            .expect("an autoconnect list is valid");
+        config
+            .insert_json5("scouting/gossip/autoconnect", r#"["router","peer"]"#)
+            .expect("an autoconnect list is valid");
         config
             .insert_json5(
                 "listen/endpoints",
@@ -588,7 +609,7 @@ impl Attachment {
         }
     }
 
-    /// A zenoh config for a test's own session attached this way: on a group, a peer that
+    /// A zenoh config for a test's own session attached this way: on a group, a router that
     /// scouts on it ([`MulticastGroup::get_zenoh_config`]); by a connect, a client that connects
     /// to the target only, whose open fails unless the target already runs. The session is no
     /// member of the overlay, so no swarm expects links to it.
@@ -673,21 +694,9 @@ fn get_local_listen_endpoints(port: u16, device_address: Option<Ipv4Addr>) -> Ve
         .collect()
 }
 
-/// A TCP port that is free on the test's machine right now. Another process may take it before the
-/// member listens on it; the member's start then fails.
-fn free_port() -> NonZeroU16 {
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .expect("failed to find a free port")
-        .port();
-    NonZeroU16::new(port).expect("the system picks no port 0")
-}
-
 /// A multicast group that no other overlay uses. The address comes from this process's pid (in the
 /// administratively scoped 239.0.0.0/8, whose low 24 bits cover every Linux pid), and the port from
-/// a counter per process. The counter starts above 7446, the port of sorg-tests' group per process
-/// on the same address (`sorg_tests::scope_test_multicast`), which in-process tests in the same
-/// binary use.
+/// a counter per process.
 fn isolated_multicast_group() -> String {
     static NEXT_PORT: AtomicU16 = AtomicU16::new(FIRST_PORT);
     let port = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
@@ -704,6 +713,6 @@ fn isolated_multicast_group() -> String {
     )
 }
 
-/// the port of a process's first overlay group: one above sorg-tests' group (see
-/// [`isolated_multicast_group`])
-const FIRST_PORT: u16 = 7447;
+/// the port of a process's first overlay group (see [`isolated_multicast_group`]): zenoh's default
+/// multicast port, which the group's address alone already sets apart from zenoh's default group
+const FIRST_PORT: u16 = 7446;

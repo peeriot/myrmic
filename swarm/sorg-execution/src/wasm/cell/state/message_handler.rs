@@ -20,7 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use zenoh::Session;
 
 use crate::Result;
-use crate::wasm::cell::state::DropHandle;
+use crate::wasm::cell::state::{Attempts, DropHandle};
 #[cfg(feature = "ble-linux")]
 use crate::wasm::cell::{CellCommand, CommandOrigin};
 use crate::wasm::cell::{
@@ -94,7 +94,14 @@ pub(crate) struct CellMessageHandler {
     mailbox_batch_size: usize,
 }
 
+/// Maximum number of concurrent timers per cell. Just a chosen number for now
+pub const MAX_TIMERS: usize = 8;
+
 impl CellMessageHandler {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a cell's runtime settings are threaded through as is"
+    )]
     pub(crate) fn new(
         session: Session,
         sri: Sri,
@@ -102,6 +109,8 @@ impl CellMessageHandler {
         event_handlers: HashSet<String>,
         mailbox_poll_interval: Duration,
         mailbox_batch_size: usize,
+        max_delivery_attempts: u32,
+        attempts: Attempts,
     ) -> (Self, mpsc::Receiver<IncomingMessage>, oneshot::Receiver<()>) {
         let (message_tx, message_rx) = mpsc::channel(QUEUE_CAPACITY);
 
@@ -114,6 +123,8 @@ impl CellMessageHandler {
             message_tx.clone(),
             mailbox_poll_interval,
             mailbox_batch_size,
+            max_delivery_attempts,
+            attempts,
         );
 
         let msg_handler = Self {
@@ -184,20 +195,17 @@ impl CellMessageHandler {
         Ok(())
     }
 
-    /// Maximum number of concurrent timers per cell. Just a chosen number for now
-    const MAX_TIMERS: usize = 8;
-
     /// Creates a timer that sends `TimerTick` messages on a schedule.
     /// Returns the timer ID, or an error if the per-cell limit is exceeded.
     pub(crate) fn create_timer(&mut self, request: CreateTimerRequest) -> Result<u32> {
         if request.count == Some(0) {
             bail!("timer count of 0 is invalid — timer would never fire");
         }
-        if self.timer_tasks.len() >= Self::MAX_TIMERS {
+        if self.timer_tasks.len() >= MAX_TIMERS {
             bail!(
                 "timer limit exceeded: cell already has {} active timers (max {})",
                 self.timer_tasks.len(),
-                Self::MAX_TIMERS,
+                MAX_TIMERS,
             );
         }
 
@@ -471,14 +479,15 @@ async fn event_listener(
                 attachment,
             } = event;
 
+            let span_context = attachment.span_context();
             let event = CellEvent {
                 event,
                 payload,
-                sender: attachment.sender(),
+                attachment,
             };
 
             let msg = IncomingMessage {
-                span_context: attachment.span_context(),
+                span_context,
                 message: CellMessage::Event(event),
                 queued_at: None,
             };

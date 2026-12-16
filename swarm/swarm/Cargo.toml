@@ -167,3 +167,4 @@ zenoh-plugin-storage-manager = { workspace = true, optional = true }
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 serde_yaml = { workspace = true }
+test-framework = { workspace = true }

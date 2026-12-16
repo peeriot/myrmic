@@ -141,9 +141,24 @@ where
 
     match result {
         Ok(Ok(())) => format!("{name} stopped"),
-        Ok(Err(err)) => format!("{name} failed: {err}"),
+        Ok(Err(err)) => format!("{name} failed: {}", with_causes(err.as_ref())),
         Err(err) => format!("{name} failed: {err}"),
     }
+}
+
+/// `err` followed by every error that caused it, so the report of a plugin's
+/// end keeps the reason below the outermost message (e.g. the OS error of a
+/// failed bind).
+pub(crate) fn with_causes(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = err.to_string();
+    let mut cause = err.source();
+    while let Some(err) = cause {
+        message.push_str(": ");
+        message.push_str(&err.to_string());
+        cause = err.source();
+    }
+
+    message
 }
 
 #[cfg(test)]
@@ -164,6 +179,15 @@ mod tests {
     async fn err_end_is_failed() {
         let mut tasks = [("x", task(async { Err("boom".into()) }))];
         assert_eq!(first_ended(&mut tasks).await, "x failed: boom");
+    }
+
+    #[tokio::test]
+    async fn err_end_names_its_cause() {
+        let mut tasks = [(
+            "x",
+            task(async { Err(anyhow::anyhow!("inner").context("outer").into()) }),
+        )];
+        assert_eq!(first_ended(&mut tasks).await, "x failed: outer: inner");
     }
 
     #[tokio::test]

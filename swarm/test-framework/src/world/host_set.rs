@@ -34,7 +34,7 @@ use zenoh::config::EndPoint;
 use crate::host;
 
 pub use self::{
-    docker::{Docker, TEST_CONTAINER},
+    docker::{CONTAINER_ENV, CONTAINER_SHARED_DIRS, Docker, TEST_CONTAINER},
     ip::Ip,
 };
 

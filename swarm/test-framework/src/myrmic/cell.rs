@@ -40,14 +40,17 @@ where
 }
 
 /// A temporary directory on the target, created with `mktemp -d` and removed with `rm -rf` when
-/// dropped. A temporary directory on the test's machine wouldn't do: with the SSH and docker
-/// backends, the CLI writes into the target's file system.
+/// dropped, unless it was created to be kept (`create_kept`). A temporary directory on the
+/// test's machine wouldn't do: with the SSH and docker backends, the CLI writes into the target's
+/// file system.
 pub struct TargetTempDir<B>
 where
     B: MyrmicBackend,
 {
     myrmic: Myrmic<B>,
     path: PathBuf,
+    /// whether the drop leaves the directory in place
+    kept: bool,
 }
 
 impl<B> TargetTempDir<B>
@@ -67,6 +70,32 @@ where
         Self {
             myrmic: myrmic.clone(),
             path: PathBuf::from(output.stdout.trim()),
+            kept: false,
+        }
+    }
+
+    /// Create a directory named `<prefix>.XXXXXX` in `parent` on the target, creating `parent`
+    /// first if it is missing, that the drop leaves in place. A failure panics: the caller chose
+    /// `parent` for the target, so a target that can't create it is broken test infrastructure.
+    pub(super) async fn create_kept(myrmic: &Myrmic<B>, parent: &Path, prefix: &str) -> Self {
+        let parent = parent
+            .to_str()
+            .unwrap_or_else(|| panic!("the directory {} isn't UTF-8", parent.display()));
+        let template = format!("{prefix}.XXXXXX");
+        // `$1`: the parent, `$2`: the template
+        let create = r#"mkdir -p "$1" && mktemp -d -p "$1" "$2""#;
+        let output = myrmic
+            .run_program("sh", &["-c", create, "sh", parent, &template])
+            .await;
+        assert!(
+            output.success,
+            "failed to create a directory in `{parent}` on the target: {}",
+            output.stderr
+        );
+        Self {
+            myrmic: myrmic.clone(),
+            path: PathBuf::from(output.stdout.trim()),
+            kept: true,
         }
     }
 
@@ -103,17 +132,21 @@ where
     B: MyrmicBackend,
 {
     fn drop(&mut self) {
-        let path = self
-            .path
-            .to_str()
-            .expect("the path came from `mktemp` output, which is UTF-8");
-        match self.myrmic.run_program_blocking("rm", &["-rf", path]) {
-            Ok(output) if output.success => {}
-            Ok(output) => eprintln!(
-                "TargetTempDir drop-guard: failed to remove `{path}`: {}",
-                output.stderr
-            ),
-            Err(err) => eprintln!("TargetTempDir drop-guard: failed to run rm -rf `{path}`: {err}"),
+        if !self.kept {
+            let path = self
+                .path
+                .to_str()
+                .expect("the path came from `mktemp` output, which is UTF-8");
+            match self.myrmic.run_program_blocking("rm", &["-rf", path]) {
+                Ok(output) if output.success => {}
+                Ok(output) => eprintln!(
+                    "TargetTempDir drop-guard: failed to remove `{path}`: {}",
+                    output.stderr
+                ),
+                Err(err) => {
+                    eprintln!("TargetTempDir drop-guard: failed to run rm -rf `{path}`: {err}");
+                }
+            }
         }
     }
 }
@@ -167,6 +200,15 @@ where
     /// run: myrmic send `sri` `command` [`payload` --raw] (see [`Myrmic::send`])
     pub async fn send(&self, command: &str, payload: Option<&[u8]>) -> Result<(), Error> {
         self.myrmic.send(&self.sri, command, payload).await
+    }
+
+    /// run: myrmic cells dead-letters list `sri`; one line per dead letter
+    pub async fn dead_letters(&self) -> Result<Vec<String>, Error> {
+        let output = self
+            .myrmic
+            .run(&["cells", "dead-letters", "list", &self.sri])
+            .await?;
+        Ok(output.stdout.lines().map(str::to_owned).collect())
     }
 
     /// run: myrmic replicate `sri` --tag `tag`...; every runtime carrying any one of `tags` then

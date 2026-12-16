@@ -3,13 +3,15 @@ mod linux;
 
 use cell_protocol::{ExecRuntimeInfo, Gen, PlacementKind, RuntimeKind, Sri};
 use sorg_common::{
-    CellUndeployRequest, FenceOutcome, SorgPayload, bail, gateway_config, get_placement,
-    remove_placement, zenoh_err,
+    CellUndeployRequest, FenceOutcome, bail, gateway_config, get_placement, remove_placement,
+    zenoh_err,
 };
+use tokio::time::Instant;
 use tracing::warn;
 use zenoh::query::Query;
 
 use super::deploy::terminate_bridge_cell;
+use super::{get_request, reply_err};
 use crate::Result;
 use crate::event_loop::Runtime;
 
@@ -18,11 +20,16 @@ impl Runtime {
         &self,
         query: Query,
     ) -> Result<()> {
-        let Some(payload) = query.payload() else {
-            bail!("cell undeploy query without payload");
-        };
-        let request =
-            CellUndeployRequest::from_payload(payload, "orch: deser cell undeploy request")?;
+        let request: CellUndeployRequest =
+            match get_request(&query, "orch: deser cell undeploy request") {
+                Ok(request) => request,
+                Err(err) => {
+                    let err_msg = err.to_string();
+                    warn!("{err_msg}");
+                    reply_err(&query, err_msg).await;
+                    return Ok(());
+                }
+            };
         let cell_sri = &request.cell_sri;
 
         // A single-cell undeploy always tears down just that cell — a cell can
@@ -42,7 +49,7 @@ impl Runtime {
             Err(err) => {
                 let err_msg = err.to_string();
                 warn!("{err_msg}");
-                let _ = query.reply_err(err_msg.as_bytes().to_vec()).await;
+                reply_err(&query, err_msg).await;
                 Ok(())
             }
         }
@@ -63,7 +70,10 @@ impl Runtime {
                 // unreachable, release the rows anyway — otherwise the corpse
                 // blocks its SRI from ever being redeployed. Fencing reaps any
                 // still-live remnant once its placement row is gone.
-                if let Err(err) = self.undeploy_wasm_cell(cell_sri, gen_id, runtime).await {
+                if let Err(err) = self
+                    .undeploy_wasm_cell(cell_sri, gen_id, runtime, None)
+                    .await
+                {
                     warn!(
                         "undeploy '{cell_sri}': exec teardown failed ({err}); releasing rows anyway"
                     );
@@ -186,9 +196,13 @@ impl Runtime {
         sri: &cell_protocol::Sri,
         gen_id: Gen,
         kind: &PlacementKind,
+        request_deadline: Option<Instant>,
     ) {
         let result = match kind {
-            PlacementKind::Wasm { runtime } => self.undeploy_wasm_cell(sri, gen_id, runtime).await,
+            PlacementKind::Wasm { runtime } => {
+                self.undeploy_wasm_cell(sri, gen_id, runtime, request_deadline)
+                    .await
+            }
             // A bridge that never registered has nothing to roll back.
             PlacementKind::Bridge { sri: bridge_sri } => {
                 terminate_bridge_cell(bridge_sri);
@@ -207,6 +221,7 @@ impl Runtime {
         cell_sri: &Sri,
         gen_id: Gen,
         runtime: &ExecRuntimeInfo,
+        request_deadline: Option<Instant>,
     ) -> Result<()> {
         match runtime.runtime_kind() {
             RuntimeKind::Linux | RuntimeKind::Unknown => {
@@ -216,7 +231,8 @@ impl Runtime {
             // The embedded mailbox protocol names cells by SRI alone; a node
             // hosts one cell, so there is no successor to protect there.
             RuntimeKind::Esp32c5 | RuntimeKind::Esp32c6 | RuntimeKind::Esp32c61 => {
-                self.undeploy_wasm_cell_embedded(cell_sri, runtime).await
+                self.undeploy_wasm_cell_embedded(cell_sri, runtime, request_deadline)
+                    .await
             }
         }
     }

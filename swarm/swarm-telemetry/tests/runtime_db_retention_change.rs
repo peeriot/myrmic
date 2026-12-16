@@ -22,14 +22,22 @@ fn log_body(record: &LogRecord) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn db_export_follows_runtime_retention() {
+async fn db_export_follows_runtime_retention() -> anyhow::Result<()> {
     let run_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
 
+    let mut config = test_runtime::node_config();
     // We use a short GC interval so the test doesn't need to wait for the 60s default.
-    let test_runtime = test_runtime::TestRuntime::spawn("info", None, None, "100ms").await;
+    config
+        .plugins
+        .db
+        .as_mut()
+        .expect("the node config has a db")
+        .store
+        .gc_interval = Some(Duration::from_millis(100));
+    let test_runtime = test_runtime::TestRuntime::spawn(config).await;
     let guard = test_runtime
         .spawned
         .telemetry_guard()
@@ -85,7 +93,7 @@ async fn db_export_follows_runtime_retention() {
             log_body,
             |l| l == on_msg.as_str(),
         )
-        .await;
+        .await?;
     assert!(
         bodies.contains(&on_msg),
         "a log emitted with a db retention must be persisted"
@@ -129,4 +137,5 @@ async fn db_export_follows_runtime_retention() {
     );
 
     test_runtime.shutdown().await;
+    Ok(())
 }

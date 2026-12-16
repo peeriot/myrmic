@@ -30,15 +30,33 @@ pub struct Router<H: Remote> {
 
 impl<H: Remote> Router<H> {
     /// Start the router `member` on `host`, running the `zenoh-router` binary at `binary` there;
-    /// returns once it listens.
+    /// returns once it listens. It logs how zenoh links it ([`crate::ZENOH_LINK_LOG_FILTER`]):
+    /// into a directory of its own in the test's directory of [`crate::KEPT_LOGS_DIR`] on its
+    /// host, if that names one, else into the test's output. Panics if it doesn't start, with what
+    /// it logged.
     pub(super) async fn start(host: H, binary: &str, member: overlay::Member) -> Self {
         member.ensure_listen_port();
         let settings = member.get_zenoh_settings().to_string();
-        // `echo $$` first: the router's pid on its host, which the drop kills
-        let command = host.command(
-            "sh",
-            &["-c", "echo $$; exec \"$@\"", "sh", binary, &settings],
-        );
+        let rust_log = format!("RUST_LOG=warn,{}", crate::ZENOH_LINK_LOG_FILTER);
+        let router = ["env", &rust_log, binary, &settings];
+        let kept_logs_dir = crate::get_kept_logs_dir();
+        // `echo $$` first: the router's pid on its host, which the drop kills; `exec` keeps it
+        let command = match &kept_logs_dir {
+            Some(test_dir) => {
+                let test_dir = test_dir
+                    .to_str()
+                    .unwrap_or_else(|| panic!("the directory {} isn't UTF-8", test_dir.display()));
+                // `$1`: the test's directory, the rest: the router's command line. The log file's
+                // path comes next, so a failed start can show what the router logged.
+                let script = r#"echo $$; mkdir -p "$1" && log="$(mktemp -d -p "$1" router.XXXXXX)/router.log" && echo "$log" && shift && exec "$@" 2>"$log""#;
+                let args = [&["-c", script, "sh", test_dir][..], &router].concat();
+                host.command("sh", &args)
+            }
+            None => {
+                let args = [&["-c", "echo $$; exec \"$@\"", "sh"][..], &router].concat();
+                host.command("sh", &args)
+            }
+        };
         let mut process = tokio::process::Command::from(command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -49,11 +67,30 @@ impl<H: Remote> Router<H> {
         let pid = next_line(&mut lines, "the router's pid")
             .await
             .unwrap_or_else(|err| panic!("{err}"));
+        // without a log file, the router logs into the test's output
+        let log_file = match kept_logs_dir {
+            Some(_) => Some(
+                next_line(&mut lines, "the router's log file")
+                    .await
+                    .unwrap_or_else(|err| panic!("{err}")),
+            ),
+            None => None,
+        };
         let ready = next_line(&mut lines, "the router to be ready").await;
         if ready.as_deref() != Ok("ready") {
             // there is no `Router` yet whose drop would end it
             run_cleanup("Router", host.command("kill", &[&pid]));
-            panic!("the router didn't become ready: {ready:?}");
+            let logged = match &log_file {
+                Some(log_file) => match host.command("cat", &[log_file]).output() {
+                    Ok(output) => format!(
+                        "; its log {log_file}:\n{}",
+                        String::from_utf8_lossy(&output.stdout)
+                    ),
+                    Err(err) => format!("; its log {log_file} couldn't be read: {err}"),
+                },
+                None => String::new(),
+            };
+            panic!("the router didn't become ready: {ready:?}{logged}");
         }
         Self {
             _up: member.come_up(WhatAmI::Router),

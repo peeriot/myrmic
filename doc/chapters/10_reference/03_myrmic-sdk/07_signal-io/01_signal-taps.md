@@ -92,7 +92,7 @@ Taking an event removes it before the cell decodes it, so a value that fails to 
 
 A value read as a type has to fit in 64 bytes. Read raw bytes for anything larger.
 
-A node holds at most 16 taps.
+A node holds at most 32 taps.
 
 An event tap holds 8 values. Past that, a new value drops the oldest.
 

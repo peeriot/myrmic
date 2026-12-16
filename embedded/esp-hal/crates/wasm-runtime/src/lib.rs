@@ -67,14 +67,17 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use core::sync::atomic::Ordering;
+use core::time::Duration;
 
 use cell_protocol::generations::{
     InstanceRow, generation_key, generations_of, parse_generation_key,
 };
 use cell_protocol::{
-    BlobHash, Gen, MESSAGES_TABLE, SpawnLineage, Sri, instance_registry_scope, scope_of_cell,
+    BlobHash, CellAttachment, DEADLETTER_TABLE, DEFAULT_MAX_DELIVERY_ATTEMPTS, DeadLetter,
+    DeadLetterType, Gen, MESSAGES_TABLE, MailboxEvent, SpawnLineage, Sri, attempt_failed_reason,
+    attempts_exhausted, instance_registry_scope, scope_of_cell,
 };
-use db_client::v1::models::{Id, Scope, key_delete, key_prefix, key_put, tb_delete};
+use db_client::v1::models::{Id, Scope, key_delete, key_prefix, key_put, tb_append, tb_delete};
 use myrmic_common::cells::{Command, Event};
 use portable_atomic::AtomicBool;
 use wamr_rust_sdk::RuntimeError;
@@ -86,9 +89,9 @@ use wamr_rust_sdk::sys;
 use wamr_rust_sdk::sys::wasm_exec_env_t;
 use wamr_rust_sdk::value::WasmValue;
 
-use crate::async_request::cell_host::CellHost;
+use crate::async_request::cell_host::{CellHost, CommandOutcome};
 use crate::async_request::db::DbClient;
-use crate::async_request::send_request_and_wait;
+use crate::async_request::{Request, send_request_and_wait};
 use crate::imports::Imports;
 
 // Re-export so the macros can use them
@@ -102,6 +105,9 @@ pub use imports::gpio::Pins;
 
 /// Magic number used to recognize a WAMR AOT module
 const AOT_MAGIC: u32 = 0x746f_6100;
+
+/// Pause between the attempts at a failing event.
+const EVENT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Holds whether the WASM module should be terminated
 static TERMINATE: AtomicBool = AtomicBool::new(false);
@@ -328,13 +334,14 @@ impl<'buf> WamrRuntime<'buf> {
     ///
     /// `origin` is held until the call is fully closed out, so the poller waiting
     /// on its completion guard is released only once the transaction has been
-    /// committed or rolled back.
+    /// committed or rolled back. It is told how the call ended, and counts a
+    /// failure against the command's delivery attempts.
     pub fn handle_command(
         &self,
         command: &Command,
         payload: Option<Vec<u8>>,
         sender: Option<Sri>,
-        origin: CommandOrigin,
+        mut origin: CommandOrigin,
     ) -> Result<(), Error> {
         let command_error = |err_msg: String| Error::Command {
             command: command.as_ref().to_owned(),
@@ -343,17 +350,9 @@ impl<'buf> WamrRuntime<'buf> {
 
         // Make sure that the command exists
         if !send_request_and_wait(CellHost::CommandExists(command.clone())) {
-            // A command this cell does not serve can never succeed, and nothing
-            // ran that needs undoing — consume it rather than leave it
-            // redelivering forever.
-            if let Some(msg_id) = origin.mailbox_entry() {
-                open_application(scope_of_cell(send_request_and_wait(CellHost::GetSri)));
-
-                let dropped = consume_mailbox_entry(msg_id).and_then(|()| commit_application());
-                if let Err(err) = dropped {
-                    log::warn!("unable to drop a command this cell does not serve: {err}");
-                }
-            }
+            // A command this cell does not serve can never succeed; the poller
+            // moves it to the dead letters.
+            origin.report(CommandOutcome::NoHandler);
 
             return Err(command_error("Command not found".to_owned()));
         }
@@ -368,12 +367,16 @@ impl<'buf> WamrRuntime<'buf> {
         // Commands are fire-and-forget: there is nobody to hand the error back
         // to, so log it with the cell's identity and let the rolled-back
         // transaction — and the command staying queued — be the real consequence.
-        if let Err(ref err_msg) = result {
-            let sri = send_request_and_wait(CellHost::GetSri);
-            log::warn!(
-                "cell {sri} errored out while serving command {c}: {err_msg}",
-                c = command.as_ref()
-            );
+        match &result {
+            Ok(()) => origin.report(CommandOutcome::Succeeded),
+            Err(err_msg) => {
+                origin.report(CommandOutcome::Failed(err_msg.clone()));
+                let sri = send_request_and_wait(CellHost::GetSri);
+                log::warn!(
+                    "cell {sri} errored out while serving command {c}: {err_msg}",
+                    c = command.as_ref()
+                );
+            }
         }
 
         // The transaction is closed, so the poller may hand over the next command.
@@ -411,7 +414,11 @@ impl<'buf> WamrRuntime<'buf> {
             })
     }
 
-    /// Handles a Cell [`Event`] by processing it and propagating it to the loaded WASM module
+    /// Handles a Cell [`Event`] by processing it and propagating it to the loaded WASM module.
+    ///
+    /// A failing handler is run again, [`EVENT_RETRY_DELAY`] apart, until it succeeds or
+    /// [`DEFAULT_MAX_DELIVERY_ATTEMPTS`] are used, then the event is moved to the
+    /// cell's dead letters.
     pub fn handle_event(
         &self,
         event: &Event,
@@ -419,15 +426,63 @@ impl<'buf> WamrRuntime<'buf> {
         sender: Option<Sri>,
     ) -> Result<(), Error> {
         let expanded_name = format!("event_{}", event.as_ref());
-        let args = Self::handler_args(Some(payload), sender);
+        let max = DEFAULT_MAX_DELIVERY_ATTEMPTS;
 
-        let event_error = |err_msg: String| Error::Event {
-            event: event.as_ref().to_owned(),
-            err_msg,
-        };
+        let mut attempt = 0_u32;
 
-        self.call_in_transaction(&expanded_name, &args, None)
-            .map_err(event_error)
+        loop {
+            attempt = attempt.saturating_add(1);
+            let args = Self::handler_args(Some(payload.clone()), sender);
+            let Err(err_msg) = self.call_in_transaction(&expanded_name, &args, None) else {
+                return Ok(());
+            };
+
+            // A failure caused by shutdown is neither retried nor dead-lettered.
+            let terminated_err = || Error::Event {
+                event: event.as_ref().to_owned(),
+                err_msg: err_msg.clone(),
+            };
+            if is_terminated() {
+                return Err(terminated_err());
+            }
+
+            if !attempts_exhausted(attempt, max) {
+                log::warn!(
+                    "event {e} attempt {attempt}/{max} failed: {err_msg}; retrying",
+                    e = event.as_ref()
+                );
+                send_request_and_wait(Request::TimeWait(EVENT_RETRY_DELAY));
+                if is_terminated() {
+                    return Err(terminated_err());
+                }
+                continue;
+            }
+
+            let mut attachment = CellAttachment::default();
+            attachment.set_sender(sender.map(|sender| sender.as_uuid()));
+            let letter = DeadLetter {
+                reason: attempt_failed_reason(attempt, max, &err_msg),
+                ty: DeadLetterType::Event(MailboxEvent {
+                    event: event.clone(),
+                    payload,
+                    attachment,
+                }),
+            };
+
+            return match dead_letter_event(&letter) {
+                Ok(()) => {
+                    log::warn!(
+                        "moved event {e} to dead letters: {err_msg}",
+                        e = event.as_ref()
+                    );
+                    Ok(())
+                }
+                Err(err) => Err(Error::Event {
+                    event: event.as_ref().to_owned(),
+                    err_msg: format!("{err_msg}; unable to dead-letter it: {err}"),
+                }),
+            };
+        }
     }
 
     /// Runs a cell function as one application: invokes `export` (whose db host
@@ -637,6 +692,32 @@ fn consume_mailbox_entry(msg_id: &Id) -> Result<(), String> {
         .into(),
     ))
     .map_err(|err| format!("unable to consume the mailbox entry: {err}"))
+}
+
+/// Appends `letter` to the cell's dead letters in an application of its own.
+fn dead_letter_event(letter: &DeadLetter) -> Result<(), String> {
+    let value = letter
+        .encode()
+        .map_err(|err| format!("unable to encode the dead letter: {err}"))?;
+    let scope = scope_of_cell(send_request_and_wait(CellHost::GetSri));
+
+    open_application(scope.clone());
+    let written = send_request_and_wait(DbClient::Defer(
+        tb_append::Op {
+            scope,
+            table: DEADLETTER_TABLE.to_owned(),
+            eid: None,
+            value,
+        }
+        .into(),
+    ))
+    .map_err(|err| format!("{err}"))
+    .and_then(|()| commit_application());
+    if written.is_err() {
+        rollback_application();
+    }
+
+    written
 }
 
 /// What a deploy needs to write about the cell it is bringing up.

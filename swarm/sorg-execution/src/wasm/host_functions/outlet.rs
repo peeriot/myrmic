@@ -9,25 +9,30 @@
 //! with tap and outlet handles kept in separate families by the client.
 //!
 //! Return-code semantics (matching WAMR / myrmic-sdk):
-//!   `outlet_resolve`        → handle ≥ 0, or -1 (not found / too long / IPC down)
+//!   `outlet_resolve`        -> handle >= 0, -1 (not found / too long / not UTF-8 /
+//!                             IPC down), `EFAULT` OOB or negative length
 //!   `outlet_write_retained` -> 0 success, `EINVAL` payload refused,
 //!                             `ESTALE` stale/never-issued handle or IPC down
-//!                             (`ApiError::Unavailable`), -1 OOB arguments
+//!                             (`ApiError::Unavailable`), `EFAULT` OOB or negative length,
+//!                             -1 `buf_len` over the write limit
 //!   `outlet_list_len`       → count ≥ 0, or `ESTALE` (server unreachable or
 //!                             predates outlets)
-//!   `outlet_list_entry`     → bytes written ≥ 0, -1 out of range / OOB / IPC down
+//!   `outlet_list_entry`     -> bytes written >= 0, -1 out of range / IPC down,
+//!                             `EFAULT` OOB
 
 use std::future::Future;
 use std::sync::Arc;
 
-use myrmic_common::types::error::{EINVAL, ESTALE};
+use myrmic_common::types::error::{EFAULT, EINVAL, ESTALE};
 use wasmtime::{Caller, Linker};
 
 use super::sl_claim::CellIdentity;
 
 use crate::Result;
 
-use super::tap::{read_guest_bytes, read_guest_str, write_guest_bytes, write_guest_i32};
+use super::tap::{
+    GuestStrError, read_guest_bytes, read_guest_str, write_guest_bytes, write_guest_i32,
+};
 
 /// Register the four outlet host functions on `linker` using the shared
 /// `tap_client` (outlet requests travel over the same socket as tap requests).
@@ -57,14 +62,18 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
                     // Reject a negative or over-long name_len before it is used
                     // to allocate host memory or to build a request frame (same
                     // guard as tap_resolve — the connection is shared).
-                    if name_len < 0 || name_len as usize > signal_layer_ipc::MAX_RESOLVE_NAME_LEN {
+                    if name_len < 0 {
+                        return EFAULT;
+                    }
+                    if name_len as usize > signal_layer_ipc::MAX_RESOLVE_NAME_LEN {
                         return -1i32;
                     }
-                    let Some(name) =
-                        read_guest_str(&mut caller, name_ptr as usize, name_len as usize)
-                    else {
-                        return -1i32;
-                    };
+                    let name =
+                        match read_guest_str(&mut caller, name_ptr as usize, name_len as usize) {
+                            Ok(name) => name,
+                            Err(GuestStrError::OutOfBounds) => return EFAULT,
+                            Err(GuestStrError::InvalidUtf8) => return -1i32,
+                        };
                     match client.outlet_resolve(&name).await {
                         Some(vh) => vh as i32,
                         None => -1,
@@ -77,7 +86,8 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
     // ── outlet_write_retained(handle: i32, buf_ptr: i32, buf_len: i32) -> i32 ─
     // Returns 0 on success, EINVAL if the server refuses the payload (it does
     // not decode into the outlet's declared type), ESTALE if the handle
-    // is stale/never-issued or IPC is down, -1 for OOB arguments.
+    // is stale/never-issued or IPC is down, EFAULT for OOB arguments, -1 for a
+    // buf_len over the write limit.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -93,13 +103,16 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
                     }
                     // Reject negative or frame-endangering lengths before any
                     // cast to usize or host allocation.
-                    if buf_len < 0 || buf_len as usize > signal_layer_ipc::MAX_OUTLET_WRITE_LEN {
+                    if buf_len < 0 {
+                        return EFAULT;
+                    }
+                    if buf_len as usize > signal_layer_ipc::MAX_OUTLET_WRITE_LEN {
                         return -1i32;
                     }
                     let Some(bytes) =
                         read_guest_bytes(&mut caller, buf_ptr as usize, buf_len as usize)
                     else {
-                        return -1i32;
+                        return EFAULT;
                     };
                     match client.outlet_write(handle as u32, bytes).await {
                         ClientWrite::Ok => 0,
@@ -134,7 +147,7 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
 
     // ── outlet_list_entry(index: i32, name_ptr: i32, name_len: i32, out_kind_ptr: i32) -> i32 ─
     // out_kind_ptr is a guest *mut i32; the wire kind is u8, widened to i32.
-    // Returns bytes written, -1 if out of range, OOB, or IPC down.
+    // Returns bytes written, -1 if out of range or IPC down, EFAULT if OOB.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -146,7 +159,7 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
                 Box::new(async move {
                     // Reject negative name_len before any cast to usize.
                     if name_len < 0 {
-                        return -1i32;
+                        return EFAULT;
                     }
                     match client.outlet_list_entry(index as u32).await {
                         Some((name, kind)) => {
@@ -157,7 +170,7 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
                                 && write_guest_bytes(&mut caller, name_ptr as usize, &bytes[..n])
                                     .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             if out_kind_ptr != 0
                                 && write_guest_i32(
@@ -167,7 +180,7 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
                                 )
                                 .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             n as i32
                         }
@@ -180,8 +193,8 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
 
     // ── outlet_type_id(handle: i32, out_id_ptr: i32) -> i32 ──────────────────
     // out_id_ptr is a guest *mut u32 (little-endian). Returns 0 on success,
-    // -1 for a stale/unknown handle, OOB pointer, or IPC down. Same ABI as the
-    // WAMR host (swarm#1315); the SDK calls it once at resolve time.
+    // -1 for a stale/unknown handle or IPC down, EFAULT for an OOB pointer.
+    // Same ABI as the WAMR host; the SDK calls it once at resolve time.
     {
         let client = Arc::clone(&tap_client);
         linker.func_wrap_async(
@@ -207,7 +220,7 @@ pub fn link_outlet_functions<S: CellIdentity + Send + 'static>(
                             )
                             .is_err()
                             {
-                                return -1;
+                                return EFAULT;
                             }
                             0
                         }

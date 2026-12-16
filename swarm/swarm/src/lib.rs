@@ -12,7 +12,9 @@ use cell_protocol::node_tags::LiveTags;
 use swarm_api::DropNotifier;
 
 use crate::config::PluginConfigs;
-pub use config::SwarmConfig;
+pub use config::{SwarmConfig, apply_runtime_defaults};
+#[cfg(feature = "plugin-db")]
+pub use plugins::db::config::Config as DbConfig;
 #[cfg(feature = "plugin-orchestration")]
 pub use plugins::orchestration::Config as OrchestrationConfig;
 
@@ -92,6 +94,7 @@ async fn spawn(config: SwarmConfig, drop_rx: DropNotifier) -> anyhow::Result<spa
         plugins,
     } = config;
 
+    apply_runtime_defaults(&mut zenoh)?;
     zenoh
         .insert_json5("timestamping/enabled", "true")
         .expect("valid timestamping config");
@@ -435,7 +438,10 @@ async fn plugin_ready(
         () = ready.notified() => Ok(()),
         result = task => match result {
             Ok(Ok(())) => Err(anyhow::anyhow!("plugin {name} stopped before it was ready")),
-            Ok(Err(err)) => Err(anyhow::anyhow!("plugin {name} failed to start: {err}")),
+            Ok(Err(err)) => Err(anyhow::anyhow!(
+                "plugin {name} failed to start: {}",
+                plugins::with_causes(err.as_ref())
+            )),
             Err(err) => Err(anyhow::anyhow!("plugin {name} failed to start: {err}")),
         },
     }
@@ -461,6 +467,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{Started, plugin_ready, start_in_order};
+    use test_framework::overlay::MulticastGroup;
 
     #[tokio::test]
     async fn ready_then_ok_is_ready() {
@@ -516,6 +523,20 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("plugin test failed to start: boom"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn err_before_ready_names_its_cause() {
+        let mut handle = task(async { Err(anyhow::anyhow!("inner").context("outer").into()) });
+
+        let err = plugin_ready("test", swarm_api::Ready::default(), &mut handle)
+            .await
+            .expect_err("task failed before ready");
+        assert!(
+            err.to_string()
+                .contains("plugin test failed to start: outer: inner"),
             "{err}"
         );
     }
@@ -617,6 +638,137 @@ mod tests {
                 .contains("startup timed out waiting for [first]"),
             "{err}"
         );
+    }
+
+    #[cfg(feature = "plugin-db")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_plugin_failing_before_ready_fails_startup() {
+        let db = crate::plugins::db::config::Config {
+            load_from: vec![crate::plugins::db::config::LoadSpec {
+                scope: None,
+                prefix: None,
+                max_depth: None,
+                path: "/nonexistent/myrmic-startup-supervision".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let config = node_config(crate::config::PluginConfigs {
+            db: Some(db),
+            ..Default::default()
+        });
+
+        let result = timeout(
+            Duration::from_secs(10),
+            super::Swarm::new(config).wait_in_place(),
+        )
+        .await
+        .expect("startup must fail fast, not run into a timeout");
+
+        let Err(err) = result else {
+            panic!("startup must fail when the db plugin cannot load its data");
+        };
+        let message = format!("{err:#}");
+        assert!(message.contains("plugin db failed to start"), "{message}");
+        assert!(message.contains("unable to read"), "{message}");
+    }
+
+    #[cfg(feature = "plugin-mqtt")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_plugin_failing_after_ready_is_reported() {
+        // the v4 and the v5 listener on the same port: the second one to bind fails
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("failed to find a free port")
+            .port();
+        let mqtt = crate::plugins::mqtt::config::Config {
+            router: None,
+            v4: vec![mqtt_listener("v4-clash", port)],
+            v5: vec![mqtt_listener("v5-clash", port)],
+            ws: vec![],
+            allow: vec![],
+        };
+        let config = node_config(crate::config::PluginConfigs {
+            mqtt: Some(mqtt),
+            ..Default::default()
+        });
+
+        let mut spawned = super::Swarm::new(config)
+            .wait_in_place()
+            .await
+            .expect("the listener fails after mqtt got ready, startup must succeed");
+
+        let err = timeout(Duration::from_secs(10), spawned.plugin_failure())
+            .await
+            .expect("the failing listener must be reported");
+        spawned.kill_async().await;
+
+        let message = format!("{err:#}");
+        assert!(message.contains("plugin mqtt failed"), "{message}");
+        assert!(message.contains("Address already in use"), "{message}");
+    }
+
+    #[cfg(feature = "plugin-gateway")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_gateway_on_a_taken_port_says_the_port_is_in_use() {
+        let taken = std::net::TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))
+            .expect("failed to take a port");
+        let port = taken.local_addr().expect("taken port").port();
+        let config = node_config(crate::config::PluginConfigs {
+            gateway: Some(swarm_gateway::Config {
+                port: Some(port),
+                over_https: false,
+                session_inactivity_timer_secs: None,
+                routing: None,
+                anonymous: false,
+            }),
+            ..Default::default()
+        });
+
+        let result = timeout(
+            Duration::from_secs(10),
+            super::Swarm::new(config).wait_in_place(),
+        )
+        .await
+        .expect("startup must fail fast, not run into a timeout");
+
+        let Err(err) = result else {
+            panic!("startup must fail when the gateway's port is taken");
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("plugin gateway failed to start"),
+            "{message}"
+        );
+        assert!(message.contains(&format!(":{port}")), "{message}");
+        assert!(message.contains("Address already in use"), "{message}");
+    }
+
+    /// A node with `plugins`, alone on a multicast group of its own.
+    fn node_config(plugins: crate::config::PluginConfigs) -> super::SwarmConfig {
+        let group = MulticastGroup::new_local();
+        super::SwarmConfig {
+            zenoh: group.get_zenoh_config(),
+            telemetry: Default::default(),
+            plugins,
+        }
+    }
+
+    #[cfg(feature = "plugin-mqtt")]
+    fn mqtt_listener(name: &str, port: u16) -> rumqttd::ServerSettings {
+        rumqttd::ServerSettings {
+            name: name.to_owned(),
+            listen: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            tls: None,
+            next_connection_delay_ms: 1,
+            connections: rumqttd::ConnectionSettings {
+                connection_timeout_ms: 60000,
+                max_payload_size: 20480,
+                max_inflight_count: 100,
+                auth: None,
+                external_auth: None,
+                dynamic_filters: true,
+            },
+        }
     }
 
     const BUDGET: Duration = Duration::from_secs(30);

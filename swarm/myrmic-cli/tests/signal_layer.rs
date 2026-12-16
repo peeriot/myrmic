@@ -250,3 +250,33 @@ fn new_seeds_the_lockfile_of_a_local_sdk() {
     let seeded = std::fs::read_to_string(dir.join("Cargo.lock")).expect("seeded lock");
     assert_eq!(seeded, sdk_lock, "the sdk lockfile is copied as is");
 }
+
+#[test]
+fn new_refuses_to_overwrite_existing_files() {
+    const USER_PIPELINE: &str = "# the user's own pipeline\n";
+    let project_dir =
+        tempfile::TempDir::with_prefix("myrmic-").expect("can always create a tempdir");
+    let dir = project_dir.path().join("demo");
+    std::fs::create_dir_all(&dir).expect("create existing dir");
+    std::fs::write(dir.join("pipeline.yml"), USER_PIPELINE).expect("write user pipeline");
+
+    let output = project(&["signal-layer", "new"], &dir);
+
+    assert!(
+        !output.status.success(),
+        "scaffolding over an existing pipeline must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("pipeline.yml") && stderr.contains("--force"),
+        "the error should name the file and how to overwrite it:\n{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pipeline.yml")).expect("read pipeline"),
+        USER_PIPELINE
+    );
+    assert!(
+        !dir.join("Cargo.toml").exists(),
+        "a refused scaffold must not write the files that had no conflict either"
+    );
+}

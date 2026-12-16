@@ -1,42 +1,38 @@
 use cell_protocol::{BlobHash, Sri};
-use claims::{assert_err, assert_ok};
+use claims::assert_err;
 use sorg_common::RequirementTags;
+use test_framework::setup::start_cell_node;
 
-use super::{CELL_CLASS, CELL_SRI, output_marker_seen, spawn_test_app_with_dummy_cell};
+use super::{CELL_SRI, wait_for_output_marker};
+use crate::integration::cells::DUMMY_CELL;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn happy_path() {
-    let (test_app, sorg) = spawn_test_app_with_dummy_cell().await;
-
-    let sri = Sri::from_target(CELL_SRI).unwrap();
-    let class = test_app.class_id(&format!("{CELL_CLASS}.wasm")).await;
+#[test_framework::test(worker_threads = 1)]
+async fn happy_path() -> anyhow::Result<()> {
+    let t = start_cell_node([DUMMY_CELL]).await?;
+    let sorg = t.swarm.get_sorg();
+    let sri = Sri::from_target(CELL_SRI)?;
 
     // Act — deploy by SRI + class; the deploy registers the instance, so there is no
     // separate create_instance step.
-    assert_ok!(
-        sorg.deploy_wasm_cell(sri, class, RequirementTags::default())
-            .await,
-        "deploy should succeed"
-    );
+    sorg.deploy_wasm_cell(sri, t.classes[0], RequirementTags::default())
+        .await?;
 
     // Assert — placed, and actually running: a fire-and-forget `output` command
     // reaches the cell and its DB write becomes observable.
     assert!(
-        assert_ok!(sorg.placement_exists(&sri).await),
+        sorg.placement_exists(&sri).await?,
         "cell should have a placement"
     );
-    test_app.command_send(CELL_SRI, "output", None).await;
-    assert!(
-        output_marker_seen(&test_app, CELL_SRI).await,
-        "deployed cell should process the output command (marker written)"
-    );
+    sorg.command_send(sri, "output", None, None).await?;
+    wait_for_output_marker(&t.swarm, &sri).await?;
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn unregistered_class_is_rejected() {
-    let (_test_app, sorg) = spawn_test_app_with_dummy_cell().await;
-
-    let sri = Sri::from_target("test-unregistered-class").unwrap();
+#[test_framework::test(worker_threads = 1)]
+async fn unregistered_class_is_rejected() -> anyhow::Result<()> {
+    let t = start_cell_node([]).await?;
+    let sorg = t.swarm.get_sorg();
+    let sri = Sri::from_target("test-unregistered-class")?;
 
     // Act — deploy a class that was never registered
     let result = sorg
@@ -49,27 +45,25 @@ async fn unregistered_class_is_rejected() {
 
     // Assert
     assert_err!(result, "deploying an unregistered class should fail");
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn duplicate_deploy_is_rejected() {
-    let (test_app, sorg) = spawn_test_app_with_dummy_cell().await;
-
-    let sri = Sri::from_target(CELL_SRI).unwrap();
-    let class = test_app.class_id(&format!("{CELL_CLASS}.wasm")).await;
+#[test_framework::test(worker_threads = 1)]
+async fn duplicate_deploy_is_rejected() -> anyhow::Result<()> {
+    let t = start_cell_node([DUMMY_CELL]).await?;
+    let sorg = t.swarm.get_sorg();
+    let sri = Sri::from_target(CELL_SRI)?;
 
     // Arrange — deploy once (this also registers the instance)
-    assert_ok!(
-        sorg.deploy_wasm_cell(sri, class, RequirementTags::default())
-            .await,
-        "first deploy should succeed"
-    );
+    sorg.deploy_wasm_cell(sri, t.classes[0], RequirementTags::default())
+        .await?;
 
     // Act — deploy the same SRI again
     let result = sorg
-        .deploy_wasm_cell(sri, class, RequirementTags::default())
+        .deploy_wasm_cell(sri, t.classes[0], RequirementTags::default())
         .await;
 
     // Assert
     assert_err!(result, "deploying an already-deployed cell should fail");
+    Ok(())
 }

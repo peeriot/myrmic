@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::wasm::{
     cell::state::CellState,
-    host_functions::{as_slice, as_slice_mut},
+    host_functions::{as_slice, as_slice_mut, tri},
 };
 use cell_protocol::{BlobHash, Gen, Sri};
 use myrmic_common::cells::{
@@ -63,7 +63,7 @@ pub(crate) async fn spawn_cell(
     out_sri_ptr: u32,
 ) -> i32 {
     let request = {
-        let bytes = as_slice(&mut caller, buffer_ptr as usize, length as usize);
+        let bytes = tri!(as_slice(&mut caller, buffer_ptr as usize, length as usize));
         match postcard::from_bytes::<SpawnRequest>(bytes) {
             Ok(r) => r,
             Err(err) => {
@@ -72,6 +72,12 @@ pub(crate) async fn spawn_cell(
             }
         }
     };
+
+    // Refuse a bad out-pointer before the child is deployed, so the refusal
+    // leaves no orphan behind.
+    if let Err(code) = as_slice_mut(&mut caller, out_sri_ptr as usize, 16) {
+        return code;
+    }
 
     let session = caller.data().session().clone();
     // The spawn tree is the name tree: the child's SRI is derived from the
@@ -140,7 +146,7 @@ pub(crate) async fn spawn_cell(
     }
 
     // Hand the derived child SRI back to the caller (16 raw UUID bytes).
-    let out = as_slice_mut(&mut caller, out_sri_ptr as usize, 16);
+    let out = tri!(as_slice_mut(&mut caller, out_sri_ptr as usize, 16));
     out.copy_from_slice(&child.to_bytes());
 
     SUCCESS
@@ -280,7 +286,7 @@ pub(crate) async fn terminate_cell(
     length: u32,
 ) -> i32 {
     let sri = {
-        let bytes = as_slice(&mut caller, buffer_ptr as usize, length as usize);
+        let bytes = tri!(as_slice(&mut caller, buffer_ptr as usize, length as usize));
         let target = match std::str::from_utf8(bytes) {
             Ok(s) => s,
             Err(err) => {

@@ -14,7 +14,7 @@ use std::{path::PathBuf, sync::Arc};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 
-use myrmic_common::types::error::{EINVAL, ESTALE};
+use myrmic_common::types::error::{EFAULT, EINVAL, ESTALE};
 use signal_layer_ipc::{OutletStore, StoreRead, StoreWrite, TapStore};
 use wasmtime::{Config, Engine, Instance, Linker, Module, Store};
 
@@ -231,7 +231,7 @@ async fn write_accepted_rejected_and_stale_handle() {
 }
 
 #[tokio::test]
-async fn write_negative_and_oversized_buf_len_return_minus_one() {
+async fn write_negative_buf_len_returns_efault_and_oversized_minus_one() {
     let dir = TempDir::new().unwrap();
     let (mut store, instance) = build_instance(spawn_server(&dir)).await;
 
@@ -245,7 +245,7 @@ async fn write_negative_and_oversized_buf_len_return_minus_one() {
         .call_async(&mut store, (vh, 0, -1))
         .await
         .expect("call with negative len");
-    assert_eq!(negative, -1, "negative buf_len must return -1");
+    assert_eq!(negative, EFAULT, "negative buf_len must return EFAULT");
 
     let oversized_len =
         i32::try_from(signal_layer_ipc::MAX_OUTLET_WRITE_LEN + 1).expect("bound fits i32");

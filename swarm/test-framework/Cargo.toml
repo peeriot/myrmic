@@ -12,6 +12,7 @@ anyhow = { workspace = true }
 bollard = { workspace = true }
 bytes = { workspace = true }
 config = { workspace = true }
+rand = { workspace = true }
 rumqttc = { workspace = true }
 rumqttd = { workspace = true }
 cell-protocol = { workspace = true, default-features = true }
@@ -32,12 +33,14 @@ sorg-client = { workspace = true }
 sorg-common = { workspace = true }
 swarm = { workspace = true }
 swarm-telemetry = { workspace = true }
+test-fixtures = { workspace = true }
+test-framework-macros = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["process", "net", "time", "sync", "rt"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "json"] }
 uuid = { workspace = true, features = ["v4"] }
 zenoh = { workspace = true, features = ["transport_tcp", "unstable"] }
 

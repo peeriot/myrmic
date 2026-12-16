@@ -3,22 +3,25 @@
 //! test's tokio runtime, with no CLI in between.
 //!
 //! A test uses it for what a CLI runtime can't give: a node with only some plugins (e.g. an
-//! orchestrator without execution), a zid the test chooses, or the node's log events in the test
-//! process, where a tracing subscriber of the test can watch them. For everything else, a
+//! orchestrator without execution), or a zid the test chooses. For everything else, a
 //! [`crate::myrmic`] runtime is closer to what users run.
 //!
 //! # Using it
 //!
 //! ```ignore
 //! use test_framework::{
-//!     World, in_process,
-//!     overlay::Overlay,
+//!     in_process,
+//!     overlay::MulticastGroup,
 //!     swarm::rt::{Running, Stopped},
 //! };
 //!
-//! let group = Overlay::new(&World::local()).new_multicast_group();
-//! let rt = in_process::StoppedRt::new(&group).orchestration().db().start().await?; // running
-//! let session = zenoh::open(group.get_zenoh_config()).await.unwrap(); // a peer on its group
+//! let group = MulticastGroup::new_local();
+//! let rt = in_process::StoppedRt::new(&group)
+//!     .orchestration(Default::default())
+//!     .db()
+//!     .start()
+//!     .await?; // running
+//! let session = zenoh::open(group.get_zenoh_config()).await.unwrap(); // a router on its group
 //! let rt = rt.delete().await?; // stopped: the node has left the network
 //! let rt = rt.start().await?; // running again, under the same zid
 //! ```
@@ -26,8 +29,11 @@
 //! - [`StoppedRt`] is a builder that describes the whole node: its plugins, its zid and its mode.
 //!   [`rt::Stopped::start`] builds the node's config from it, with the zenoh settings the
 //!   overlay gives the node.
-//! - A new [`StoppedRt`] runs no plugin. Each plugin method adds one plugin with its default
-//!   config.
+//! - A new [`StoppedRt`] runs no plugin. Each plugin method adds one plugin. The orchestration and
+//!   execution methods take the plugin's config, the type the node library reads that plugin's
+//!   section of a config file into. The db plugin has no such method: its config can put the
+//!   database in a directory, which an in-process node doesn't support (see the design notes).
+//!   [`StoppedRt::db_gc_interval`] sets the one db setting a test needs, its GC interval.
 //! - [`StoppedRt::new`] picks a random zid, and the node keeps it, so starting it again brings
 //!   back the same node. [`StoppedRt::zid`] sets a zid of the test's choice, for tests where the
 //!   zid itself matters (an orchestrator's zid is its priority for leadership).
@@ -38,8 +44,9 @@
 //!   restart uses a [`crate::myrmic`] runtime with `persistent`.
 //! - Unlike [`crate::myrmic::RunningRt`], it has neither `kill` nor `pause`: closing its zenoh
 //!   session always says goodbye to the other nodes, and there is no process of its own to freeze.
-//! - Its log events go to the test process's tracing subscriber. A test that watches them (e.g.
-//!   with sorg-tests' log tracker) installs its subscriber before the first start. Otherwise the
+//! - Its log events go to the test process's tracing subscriber. A test that filters or watches
+//!   them (e.g. with [`crate::enable_test_logging`]) installs its subscriber before the first
+//!   start. Otherwise the
 //!   first start installs a plain subscriber that writes to the test's output.
 //!
 //! # Design notes
@@ -61,6 +68,8 @@
 //! plugin tasks have ended, because their handles are private to the node library. With an
 //! in-memory database, nothing depends on them having ended.
 
+use std::time::Duration;
+
 use zenoh::config::{WhatAmI, ZenohId};
 
 use crate::{host, overlay, swarm::rt};
@@ -71,9 +80,13 @@ pub struct StoppedRt {
     zid: ZenohId,
     /// the runtime as a member of its overlay, which tells it its links at start
     ovl_member: overlay::Member,
-    orchestration: bool,
+    /// the orchestration plugin's config, if the node runs it
+    orchestration: Option<swarm::OrchestrationConfig>,
     db: bool,
-    execution: bool,
+    /// the db's GC interval, if not the db's default
+    db_gc_interval: Option<Duration>,
+    /// the execution plugin's config, if the node runs it
+    execution: Option<sorg_common::ExecConfig>,
     /// a peer, unless [`Self::router_mode`] made it a router
     mode: WhatAmI,
 }
@@ -87,9 +100,10 @@ impl StoppedRt {
             // `ZenohId`'s default is a random id
             zid: ZenohId::default(),
             ovl_member: attachment.add_member(host::get_local_id()),
-            orchestration: false,
+            orchestration: None,
             db: false,
-            execution: false,
+            db_gc_interval: None,
+            execution: None,
             mode: WhatAmI::Peer,
         }
     }
@@ -108,9 +122,9 @@ impl StoppedRt {
         self
     }
 
-    /// run the orchestration plugin
-    pub fn orchestration(mut self) -> Self {
-        self.orchestration = true;
+    /// run the orchestration plugin with `orchestration`
+    pub fn orchestration(mut self, orchestration: swarm::OrchestrationConfig) -> Self {
+        self.orchestration = Some(orchestration);
         self
     }
 
@@ -120,9 +134,17 @@ impl StoppedRt {
         self
     }
 
-    /// run the execution plugin
-    pub fn execution(mut self) -> Self {
-        self.execution = true;
+    /// Run the db's GC every `interval`, e.g. to see data expire within a test; implies
+    /// [`Self::db`].
+    pub fn db_gc_interval(mut self, interval: Duration) -> Self {
+        self.db = true;
+        self.db_gc_interval = Some(interval);
+        self
+    }
+
+    /// run the execution plugin with `execution`
+    pub fn execution(mut self, execution: sorg_common::ExecConfig) -> Self {
+        self.execution = Some(execution);
         self
     }
 
@@ -138,9 +160,13 @@ impl StoppedRt {
             .zenoh
             .set_id(Some(self.zid))
             .expect("setting a zenoh id cannot fail");
-        config.plugins.orchestration = self.orchestration.then(Default::default);
-        config.plugins.db = self.db.then(Default::default);
-        config.plugins.execution = self.execution.then(Default::default);
+        config.plugins.orchestration.clone_from(&self.orchestration);
+        config.plugins.db = self.db.then(|| {
+            let mut db = swarm::DbConfig::default();
+            db.store.gc_interval = self.db_gc_interval;
+            db
+        });
+        config.plugins.execution.clone_from(&self.execution);
         config
             .zenoh
             .set_mode(Some(self.mode))

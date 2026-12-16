@@ -22,13 +22,16 @@ fn log_body(record: &LogRecord) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn reload() {
+async fn reload() -> anyhow::Result<()> {
     let run_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
 
-    let test_runtime = test_runtime::TestRuntime::spawn("warn", None, Some("1h"), "60s").await;
+    let mut config = test_runtime::node_config();
+    config.telemetry.logs.env_filter = Some("warn".to_owned());
+    config.telemetry.db_retention = Some(Duration::from_secs(3600).into());
+    let test_runtime = test_runtime::TestRuntime::spawn(config).await;
 
     let guard = test_runtime
         .spawned
@@ -50,7 +53,7 @@ async fn reload() {
             log_body,
             |l| l == before_warn.as_str(),
         )
-        .await;
+        .await?;
 
     assert!(bodies.contains(&before_warn));
     // the info is skipped due to the initial filter level being WARN
@@ -81,11 +84,12 @@ async fn reload() {
             log_body,
             |l| l == after_warn.as_str(),
         )
-        .await;
+        .await?;
 
     // now that the filter level is changed to INFO, the info message also must be found
     assert!(bodies.contains(&after_info));
     assert!(bodies.contains(&after_warn));
 
     test_runtime.shutdown().await;
+    Ok(())
 }

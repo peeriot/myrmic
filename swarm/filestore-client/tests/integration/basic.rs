@@ -1,12 +1,14 @@
 use std::time::Duration;
 
 use claims::{assert_err, assert_none, assert_ok, assert_some};
-use sorg_tests::{data_file, enable_test_logging, load_into_db};
+use test_framework::enable_test_logging;
 
-use crate::integration::{set_up_client, set_up_file_store, set_up_swarm_without_file_store};
+use crate::integration::{
+    load_into_db, set_up_client, set_up_file_store, set_up_swarm_without_file_store,
+};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn fs_presence_reported() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn fs_presence_reported() -> anyhow::Result<()> {
     // Arrange - client (other session than the fs, since this will be typical)
     enable_test_logging("debug");
     let client = set_up_client().await;
@@ -20,10 +22,11 @@ pub async fn fs_presence_reported() {
 
     // Assert II - fs present
     assert!(isolated.client.is_fs_present().await);
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn fs_absence_reported() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn fs_absence_reported() -> anyhow::Result<()> {
     // Arrange - client (other session than the fs, since this will be typical)
     enable_test_logging("debug");
     let client = set_up_client().await;
@@ -37,10 +40,11 @@ pub async fn fs_absence_reported() {
 
     // Assert II - fs still absent
     assert!(!isolated.client.is_fs_present().await);
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn file_presence_reported() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn file_presence_reported() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange - client (other session than the fs, since this will be typical)
@@ -53,7 +57,7 @@ pub async fn file_presence_reported() {
 
     // Act II - deploy filestore
     let isolated = set_up_file_store().await;
-    load_into_db(data_file!("example.txt"), &isolated.handle).await;
+    load_into_db("example.txt", &isolated.node).await;
 
     // Assert II - check that present/absent files are reported as such
     assert!(
@@ -70,10 +74,11 @@ pub async fn file_presence_reported() {
             .await
             .unwrap()
     );
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn file_provided() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn file_provided() -> anyhow::Result<()> {
     enable_test_logging("debug");
     // Arrange - client (other session than the fs, since this will be typical)
     let client = set_up_client().await;
@@ -85,7 +90,7 @@ pub async fn file_provided() {
 
     // Act II - deploy filestore
     let isolated = set_up_file_store().await;
-    load_into_db(data_file!("example.txt"), &isolated.handle).await;
+    load_into_db("example.txt", &isolated.node).await;
 
     // Assert II - check that we get the file which is there and a 'None' for the absent file
     assert_none!(isolated.client.get_file(file_path_absent).await.unwrap());
@@ -93,10 +98,11 @@ pub async fn file_provided() {
     let expected_str = "example file";
     let read_str = String::from_utf8(bytes).unwrap();
     assert_eq!(expected_str, read_str);
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn file_storage_and_deletion() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn file_storage_and_deletion() -> anyhow::Result<()> {
     enable_test_logging("debug");
 
     // Arrange - client (other session than the fs, since this will be typical)
@@ -133,10 +139,11 @@ pub async fn file_storage_and_deletion() {
 
     // Assert III - assert that the file is absent again
     assert!(!client.is_file_present(file_path_store).await.unwrap());
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn store_file_hashed_returns_hash() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn store_file_hashed_returns_hash() -> anyhow::Result<()> {
     enable_test_logging("debug");
     let isolated = set_up_file_store().await;
     let client = isolated.client;
@@ -151,10 +158,11 @@ pub async fn store_file_hashed_returns_hash() {
     assert!(!hash.is_empty());
     let retrieved = assert_some!(assert_ok!(client.get_file(name).await));
     assert_eq!(content, retrieved);
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn get_file_by_hash_happy_path() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn get_file_by_hash_happy_path() -> anyhow::Result<()> {
     enable_test_logging("debug");
     let isolated = set_up_file_store().await;
     let client = isolated.client;
@@ -168,10 +176,11 @@ pub async fn get_file_by_hash_happy_path() {
     // Act + Assert — retrieve by hash, verify bytes match
     let retrieved = assert_some!(assert_ok!(client.get_file_by_hash(&hash).await));
     assert_eq!(content, retrieved);
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn get_file_by_hash_not_found() {
+#[test_framework::test(worker_threads = 1)]
+pub async fn get_file_by_hash_not_found() -> anyhow::Result<()> {
     enable_test_logging("debug");
     let isolated = set_up_file_store().await;
     let client = isolated.client;
@@ -182,4 +191,5 @@ pub async fn get_file_by_hash_not_found() {
             .get_file_by_hash("000000000000000000000000000000000000000000000000000000000000dead")
             .await
     ));
+    Ok(())
 }

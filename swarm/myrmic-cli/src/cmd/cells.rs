@@ -1,6 +1,7 @@
 use crate::args::Ctx;
 
 mod classes;
+mod dead_letters;
 mod status;
 mod teardown;
 
@@ -23,6 +24,11 @@ pub enum Cmd {
     /// lists registered classes.
     #[clap(alias = "class")]
     Classes(classes::Classes),
+    /// Inspect the messages a cell could not process.
+    ///
+    /// Lists or shows the dead letters of a cell: commands and events that
+    /// failed too often, commands without a handler, undecodable messages.
+    DeadLetters(dead_letters::DeadLetters),
     /// Show the status of deployed cells.
     ///
     /// Given one or more SRIs or SRNs, renders each match with its whole spawn
@@ -40,6 +46,7 @@ pub async fn handle(ctx: Ctx, cmd: Cells) -> anyhow::Result<()> {
 
     match cmd {
         Cmd::Classes(cmd) => classes::handle(ctx, cmd).await,
+        Cmd::DeadLetters(cmd) => dead_letters::handle(ctx, cmd).await,
         Cmd::Status(cmd) => status::handle(ctx, cmd).await,
         Cmd::Teardown(cmd) => teardown::handle(ctx, cmd).await,
     }

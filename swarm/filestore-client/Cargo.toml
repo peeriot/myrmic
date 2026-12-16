@@ -21,7 +21,7 @@ db-client = { workspace = true, features = ["zenoh"] }
 tokio = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
-sorg-tests = { workspace = true }
 claims = { workspace = true }
-swarm = { workspace = true }
+test-framework = { workspace = true }

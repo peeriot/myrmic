@@ -44,12 +44,11 @@
   },
 
   listen: {
+    // A plain list, so the port applies in every mode, `peer` and `client`
+    // included, and survives the router defaults of a runtime.
     port(port):: z({
       listen: {
-        endpoints: {
-          router: ['tcp/[::]:' + port],
-          peer: ['tcp/[::]:0'],
-        },
+        endpoints: ['tcp/[::]:' + port],
       },
     }),
     endpoints(endpoints):: z({

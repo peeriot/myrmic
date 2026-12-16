@@ -60,7 +60,7 @@ fn write_duration(
         return GENERIC_ERROR;
     }
 
-    let data = as_slice_mut(&mut caller, buffer_ptr as usize, n_bytes);
+    let data = tri!(as_slice_mut(&mut caller, buffer_ptr as usize, n_bytes));
     data.copy_from_slice(encoded);
 
     n_bytes

@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use signal_layer_types::MAX_SOURCE_ID_LEN;
 
 use crate::descriptor::{ConfigField, DriverSchema, OutputMode, Scope};
 use crate::manifest::BoardManifest;
@@ -43,10 +44,18 @@ pub fn validate_rust_ident(s: &str) -> Result<(), String> {
 
 /// Capacity of the tap registry in the Signal Layer runtime.
 /// Must stay in sync with `signal_layer_core::MAX_TAPS`.
-const MAX_TAPS: usize = 16;
+const MAX_TAPS: usize = 32;
 
-/// Number of taps automatically injected by codegen (e.g. `_signal_layer_health`).
-const AUTO_TAPS: usize = 1;
+/// Number of taps codegen injects for `pipeline`: the shared
+/// `_signal_layer_health` event tap plus one retained health tap per source.
+/// A pipeline without sources gets none.
+fn injected_tap_count(pipeline: &PipelineFile) -> usize {
+    if pipeline.sources.is_empty() {
+        0
+    } else {
+        1 + pipeline.sources.len()
+    }
+}
 
 /// Capacity of the outlet registry in the Signal Layer runtime.
 /// Must stay in sync with `signal_layer_core::MAX_OUTLETS`.
@@ -290,16 +299,9 @@ pub fn validate_pipeline_against_manifest(
         }
     }
 
-    // Enforce registry capacity — codegen auto-injects AUTO_TAPS additional taps
-    // only when the pipeline has at least one source (the `_signal_layer_health`
-    // tap is per-pipeline, gated by source presence). A source-less pipeline
-    // therefore gets the full MAX_TAPS budget.
-    let reserved = if pipeline.sources.is_empty() {
-        0
-    } else {
-        AUTO_TAPS
-    };
-    let user_tap_limit = MAX_TAPS - reserved;
+    // Enforce registry capacity, less the taps codegen injects itself.
+    let reserved = injected_tap_count(pipeline);
+    let user_tap_limit = MAX_TAPS.saturating_sub(reserved);
     if pipeline.taps.len() > user_tap_limit {
         errors.push(ValidationError::new(format!(
             "pipeline defines {} taps but the registry holds at most {} \
@@ -339,6 +341,33 @@ pub fn validate_pipeline_against_manifest(
             errors.push(ValidationError::new(format!(
                 "duplicate source id `{}`",
                 src.id
+            )));
+        }
+    }
+
+    // Each source gets a generated static named after its id in upper case with
+    // `-` as `_`, so two ids that only differ there would collide.
+    let mut seen_statics: std::collections::HashMap<String, &str> =
+        std::collections::HashMap::new();
+    for src in &pipeline.sources {
+        let key = src.id.to_uppercase().replace('-', "_");
+        if let Some(other) = seen_statics.insert(key, src.id.as_str())
+            && other != src.id
+        {
+            errors.push(ValidationError::new(format!(
+                "source ids `{other}` and `{}` differ only in case or `-`/`_`",
+                src.id
+            )));
+        }
+    }
+
+    // A health event carries the source id in a fixed-size field.
+    for src in &pipeline.sources {
+        if src.id.len() > MAX_SOURCE_ID_LEN {
+            errors.push(ValidationError::new(format!(
+                "source id `{}` is {} bytes long; at most {MAX_SOURCE_ID_LEN} are allowed",
+                src.id,
+                src.id.len()
             )));
         }
     }
@@ -1964,7 +1993,8 @@ devices:
     #[test]
     fn tap_count_at_limit_passes() {
         let manifest = simple_manifest();
-        let taps: Vec<Tap> = (0..(MAX_TAPS - AUTO_TAPS))
+        let reserved = injected_tap_count(&pipeline_with_taps(vec![]));
+        let taps: Vec<Tap> = (0..(MAX_TAPS - reserved))
             .map(|i| tap(&format!("tap{i}")))
             .collect();
         let pipeline = pipeline_with_taps(taps);
@@ -1977,7 +2007,7 @@ devices:
         );
         assert!(
             !errors.iter().any(|e| e.message.contains("registry")),
-            "exactly {}-AUTO_TAPS taps should pass: {errors:?}",
+            "{} taps less the injected ones should pass: {errors:?}",
             MAX_TAPS
         );
     }
@@ -1985,7 +2015,8 @@ devices:
     #[test]
     fn tap_count_over_limit_is_rejected() {
         let manifest = simple_manifest();
-        let taps: Vec<Tap> = (0..MAX_TAPS) // one over the user limit
+        let reserved = injected_tap_count(&pipeline_with_taps(vec![]));
+        let taps: Vec<Tap> = (0..=(MAX_TAPS - reserved))
             .map(|i| tap(&format!("tap{i}")))
             .collect();
         let pipeline = pipeline_with_taps(taps);
@@ -1998,6 +2029,72 @@ devices:
         );
         assert!(
             errors.iter().any(|e| e.message.contains("registry")),
+            "got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn every_source_reserves_a_health_tap() {
+        let mut pipeline = pipeline_with_taps(vec![]);
+        assert_eq!(injected_tap_count(&pipeline), 2);
+        pipeline.sources.push(Source {
+            id: "second".into(),
+            device: "bme280".into(),
+            config: IndexMap::new(),
+        });
+        assert_eq!(injected_tap_count(&pipeline), 3);
+    }
+
+    #[test]
+    fn source_id_longer_than_a_health_event_can_carry_is_rejected() {
+        let manifest = simple_manifest();
+        let mut pipeline = pipeline_with_source("bme280", &[]);
+        pipeline.sources[0].id = "s".repeat(MAX_SOURCE_ID_LEN + 1);
+        let errors = validate_pipeline_against_manifest(
+            &pipeline,
+            &manifest,
+            &IndexMap::new(),
+            &IndexMap::new(),
+            32,
+        );
+        assert!(
+            errors.iter().any(|e| e.message.contains("bytes long")),
+            "got: {errors:?}"
+        );
+
+        pipeline.sources[0].id = "s".repeat(MAX_SOURCE_ID_LEN);
+        let errors = validate_pipeline_against_manifest(
+            &pipeline,
+            &manifest,
+            &IndexMap::new(),
+            &IndexMap::new(),
+            32,
+        );
+        assert!(
+            !errors.iter().any(|e| e.message.contains("bytes long")),
+            "got: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn source_ids_that_collide_as_statics_are_rejected() {
+        let manifest = simple_manifest();
+        let mut pipeline = pipeline_with_source("bme280", &[]);
+        pipeline.sources[0].id = "room-temp".into();
+        pipeline.sources.push(Source {
+            id: "Room_Temp".into(),
+            device: "bme280".into(),
+            config: IndexMap::new(),
+        });
+        let errors = validate_pipeline_against_manifest(
+            &pipeline,
+            &manifest,
+            &IndexMap::new(),
+            &IndexMap::new(),
+            32,
+        );
+        assert!(
+            errors.iter().any(|e| e.message.contains("differ only in")),
             "got: {errors:?}"
         );
     }
