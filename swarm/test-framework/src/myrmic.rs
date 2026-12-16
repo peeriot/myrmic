@@ -39,7 +39,8 @@ use crate::{
     myrmic::cell::{CellSpec, DeployedApp, DeployedCell, TargetTempDir},
     overlay,
     swarm::rt,
-    wait::{DEFAULT_TIMEOUT, Timeout, wait_for},
+    wait::Timeout,
+    wait_for_value,
 };
 
 pub mod backend;
@@ -325,13 +326,11 @@ where
         } else {
             format!("SRI `{sri}` to leave `cells status`")
         };
-        // a failing `cells status` ends the wait with its error
-        wait_for(DEFAULT_TIMEOUT, &waited_for, || async {
-            self.is_sri_deployed(sri)
-                .await
-                .map(|is_deployed| (is_deployed == deployed).then_some(()))
-        })
-        .await?
+        wait_for_value! { what: waited_for;
+            // a failing `cells status` ends the wait with its error
+            (self.is_sri_deployed(sri).await? == deployed).then_some(())
+        }?;
+        Ok(())
     }
 }
 

@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use test_framework::{
-    assert_eventually,
     in_process::StoppedRt,
     overlay::MulticastGroup,
     start_runtimes,
@@ -11,6 +10,7 @@ use test_framework::{
         Swarm,
         rt::{Running, Stopped},
     },
+    wait_until,
 };
 use zenoh::config::ZenohId;
 
@@ -29,16 +29,14 @@ async fn a_deleted_node_leaves_the_network() -> anyhow::Result<()> {
     let session = zenoh::open(group.get_zenoh_config())
         .await
         .map_err(|err| anyhow::anyhow!("failed to open a zenoh session: {err}"))?;
-    assert_eventually!(
-        SEEN,
-        sees(&session, zid).await,
+    assert!(
+        wait_until! { timeout: SEEN; sees(&session, zid).await },
         "the started node never showed up"
     );
 
     rt.delete().await?;
-    assert_eventually!(
-        SEEN,
-        !sees(&session, zid).await,
+    assert!(
+        wait_until! { timeout: SEEN; !sees(&session, zid).await },
         "the deleted node is still there"
     );
     Ok(())
@@ -59,9 +57,8 @@ async fn a_restarted_node_keeps_its_zid() -> anyhow::Result<()> {
 
     // kept alive until the check: dropping it would delete the node again
     let _restarted = rt.delete().await?.start().await?;
-    assert_eventually!(
-        SEEN,
-        sees(&session, zid).await,
+    assert!(
+        wait_until! { timeout: SEEN; sees(&session, zid).await },
         "the restarted node is not there under its old zid"
     );
     Ok(())

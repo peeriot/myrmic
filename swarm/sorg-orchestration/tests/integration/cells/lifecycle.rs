@@ -8,7 +8,7 @@ use test_framework::{
     overlay::MulticastGroup,
     setup::{Fixture, start_cell_node, start_in_process_node},
     swarm::{SorgExt, Swarm},
-    wait::wait_for,
+    wait_for_value,
 };
 
 use crate::integration::to_sri;
@@ -38,18 +38,13 @@ pub(super) fn incr_payload(by: i32) -> Vec<u8> {
 /// the DB write lands asynchronously: we poll rather than read once.
 async fn wait_for_count(swarm: &Swarm, want: i32) -> anyhow::Result<()> {
     let scope = scope_of_cell(to_sri(COUNTER_SRI));
-    wait_for(
-        Duration::from_millis(2500),
-        &format!("the counter cell's count to reach {want}"),
-        || async {
-            let raw = swarm.get_db().get(scope.clone(), COUNT_KEY).await?;
-            let count = raw
-                .map(|raw| postcard::from_bytes::<i32>(&raw))
-                .transpose()?;
-            Ok::<_, anyhow::Error>((count == Some(want)).then_some(()))
-        },
-    )
-    .await??;
+    wait_for_value! { what: format!("the counter cell's count to reach {want}"), timeout: 2500 ms;
+        let raw = swarm.get_db().get(scope.clone(), COUNT_KEY).await?;
+        let count = raw
+            .map(|raw| postcard::from_bytes::<i32>(&raw))
+            .transpose()?;
+        (count == Some(want)).then_some(())
+    }?;
     Ok(())
 }
 

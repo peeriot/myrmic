@@ -5,7 +5,7 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsage
 use rumqttd::{Broker, Config};
 use rustls::{RootCertStore, crypto::ring::default_provider, pki_types::CertificateDer};
 use tempfile::{TempDir, tempdir};
-use test_framework::wait_until;
+use test_framework::{wait::Timeout, wait_for_value};
 use tokio::{fs, net::TcpStream};
 
 const BROKER_HOST: &str = "localhost";
@@ -115,10 +115,16 @@ dynamic_filters = true
                 .start()
                 .expect("failed to start tls broker");
         });
-        wait_for_broker(BROKER_HOST, plain_port).await;
-        wait_for_broker(BROKER_HOST, tls_port).await;
+        wait_for_broker(BROKER_HOST, plain_port)
+            .await
+            .expect("the test broker did not start");
+        wait_for_broker(BROKER_HOST, tls_port)
+            .await
+            .expect("the test broker did not start");
         if let Some(port) = tls_v6_port {
-            wait_for_broker("::1", port).await;
+            wait_for_broker("::1", port)
+                .await
+                .expect("the test broker did not start");
         }
 
         Self {
@@ -177,13 +183,11 @@ fn free_ports() -> [u16; 2] {
 /// no readiness signal to subscribe to. Probing the port is the signal: until it
 /// accepts, a client's first poll fails outright with `ConnectionRefused`, and
 /// the subscribe that follows fails with it.
-async fn wait_for_broker(host: &str, port: u16) {
-    let accepted = wait_until(BROKER_START_TIMEOUT, PROBE_INTERVAL, || async {
-        TcpStream::connect((host, port)).await.is_ok()
-    })
-    .await;
-    assert!(
-        accepted,
-        "the test broker did not accept a connection within {BROKER_START_TIMEOUT:?}"
-    );
+async fn wait_for_broker(host: &str, port: u16) -> Result<(), Timeout> {
+    wait_for_value! {
+        what: format!("the test broker to accept a connection on {host}:{port}"),
+        poll: PROBE_INTERVAL,
+        timeout: BROKER_START_TIMEOUT;
+        TcpStream::connect((host, port)).await.ok().map(drop)
+    }
 }

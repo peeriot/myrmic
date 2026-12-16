@@ -1,6 +1,6 @@
 //! Embedded MQTT broker and subscription helpers for e2e tests.
 
-use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use config::{File, FileFormat};
 use rumqttc::{AsyncClient, Event, EventLoop, MqttOptions, Outgoing, Packet, QoS};
@@ -10,7 +10,7 @@ use tokio::{
     sync::{Mutex, Semaphore, mpsc},
 };
 
-use crate::wait::wait_for;
+use crate::{wait::Timeout, wait_for_value};
 
 /// How long the broker gets to accept its first connection.
 const BROKER_START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,8 +34,9 @@ pub struct MqttBroker {
 
 impl MqttBroker {
     /// Start a broker listening on `port`, e.g. one from [`crate::host::Local::get_free_port`], and
-    /// spawn the internal monitor client. Returns once the broker accepts connections.
-    pub async fn start(port: u16) -> Self {
+    /// spawn the internal monitor client. Returns once the broker accepts connections, or fails
+    /// with [`Timeout`] if it doesn't in time.
+    pub async fn start(port: u16) -> Result<Self, Timeout> {
         let config_toml = broker_config_toml(port);
         let config: Config = config::Config::builder()
             .add_source(File::from_str(&config_toml, FileFormat::Toml))
@@ -51,15 +52,11 @@ impl MqttBroker {
 
         // The broker binds on a thread of its own, so there is no handle to await and no readiness
         // signal to subscribe to: the port accepting a connection is the signal.
-        let Ok(()) = wait_for(
-            BROKER_START_TIMEOUT,
-            "the mqtt broker to accept connections",
-            || async {
-                Ok::<_, Infallible>(TcpStream::connect(("localhost", port)).await.ok().map(drop))
-            },
-        )
-        .await
-        .expect("the mqtt broker did not start");
+        wait_for_value! {
+            what: "the mqtt broker to accept connections",
+            timeout: BROKER_START_TIMEOUT;
+            TcpStream::connect(("localhost", port)).await.ok().map(drop)
+        }?;
 
         let subscriptions: Subscriptions = Arc::default();
         let published = Arc::new(Semaphore::new(0));
@@ -74,12 +71,12 @@ impl MqttBroker {
         // Wait for the monitor connection to be acknowledged.
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        Self {
+        Ok(Self {
             _broker_thread: broker_thread,
             subscriptions,
             client,
             published,
-        }
+        })
     }
 
     /// Subscribe to `topic` and return a [`MqttSubscription`] that receives

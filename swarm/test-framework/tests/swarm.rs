@@ -21,7 +21,7 @@ use test_framework::{
         rt::{Running, Stopped},
     },
     wait::DEFAULT_TIMEOUT,
-    wait_for,
+    wait_for_value,
 };
 use zenoh::config::ZenohId;
 
@@ -194,12 +194,10 @@ async fn a_runtime_moved_to_its_own_group_is_cut_off() -> anyhow::Result<()> {
             .map_err(|err| anyhow::anyhow!("failed to open a zenoh session: {err}"))?,
     )
     .await;
-    let status = wait_for(DEFAULT_TIMEOUT, "the cut-off runtime to answer", || async {
-        lone.swarm_status()
-            .await
-            .map(|statuses| statuses.into_iter().find(|status| status.id == b.get_zid()))
-    })
-    .await??;
+    let status = wait_for_value! { what: "the cut-off runtime to answer";
+        let statuses = lone.swarm_status().await?;
+        statuses.into_iter().find(|status| status.id == b.get_zid())
+    }?;
     assert!(
         status.peers.is_empty() && status.routers.is_empty(),
         "the cut-off runtime is linked to {:?} and {:?}",
@@ -225,17 +223,11 @@ async fn a_connected_runtime_links_to_its_target() -> anyhow::Result<()> {
         .await?;
 
     let client = Client::new(target.get_session().clone()).await;
-    wait_for(
-        DEFAULT_TIMEOUT,
-        "the target to list the connected runtime",
-        || async {
-            client.own_status().await.map(|status| {
-                let zid = connected.get_zid();
-                (status.peers.contains(&zid) || status.routers.contains(&zid)).then_some(())
-            })
-        },
-    )
-    .await??;
+    wait_for_value! { what: "the target to list the connected runtime";
+        let status = client.own_status().await?;
+        let zid = connected.get_zid();
+        (status.peers.contains(&zid) || status.routers.contains(&zid)).then_some(())
+    }?;
     Ok(())
 }
 
@@ -386,17 +378,10 @@ async fn wait_until_answers_at(address: SocketAddrV4, zid: ZenohId) -> anyhow::R
         .await
         .map_err(|err| anyhow::anyhow!("failed to dial {address}: {err}"))?;
     let client = Client::new(outside).await;
-    wait_for(
-        DEFAULT_TIMEOUT,
-        "the runtime to answer at its address",
-        || async {
-            client
-                .swarm_status()
-                .await
-                .map(|statuses| statuses.iter().any(|status| status.id == zid).then_some(()))
-        },
-    )
-    .await??;
+    wait_for_value! { what: "the runtime to answer at its address";
+        let statuses = client.swarm_status().await?;
+        statuses.iter().any(|status| status.id == zid).then_some(())
+    }?;
     Ok(())
 }
 

@@ -1,12 +1,10 @@
-use std::time::Duration;
-
 use cell_protocol::{BlobHash, Sri};
 use myrmic_common::cells::{ClassRef, SpawnRequest};
 use sorg_client::Client;
 use test_framework::{
     setup::{CellNode, Fixture, start_cell_node},
     swarm::SorgExt,
-    wait::wait_for,
+    wait_for_value,
 };
 
 const SPAWN_CHILD: Fixture = Fixture {
@@ -69,17 +67,9 @@ pub(super) async fn wait_for_presence(
     sri: &Sri,
     present: bool,
 ) -> anyhow::Result<()> {
-    wait_for(
-        Duration::from_secs(5),
-        &format!("cell {sri} to reach present={present}"),
-        || async {
-            client
-                .placement_exists(sri)
-                .await
-                .map(|exists| (exists == present).then_some(()))
-        },
-    )
-    .await??;
+    wait_for_value! { what: format!("cell {sri} to reach present={present}"), timeout: 5 s;
+        (client.placement_exists(sri).await? == present).then_some(())
+    }?;
     Ok(())
 }
 

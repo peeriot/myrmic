@@ -25,7 +25,7 @@ use cell_protocol::replication::{
 use db_client::v1::Client;
 use db_commons::models::locate::HolderState;
 use db_commons::models::{self, NodeId, Scope, Subject, Version, rendezvous_hash};
-use test_framework::assert_eventually;
+use test_framework::wait_until;
 
 const PROBE_EVERY: Duration = Duration::from_millis(50);
 const RUN_CAP: Duration = Duration::from_mins(10);
@@ -249,10 +249,9 @@ async fn probe(replica: db_client::replica_v1::Client, scope: Scope, tx: flume::
 /// Writes `entry` in a transaction placed on `node`, as the CLI's write is
 /// when the routed draw picks that node. Placement can't be forced, so a
 /// begin landing elsewhere is rolled back and retried.
-async fn write_entry_on(client: &Client, node: NodeId, entry: &ReplicaEntry) {
-    assert_eventually!(
-        Duration::from_secs(30),
-        {
+async fn write_entry_on(client: &Client, node: NodeId, entry: &ReplicaEntry) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        wait_until! { timeout: 30 s;
             let tx = client
                 .send(models::tx_begin::Request {
                     constraint: models::tx_begin::Constraint::Routed(replication_scope()),
@@ -294,6 +293,7 @@ async fn write_entry_on(client: &Client, node: NodeId, entry: &ReplicaEntry) {
         },
         "the replication entry never landed on the source"
     );
+    Ok(())
 }
 
 /// When `session` hears a replication-table event: what the membership
@@ -792,7 +792,7 @@ fn print_latency(label: &str, values: &[Duration]) {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "timing harness; run on demand"]
-async fn handoff_timing() {
+async fn handoff_timing() -> anyhow::Result<()> {
     init_logging();
     let load = Load::from_env();
     let ((source, _source_drop), (target, _target_drop)) =
@@ -805,8 +805,8 @@ async fn handoff_timing() {
     let replica = db_client::replica_v1::Client::new(&source, &Subject::Scope(scope.clone()))
         .expect("unable to create replica client");
 
-    write_entry_on(&client, source_id, &entry_for(&source)).await;
-    locate_eventually(&replica, &scope, None).await;
+    write_entry_on(&client, source_id, &entry_for(&source)).await?;
+    locate_eventually(&replica, &scope, None).await?;
 
     let (insert_elapsed, digests) = insert_rows(&client, &scope, &load).await;
 
@@ -837,7 +837,7 @@ async fn handoff_timing() {
 
     let t0 = Instant::now();
     tracing::info!("handoff t0");
-    write_entry_on(&client, source_id, &entry_for(&target)).await;
+    write_entry_on(&client, source_id, &entry_for(&target)).await?;
     let config_write = t0.elapsed();
 
     // Routed reads throughout the handoff, as any client would make them.
@@ -899,6 +899,7 @@ async fn handoff_timing() {
         watch.retired,
         "the handoff did not finish within {RUN_CAP:?}"
     );
+    Ok(())
 }
 
 /// A drain whose data a replica is pulling is not stranded, however long the
@@ -907,7 +908,7 @@ async fn handoff_timing() {
 /// scope it is handing over.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "depends on the pull outlasting a 2s timeout; run on demand"]
-async fn a_drain_being_pulled_from_does_not_escalate() {
+async fn a_drain_being_pulled_from_does_not_escalate() -> anyhow::Result<()> {
     init_logging();
     // Far shorter than the pull below, far longer than a gap between pages —
     // including the occasional page that stalls for a second or so.
@@ -927,8 +928,8 @@ async fn a_drain_being_pulled_from_does_not_escalate() {
     let replica = db_client::replica_v1::Client::new(&source, &Subject::Scope(scope.clone()))
         .expect("unable to create replica client");
 
-    write_entry_on(&client, source_id, &entry_for(&source)).await;
-    locate_eventually(&replica, &scope, None).await;
+    write_entry_on(&client, source_id, &entry_for(&source)).await?;
+    locate_eventually(&replica, &scope, None).await?;
 
     let load = Load {
         rows: 100_000,
@@ -946,7 +947,7 @@ async fn a_drain_being_pulled_from_does_not_escalate() {
         .expect("the source should answer locate");
 
     let started = Instant::now();
-    write_entry_on(&client, source_id, &entry_for(&target)).await;
+    write_entry_on(&client, source_id, &entry_for(&target)).await?;
 
     // Pulled over: the target answers at the source's head.
     let holders = loop {
@@ -982,4 +983,5 @@ async fn a_drain_being_pulled_from_does_not_escalate() {
         custody.is_none(),
         "the source escalated into a custodian mid-pull"
     );
+    Ok(())
 }

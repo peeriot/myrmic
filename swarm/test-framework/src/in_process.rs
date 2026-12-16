@@ -3,8 +3,7 @@
 //! test's tokio runtime, with no CLI in between.
 //!
 //! A test uses it for what a CLI runtime can't give: a node with only some plugins (e.g. an
-//! orchestrator without execution), a zid the test chooses, or the node's log events in the test
-//! process, where a tracing subscriber of the test can watch them. For everything else, a
+//! orchestrator without execution), or a zid the test chooses. For everything else, a
 //! [`crate::myrmic`] runtime is closer to what users run.
 //!
 //! # Using it

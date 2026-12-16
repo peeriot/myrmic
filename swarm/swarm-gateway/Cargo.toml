@@ -40,3 +40,4 @@ wiremock = { workspace = true }
 chrono = { workspace = true }
 tokio-tungstenite = { workspace = true }
 rsa = { workspace = true }
+test-framework = { workspace = true }

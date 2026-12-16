@@ -1,14 +1,12 @@
 //! A panic in a child's command handler crashes the child, and its parent's
 //! monitor handler is told it `Crashed`.
 
-use std::time::Duration;
-
 use cell_protocol::{Sri, scope_of_cell};
 use myrmic_common::cells::{ClassRef, LostReason, SpawnRequest};
 use test_framework::{
     setup::{Fixture, start_cell_node},
     swarm::{SorgExt, Swarm},
-    wait::wait_for,
+    wait_for_value,
 };
 
 use super::spawning::wait_for_presence;
@@ -34,12 +32,9 @@ fn child_sri() -> anyhow::Result<Sri> {
 /// The reason the parent's monitor handler stored, once it has.
 async fn get_lost_reason(swarm: &Swarm) -> anyhow::Result<LostReason> {
     let scope = scope_of_cell(Sri::from_target(PARENT_SRN)?);
-    let raw = wait_for(
-        Duration::from_secs(10),
-        "the parent to store its child's lost reason",
-        || async { swarm.get_db().get(scope.clone(), LOST_REASON_KEY).await },
-    )
-    .await??;
+    let raw = wait_for_value! { what: "the parent to store its child's lost reason";
+        swarm.get_db().get(scope.clone(), LOST_REASON_KEY).await?
+    }?;
     Ok(postcard::from_bytes(&raw)?)
 }
 
