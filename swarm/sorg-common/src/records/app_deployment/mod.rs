@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cell_protocol::{BlobHash, RuntimeId, Sri};
 use serde::{Deserialize, Serialize};
 
@@ -20,11 +22,28 @@ pub use tags::{RequirementTag, RequirementTags};
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeployRequest {
     pub cells: Vec<CellDeployment>,
+    /// How long the requester waits for the reply, relative to receipt because
+    /// requester and orchestrator clocks are not in sync. `None` means no limit
+    /// is known. Appended last: the postcard encoding is positional, so a new client
+    /// can talk to an old orchestrator (the trailing field is ignored), but an old
+    /// client's request does not decode on a new orchestrator; the version-match
+    /// policy covers that.
+    pub timeout: Option<Duration>,
 }
 
 impl DeployRequest {
     pub fn new(cells: Vec<CellDeployment>) -> Self {
-        Self { cells }
+        Self {
+            cells,
+            timeout: None,
+        }
+    }
+
+    /// Sets the time the requester waits for the reply.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+
+        self
     }
 }
 

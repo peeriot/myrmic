@@ -1,15 +1,14 @@
-//! On-die watchdog wiring — the enforcement layer of the hardware watchdog
-//! (SDS-FEAT-2026-HWD-001, Areas B1 + C1).
+//! On-die watchdog wiring - the enforcement layer of the hardware watchdog.
 //!
 //! Two independent layers, both fed by the watchdog feeder
 //! ([`crate::liveness`]):
 //!
-//! - **MWDT on TIMG1** — the task-liveness watchdog, staged (C1): stage 0
+//! - **MWDT on TIMG1** - the task-liveness watchdog, staged: stage 0
 //!   fires an interrupt (minimal handler; the RTC hang record arrives with
 //!   #1013), stage 1 performs `ResetSystem` — the only action that yields the
 //!   clean power-on-equivalent state the feature requires. TIMG0 is owned by
-//!   the esp-rtos tick, TIMG1 is free (SDS constraint 7).
-//! - **RWDT** (RTC power domain) — the independent last-resort backstop (B1)
+//!   the esp-rtos tick, TIMG1 is free.
+//! - **RWDT** (RTC power domain) - the independent last-resort backstop
 //!   with a longer single-stage `ResetSystem` timeout; it catches the case
 //!   where the MWDT path itself is compromised (clock/timer-group fault).
 //!
@@ -61,7 +60,7 @@ const RECORD_MAGIC: u32 = 0x5744_4731; // "WDG1"
 /// (cleared) by [`report_boot`] exactly once.
 const EVIDENCE_FRESH: u32 = 1;
 
-/// Hang record kept in the always-on power domain (SDS Area D / #1013):
+/// Hang record kept in the always-on power domain:
 /// survives `ResetSystem`, zeroed only when that domain loses power. The
 /// stage-0 interrupt writes the hang evidence; [`report_boot`] owns the reset
 /// counter and consumes the evidence after the reboot. Guarded by magic +
@@ -158,7 +157,7 @@ pub fn clear_boot_report(delivered: &BootWatchdogReport) {
 }
 
 /// Inspect the hardware reset reason and the RTC hang record; if this boot
-/// follows a watchdog reset, log it and queue the swarm report (D1: recovery
+/// follows a watchdog reset, log it and queue the swarm report (recovery
 /// must be observable, reset loops must be countable). The queued report stays
 /// pending until the db-client confirms the swarm accepted it. Call once at
 /// startup, before [`arm`].
@@ -345,7 +344,7 @@ fn mwdt_latch_config() {
 
 /// MWDT stage-0 interrupt: the runtime is presumed wedged, the hardware reset
 /// (stage 1) is already scheduled and fires regardless of what happens here.
-/// Keep this minimal and self-contained (SDS C1): persist the hang evidence
+/// Keep this minimal and self-contained: persist the hang evidence
 /// into RTC-retained memory first, then everything else.
 #[esp_hal::handler]
 fn mwdt_stage0() {
@@ -371,7 +370,7 @@ fn mwdt_stage0() {
     );
 }
 
-/// Retained storage for the [`HangRecord`] (SDS Area D / #1013).
+/// Retained storage for the [`HangRecord`].
 ///
 /// The record has to outlive `ResetSystem` but not a power cycle, so it lives in the always-on
 /// power domain. What that domain offers as storage is chip-specific, and this module is the only

@@ -1,17 +1,27 @@
 use cell_protocol::{
-    ArtifactPlatform, BlobHash, DEPLOYMENT_TABLE, DeploymentCommand, DeploymentConfirmation,
-    ExecRuntimeInfo, Gen, PlacementKind, Sri, scope_of_deployment,
+    ArtifactPlatform, BlobHash, DeploymentCommand, DeploymentConfirmation, ExecRuntimeInfo, Gen,
+    PlacementKind, RuntimeId, Sri,
 };
-use sorg_common::{DbClient, SorgPayload, SpawnLineage, bail, class_registry, tb_insert};
+use sorg_common::{SpawnLineage, bail, class_registry};
+use tokio::time::Instant;
+use tracing::warn;
 
 use crate::Result;
+use crate::error::Error;
 use crate::event_loop::Runtime;
+use crate::event_loop::cells::embedded_mailbox::{BOUNDED_WRITE_TIMEOUT, ConfirmationBound};
 
 impl Runtime {
     /// Deploys a wasm cell onto an embedded runtime via the DB-mailbox protocol:
     /// writes a [`DeploymentCommand`] into the runtime's deployment table, then
-    /// awaits the [`DeploymentConfirmation`] it writes back.
-    #[allow(clippy::too_many_arguments)]
+    /// awaits the [`DeploymentConfirmation`]s it writes back in stages: the
+    /// first progress or final confirmation within `init_timeout`, the module
+    /// download for as long as the runtime's node lease is alive, and the
+    /// final confirmation within `init_timeout` of the module being loaded.
+    /// Every stage also ends at the requester's `request_deadline`.
+    /// A timeout in any stage cancels the deploy on the runtime with a
+    /// [`DeploymentCommand::Delete`] and returns [`Error::DeploymentTimeout`].
+    #[expect(clippy::too_many_arguments, reason = "one parameter per deploy input")]
     pub(super) async fn deploy_wasm_cell_embedded(
         &self,
         cell_sri: &Sri,
@@ -20,6 +30,7 @@ impl Runtime {
         gen_id: Gen,
         lineage: SpawnLineage,
         payload: Option<Vec<u8>>,
+        request_deadline: Option<Instant>,
     ) -> Result<PlacementKind> {
         let target = runtime.id();
         let sri = *cell_sri;
@@ -49,41 +60,49 @@ impl Runtime {
             lineage,
         };
 
-        let bytes = command.to_bytes()?;
-        DbClient::new(&self.session)
-            .write_tx_in(scope_of_deployment(target), async |client, tx_id| {
-                Ok(tb_insert(
-                    client.clone(),
-                    tx_id,
-                    scope_of_deployment(target),
-                    DEPLOYMENT_TABLE.to_owned(),
-                    None,
-                    bytes,
-                )
-                .await)
-            })
-            .await
-            .map_err(|err| {
-                sorg_common::custom_err!("failed to open deployment command tx for '{sri}': {err}")
-            })?
-            .map_err(|err| {
-                sorg_common::custom_err!("failed to send deployment command for '{sri}': {err}")
-            })?;
-
-        let failure = self
-            .await_confirmation(
-                target,
-                format!(
-                    "timed out waiting for deployment confirmation from runtime '{target}' for cell '{sri}'"
-                ),
-                |c| match c {
-                    DeploymentConfirmation::Deployed { failure, sri: s } if s == sri => {
-                        Some(failure)
-                    }
-                    _ => None,
-                },
-            )
+        self.send_deployment_command(target, sri, command, None)
             .await?;
+
+        // Each step is bounded on its own; the module download only by the
+        // board's lease, so a slow link is not cut off while the board lives.
+        let mut waiting = ("sent", ConfirmationBound::InitTimeout);
+        let failure = loop {
+            let (stage, bound) = waiting;
+            let progress = self
+                .await_confirmation(
+                    target,
+                    bound,
+                    request_deadline,
+                    format!(
+                        "timed out in stage '{stage}' waiting for deployment confirmation from runtime '{target}' for cell '{sri}'"
+                    ),
+                    |c| match c {
+                        DeploymentConfirmation::Downloading { sri: s } if s == sri => {
+                            Some(Progress::Downloading)
+                        }
+                        DeploymentConfirmation::Initializing { sri: s } if s == sri => {
+                            Some(Progress::Initializing)
+                        }
+                        DeploymentConfirmation::Deployed { failure, sri: s } if s == sri => {
+                            Some(Progress::Deployed(failure))
+                        }
+                        _ => None,
+                    },
+                )
+                .await;
+            waiting = match progress {
+                Ok(Progress::Downloading) => ("downloading", ConfirmationBound::TargetLease),
+                Ok(Progress::Initializing) => ("initializing", ConfirmationBound::InitTimeout),
+                Ok(Progress::Deployed(failure)) => break failure,
+                Err(err) => {
+                    if matches!(err, Error::DeploymentTimeout(_)) {
+                        self.cancel_embedded_deploy(target, sri).await;
+                    }
+
+                    return Err(err);
+                }
+            };
+        };
 
         match failure {
             None => Ok(PlacementKind::Wasm {
@@ -94,4 +113,27 @@ impl Runtime {
             ),
         }
     }
+
+    /// Tells the board to drop a deploy that timed out, so it does not start
+    /// the cell later. Best effort: the failure is logged, the caller reports
+    /// the timeout.
+    async fn cancel_embedded_deploy(&self, target: RuntimeId, sri: Sri) {
+        // The requester's reply waits behind this write, so a stuck database
+        // must not hold it past the margin.
+        let delete = self.send_deployment_command(
+            target,
+            sri,
+            DeploymentCommand::Delete { sri },
+            Some(BOUNDED_WRITE_TIMEOUT),
+        );
+        if let Err(err) = delete.await {
+            warn!("failed to cancel timed-out deploy of '{sri}' on '{target}': {err}");
+        }
+    }
+}
+
+enum Progress {
+    Downloading,
+    Initializing,
+    Deployed(Option<String>),
 }

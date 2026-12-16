@@ -42,6 +42,12 @@ dependency). Defaults to the revision the CLI was built from.
 
 Set the crate name inside `Cargo.toml`. Defaults to the directory name from `PATH`.
 
+`--force`
+
+Overwrite files that already exist in `PATH`. Without it the command checks every file it would
+write first, and if any is already there it lists them, changes nothing and fails. Files the
+scaffold does not write are never touched, and an existing `Cargo.lock` is kept either way.
+
 `-v` / `--verbose`
 
 Verbose mode; repeat (`-vv`) for more detail.

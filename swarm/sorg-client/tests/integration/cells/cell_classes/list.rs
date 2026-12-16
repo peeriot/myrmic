@@ -1,38 +1,36 @@
 use std::collections::HashSet;
 
 use cell_protocol::BlobHash;
-use claims::assert_ok;
+use test_framework::setup::start_in_process_node;
 
-use super::{CLASS_NAME, DUMMY_BINARY, OTHER_BINARY, OTHER_NAME, sorg_client};
-use crate::integration::spawn_db_test_app;
+use super::{CLASS_NAME, DUMMY_BINARY, OTHER_BINARY, OTHER_NAME};
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn empty_registry() {
-    let test_app = spawn_db_test_app().await;
-    let sorg = sorg_client(test_app.session());
+#[test_framework::test(worker_threads = 1)]
+async fn empty_registry() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let sorg = swarm.get_sorg();
 
-    assert!(assert_ok!(sorg.list_classes().await).is_empty());
-    assert!(assert_ok!(sorg.list_class_names().await).is_empty());
+    assert!(sorg.list_classes().await?.is_empty());
+    assert!(sorg.list_class_names().await?.is_empty());
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn lists_classes_and_their_names() {
-    let test_app = spawn_db_test_app().await;
-    let sorg = sorg_client(test_app.session());
+#[test_framework::test(worker_threads = 1)]
+async fn lists_classes_and_their_names() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let sorg = swarm.get_sorg();
 
     // Arrange
-    let first = assert_ok!(
-        sorg.add_class(CLASS_NAME, DUMMY_BINARY.to_vec(), vec![])
-            .await
-    );
-    let second = assert_ok!(
-        sorg.add_class(OTHER_NAME, OTHER_BINARY.to_vec(), vec![])
-            .await
-    );
+    let first = sorg
+        .add_class(CLASS_NAME, DUMMY_BINARY.to_vec(), vec![])
+        .await?;
+    let second = sorg
+        .add_class(OTHER_NAME, OTHER_BINARY.to_vec(), vec![])
+        .await?;
 
     // Act
-    let classes = assert_ok!(sorg.list_classes().await);
-    let names = assert_ok!(sorg.list_class_names().await);
+    let classes = sorg.list_classes().await?;
+    let names = sorg.list_class_names().await?;
 
     // Assert
     let ids: HashSet<BlobHash> = classes.into_iter().map(|(id, _)| id).collect();
@@ -45,4 +43,5 @@ async fn lists_classes_and_their_names() {
             (OTHER_NAME.to_owned(), second),
         ])
     );
+    Ok(())
 }

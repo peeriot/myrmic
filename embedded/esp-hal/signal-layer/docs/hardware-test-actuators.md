@@ -130,7 +130,7 @@ the same `OutletLifetime` core and driver `revert()` contract.
 ## Notes / caveats
 
 - **No safe-state on crash**: GPIO/PWM state during a panic or the watchdog reset window is
-  undefined (SDS constraint 6). Don't rely on outputs for anything safety-critical.
+  undefined. Don't rely on outputs for anything safety-critical.
 - **Soft real-time**: in-layer control is best-effort feed-forward (threshold/hysteresis/
   curve), preempted by radio threads — no bounded control-loop timing.
 - The pipeline is generated into the firmware's `OUT_DIR` at build time from the board manifest

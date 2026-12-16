@@ -1,5 +1,5 @@
 //! Orchestrator-side supervision: watches node leases and, as leader, runs
-//! row hygiene for dead nodes (spec §7). Level-triggered — every pass
+//! row hygiene for dead nodes. Level-triggered - every pass
 //! recomputes from db state, so an orchestrator that was down during a death
 //! acts on its next scan. Cells die individually: each is declared dead once
 //! its node has been silent past the cell's own deadline (default: the
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use cell_protocol::{CellInstance, Gen, PlacementEntry, RuntimeId, Sri};
 use sorg_common::root_death::RootDeath;
 use sorg_common::supervision::{
-    ClockSkewWatch, ExpiryGate, LeaseTracker, RESTART_DEPLOY_TIMEOUT, RestartBudget,
+    ClockSkewWatch, ExpiryGate, FreezeWatch, LeaseTracker, RESTART_DEPLOY_TIMEOUT, RestartBudget,
     SupervisionTiming, jittered,
 };
 use sorg_common::{
@@ -43,7 +43,10 @@ pub(crate) struct HygienePlan {
     /// exists. Both releases are fenced by the generations of the scan that
     /// produced this plan, so a cell redeployed since is left alone.
     pub release_cells: Vec<Sri>,
-    pub remove_instances: Vec<Sri>,
+    /// The instance rows of the released cells, the roots among them recorded
+    /// as lost first. A cell whose instance is newer than its placement has
+    /// none here (see [`plan_hygiene`]).
+    pub remove_instances: Vec<CellInstance>,
     /// Nodes whose every placed cell is being released: only then may the
     /// exec row and (last) the lease row go — while any placement row
     /// remains, the expired lease must survive as evidence.
@@ -84,6 +87,12 @@ fn lease_missing(placed: &[RuntimeId], leased: &HashSet<RuntimeId>) -> Vec<Runti
 /// death boundary: a parent that is itself due gets nothing (its own parent
 /// is told about *it*), and detached edges get nothing. Every due cell is
 /// cleaned up, detached included.
+///
+/// `instances` are read after `cells`, so a deploy can take a cell over in
+/// between: an instance newer than its cell's placement is that deploy's live
+/// instance, not the dead one's, and is left out. An older one stays: the
+/// placement's own deploy never registered, and the older row is all that
+/// says whether the cell is a root.
 pub(crate) fn plan_hygiene(
     silence: &HashMap<RuntimeId, Duration>,
     teardown_ready: &[RuntimeId],
@@ -98,7 +107,17 @@ pub(crate) fn plan_hygiene(
         .iter()
         .filter_map(|c| placement_node(c).map(|node| (c.sri, node)))
         .collect();
-    let by_sri: HashMap<Sri, &CellInstance> = instances.iter().map(|i| (i.sri, i)).collect();
+    let placement_gen: HashMap<Sri, Gen> = cells.iter().map(|c| (c.sri, c.gen_id)).collect();
+    // Only the instances of placed cells are looked up.
+    let by_sri: HashMap<Sri, &CellInstance> = instances
+        .iter()
+        .filter(|i| {
+            placement_gen
+                .get(&i.sri)
+                .is_some_and(|gen_id| i.gen_id <= *gen_id)
+        })
+        .map(|i| (i.sri, i))
+        .collect();
 
     let deadline = |sri: &Sri, node: RuntimeId| {
         by_sri
@@ -127,11 +146,11 @@ pub(crate) fn plan_hygiene(
             continue;
         }
         plan.release_cells.push(cell.sri);
-        plan.remove_instances.push(cell.sri);
 
         let Some(instance) = by_sri.get(&cell.sri) else {
             continue;
         };
+        plan.remove_instances.push((*instance).clone());
         if instance.lineage.detached {
             continue;
         }
@@ -184,13 +203,14 @@ pub(crate) fn spawn_lease_watcher(
     session: Session,
     state: State,
     tracker: SharedLeaseTracker,
+    freeze: FreezeWatch,
     timing: SupervisionTiming,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut gate = ExpiryGate::new(timing.margin);
+        let mut gate = ExpiryGate::new(timing.margin, freeze.clone());
         // A missing lease row measures silence from the first miss; the
         // gate's threshold is only its teardown deadline.
-        let mut absence_gate = ExpiryGate::new(timing.ttl + timing.margin);
+        let mut absence_gate = ExpiryGate::new(timing.ttl + timing.margin, freeze);
         let mut budget = RestartBudget::new();
         let mut sweep = RestartSweep::default();
         // Placement copes with skew once peers are observed, but the operator
@@ -211,12 +231,7 @@ pub(crate) fn spawn_lease_watcher(
                 }
             };
             let now = Instant::now();
-            {
-                let mut tracker = lock_tracker(&tracker);
-                for (id, lease) in &leases {
-                    tracker.observe(*id, lease.seq, Duration::from_millis(lease.ttl_ms), now);
-                }
-            }
+            lock_tracker(&tracker).observe_scan(&leases, now);
             if let Some(report) = skew.sample(
                 session.zid().into(),
                 local_now_ms,
@@ -242,32 +257,18 @@ pub(crate) fn spawn_lease_watcher(
                     continue;
                 }
             };
-            let placed: Vec<RuntimeId> = cells.iter().filter_map(placement_node).collect();
-
-            // Per-node silence, on this observer's own clock. An observed
-            // lease measures from the last seq advance; a missing lease row
-            // from when it was first missed.
-            let mut silence: HashMap<RuntimeId, Duration> = HashMap::new();
-            let mut teardown_ready = {
-                let tracker = lock_tracker(&tracker);
-                for node in &placed {
-                    if let Some(stale) = tracker.stale_for(*node, now) {
-                        silence.insert(*node, stale);
-                    }
-                }
-                gate.ready(&tracker.expired(now), now)
-            };
-
-            for (node, silent) in absence_gate.silences(&lease_missing(&placed, &leased), now) {
-                // A prior observation's silence is the better (longer-armed)
-                // evidence; the gate only covers rows this observer never saw.
-                silence.entry(node).or_insert(silent);
-                if silent >= timing.ttl + timing.margin {
-                    teardown_ready.push(node);
-                }
-            }
-            teardown_ready.sort_by_key(ToString::to_string);
-            teardown_ready.dedup();
+            let SilenceVerdict {
+                silence,
+                teardown_ready,
+            } = judge_silence(
+                &lock_tracker(&tracker),
+                &mut gate,
+                &mut absence_gate,
+                &leased,
+                &cells,
+                &timing,
+                now,
+            );
 
             let is_leader = { state.lock().await.is_leader().unwrap_or(false) };
             if !is_leader {
@@ -293,6 +294,56 @@ pub(crate) fn spawn_lease_watcher(
             process_root_restarts(&session, &mut budget, &mut sweep).await;
         }
     })
+}
+
+/// What one pass concludes about the nodes hosting `cells`.
+struct SilenceVerdict {
+    /// how long each placed node has been silent, on this observer's own clock
+    silence: HashMap<RuntimeId, Duration>,
+    /// nodes silent long enough to be torn down once all their cells are released
+    teardown_ready: Vec<RuntimeId>,
+}
+
+/// Judges the silence of the nodes hosting `cells` at `now`, from the leases `tracker` has
+/// observed and the set of nodes that have a lease row (`leased`). An observed lease measures
+/// from its last seq advance; a missing lease row from when this observer first missed it, but
+/// never from before this process's last freeze.
+fn judge_silence(
+    tracker: &LeaseTracker,
+    gate: &mut ExpiryGate,
+    absence_gate: &mut ExpiryGate,
+    leased: &HashSet<RuntimeId>,
+    cells: &[PlacementEntry],
+    timing: &SupervisionTiming,
+    now: Instant,
+) -> SilenceVerdict {
+    let placed: Vec<RuntimeId> = cells.iter().filter_map(placement_node).collect();
+    gate.forget_if_frozen(now);
+    absence_gate.forget_if_frozen(now);
+
+    let mut silence: HashMap<RuntimeId, Duration> = HashMap::new();
+    for node in &placed {
+        if let Some(stale) = tracker.stale_for(*node, now) {
+            silence.insert(*node, stale);
+        }
+    }
+    let mut teardown_ready = gate.ready(&tracker.expired(now), now);
+
+    for (node, silent) in absence_gate.silences(&lease_missing(&placed, leased), now) {
+        // A prior observation's silence is the better (longer-armed)
+        // evidence; the gate only covers rows this observer never saw.
+        silence.entry(node).or_insert(silent);
+        if silent >= timing.ttl + timing.margin {
+            teardown_ready.push(node);
+        }
+    }
+    teardown_ready.sort_by_key(ToString::to_string);
+    teardown_ready.dedup();
+
+    SilenceVerdict {
+        silence,
+        teardown_ready,
+    }
 }
 
 async fn run_hygiene(
@@ -340,16 +391,18 @@ async fn run_hygiene(
     // A root lost to node death records a death signal, so the restart
     // processor handles node-loss uniformly with live-node deaths and the
     // reconciliation sweep doesn't mistake it for a deliberate removal.
-    let instance_by_sri: HashMap<Sri, &CellInstance> =
-        instances.iter().map(|i| (i.sri, i)).collect();
-    for sri in &plan.remove_instances {
-        if let Some(inst) = instance_by_sri
-            .get(sri)
-            .filter(|i| i.lineage.parent.is_none())
-            && let Err(err) =
-                root_death::record(session, *sri, inst.gen_id, LostReason::NodeLost).await
+    for inst in plan
+        .remove_instances
+        .iter()
+        .filter(|i| i.lineage.parent.is_none())
+    {
+        if let Err(err) =
+            root_death::record(session, inst.sri, inst.gen_id, LostReason::NodeLost).await
         {
-            warn!("hygiene: recording root death '{sri}': {err}");
+            warn!(
+                "hygiene: recording root death '{sri}': {err}",
+                sri = inst.sri
+            );
         }
     }
 
@@ -386,10 +439,8 @@ async fn run_hygiene(
             Err(err) => warn!("hygiene: releasing placement row '{sri}' failed: {err}"),
         }
     }
-    for sri in &plan.remove_instances {
-        let Some(inst) = instance_by_sri.get(sri) else {
-            continue;
-        };
+    for inst in &plan.remove_instances {
+        let sri = &inst.sri;
         match instance_registry::remove_instance(session, sri, inst.gen_id).await {
             Ok(FenceOutcome::Applied) => {}
             Ok(outcome) => debug!("hygiene: instance row '{sri}' was not the newest: {outcome:?}"),
@@ -625,7 +676,7 @@ async fn drop_spec(session: &Session, sri: &Sri) {
 
 #[cfg(test)]
 mod tests {
-    use cell_protocol::{ExecRuntimeInfo, ExecutionCapabilities, PlacementKind};
+    use cell_protocol::{ExecRuntimeInfo, ExecutionCapabilities, NodeLease, PlacementKind};
 
     use super::*;
 
@@ -689,6 +740,104 @@ mod tests {
         HashMap::new()
     }
 
+    /// Bug reproduction and regression test: a leader that resumed from a freeze used to judge
+    /// every node's silence across its own freeze, so its first pass released the cells of a node
+    /// that kept renewing its lease all along. Keep it.
+    ///
+    /// Two passes of one observer: the first sees the host's lease, the second runs 65 s later
+    /// with no sign of life of the observer in between (it was frozen) and reads the same lease,
+    /// as an observer that hasn't received the renewals of its freeze yet does. The second pass
+    /// releases nothing.
+    #[tokio::test]
+    async fn a_pass_after_the_observers_own_freeze_releases_no_cell() {
+        let host = rt(1);
+        let cell = sri("c");
+        let cells = vec![entry(cell, host)];
+        let instances = vec![instance(cell, None, false)];
+        let leases = vec![(
+            host,
+            NodeLease {
+                device_id: "host".into(),
+                seq: 7,
+                ttl_ms: 45_000,
+            },
+        )];
+        let leased: HashSet<RuntimeId> = [host].into();
+        let freeze = FreezeWatch::start();
+        let mut tracker = LeaseTracker::new(freeze.clone());
+        let mut gate = ExpiryGate::new(TIMING.margin, freeze.clone());
+        let mut absence_gate = ExpiryGate::new(TIMING.ttl + TIMING.margin, freeze);
+
+        let before_freeze = Instant::now();
+        tracker.observe_scan(&leases, before_freeze);
+        judge_silence(
+            &tracker,
+            &mut gate,
+            &mut absence_gate,
+            &leased,
+            &cells,
+            &TIMING,
+            before_freeze,
+        );
+
+        let after_freeze = before_freeze + Duration::from_secs(65);
+        tracker.observe_scan(&leases, after_freeze);
+        let verdict = judge_silence(
+            &tracker,
+            &mut gate,
+            &mut absence_gate,
+            &leased,
+            &cells,
+            &TIMING,
+            after_freeze,
+        );
+        let plan = plan_hygiene(
+            &verdict.silence,
+            &verdict.teardown_ready,
+            &cells,
+            &instances,
+            &no_ttls(),
+            &TIMING,
+        );
+        assert_eq!(plan.release_cells, vec![]);
+    }
+
+    /// A node that hosts cells but has no lease row is silent since this observer first missed
+    /// the row, but never since before the observer's own freeze: two passes of one observer, 65 s
+    /// apart with no sign of life of the observer in between, tear nothing down.
+    #[tokio::test]
+    async fn a_pass_after_the_observers_own_freeze_tears_down_no_node_without_a_lease() {
+        let cells = vec![entry(sri("c"), rt(1))];
+        let leased = HashSet::new();
+        let freeze = FreezeWatch::start();
+        let tracker = LeaseTracker::new(freeze.clone());
+        let mut gate = ExpiryGate::new(TIMING.margin, freeze.clone());
+        let mut absence_gate = ExpiryGate::new(TIMING.ttl + TIMING.margin, freeze);
+
+        let before_freeze = Instant::now();
+        judge_silence(
+            &tracker,
+            &mut gate,
+            &mut absence_gate,
+            &leased,
+            &cells,
+            &TIMING,
+            before_freeze,
+        );
+
+        let after_freeze = before_freeze + Duration::from_secs(65);
+        let verdict = judge_silence(
+            &tracker,
+            &mut gate,
+            &mut absence_gate,
+            &leased,
+            &cells,
+            &TIMING,
+            after_freeze,
+        );
+        assert_eq!(verdict.teardown_ready, vec![]);
+    }
+
     #[test]
     fn plans_cleanup_for_all_dead_cells_and_notes_only_boundary_edges() {
         let (dead_rt, live_rt) = (rt(1), rt(2));
@@ -715,7 +864,14 @@ mod tests {
             &TIMING,
         );
         assert_eq!(plan.release_cells, vec![p, c, d]);
-        assert_eq!(plan.remove_instances, vec![p, c, d]);
+        assert_eq!(
+            plan.remove_instances,
+            vec![
+                instances[1].clone(),
+                instances[2].clone(),
+                instances[3].clone()
+            ]
+        );
         assert_eq!(plan.notes.len(), 1);
         assert_eq!(plan.notes[0].parent, gp);
         assert_eq!(plan.notes[0].cell, p);
@@ -760,6 +916,34 @@ mod tests {
             &TIMING,
         );
         assert_eq!(plan.release_cells, vec![p]);
+        assert!(plan.notes.is_empty());
+    }
+
+    /// Bug reproduction and regression test: the instances are read after the placements, and a
+    /// deploy that took the dead cell over in between was taken for the dead one: its parent was
+    /// told the live cell was lost, and its instance row was planned for removal (a root's also
+    /// recorded as lost).
+    #[test]
+    fn an_instance_newer_than_the_placement_is_left_alone() {
+        let (dead_rt, live_rt) = (rt(1), rt(2));
+        let (p, c) = (sri("p"), sri("c"));
+        let cells = vec![entry(p, live_rt), entry(c, dead_rt)];
+        let newer = CellInstance {
+            gen_id: Gen::from_parts(2, 1),
+            ..instance(c, Some(p), false)
+        };
+        let instances = vec![instance(p, None, false), newer];
+
+        let plan = plan_hygiene(
+            &silent(&[(dead_rt, 61)]),
+            &[dead_rt],
+            &cells,
+            &instances,
+            &no_ttls(),
+            &TIMING,
+        );
+        assert_eq!(plan.release_cells, vec![c]);
+        assert!(plan.remove_instances.is_empty());
         assert!(plan.notes.is_empty());
     }
 

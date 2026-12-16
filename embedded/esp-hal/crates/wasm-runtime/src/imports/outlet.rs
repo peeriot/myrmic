@@ -4,10 +4,10 @@
 //! cell (or an in-layer step) drives and a backing driver consumes. Writes are
 //! non-blocking and access the [`OutletRegistry`] directly from the WAMR thread;
 //! the last write wins (no arbitration — single-writer ownership is resolved
-//! statically at manifest/codegen time, F1).
+//! statically at manifest/codegen time).
 //!
 //! Command payloads are postcard-encoded and validated against the slot's
-//! declared type on decode (OUT-08). Output-mode and allowed-range enforcement
+//! declared type on decode. Output-mode and allowed-range enforcement
 //! live in the backing driver, not here.
 
 use alloc::boxed::Box;

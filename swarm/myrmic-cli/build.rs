@@ -84,14 +84,40 @@ fn run(cmd: &mut Command) -> Option<String> {
 /// hash stays current across commits without a `cargo clean`. Only emits paths
 /// that exist to avoid spurious rebuilds.
 fn rerun_on_vcs_head() {
+    for path in git_head_paths() {
+        rerun_if_exists(Path::new(&path));
+    }
+
     let mut dir = std::env::current_dir().ok();
     while let Some(cur) = dir {
-        for rel in [".git/HEAD", ".jj/working_copy/checkout"] {
-            let path = cur.join(rel);
-            if path.exists() {
-                println!("cargo::rerun-if-changed={}", path.display());
-            }
-        }
+        rerun_if_exists(&cur.join(".jj/working_copy/checkout"));
         dir = cur.parent().map(Path::to_path_buf);
+    }
+}
+
+/// The files git rewrites when `HEAD` comes to name another commit. `HEAD`
+/// itself only changes on a checkout: on a branch it holds the branch name, and
+/// a commit, pull or reset moves the branch instead, which lives in its own
+/// file or in `packed-refs` and is recorded in the `HEAD` reflog either way.
+/// Git resolves the paths, so a linked worktree gets its own `HEAD` and the
+/// shared refs.
+fn git_head_paths() -> Vec<String> {
+    let mut git = Command::new("git");
+    git.arg("rev-parse");
+    for file in ["HEAD", "logs/HEAD", "packed-refs"] {
+        git.args(["--git-path", file]);
+    }
+    if let Some(branch) = run(Command::new("git").args(["symbolic-ref", "--quiet", "HEAD"])) {
+        git.args(["--git-path", &branch]);
+    }
+
+    run(&mut git)
+        .map(|paths| paths.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn rerun_if_exists(path: &Path) {
+    if path.exists() {
+        println!("cargo::rerun-if-changed={}", path.display());
     }
 }

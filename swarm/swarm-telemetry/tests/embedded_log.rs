@@ -28,8 +28,10 @@ async fn publish(runtime: &test_runtime::TestRuntime, record: &TelemetryRecord) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn embedded_log_plugin() {
-    let test_runtime = test_runtime::TestRuntime::spawn("info", None, Some("1h"), "60s").await;
+async fn embedded_log_plugin() -> anyhow::Result<()> {
+    let mut config = test_runtime::node_config();
+    config.telemetry.db_retention = Some(Duration::from_secs(3600).into());
+    let test_runtime = test_runtime::TestRuntime::spawn(config).await;
 
     let guard = test_runtime
         .spawned
@@ -72,7 +74,7 @@ async fn embedded_log_plugin() {
                 has_target && has_body
             },
         )
-        .await;
+        .await?;
 
     assert!(
         !logs.is_empty(),
@@ -80,4 +82,5 @@ async fn embedded_log_plugin() {
     );
 
     test_runtime.shutdown().await;
+    Ok(())
 }

@@ -9,27 +9,19 @@ impl crate::test_runtime::TestRuntime {
         timeout: std::time::Duration,
         transform: FT,
         any_fn: FA,
-    ) -> Vec<R>
+    ) -> Result<Vec<R>, test_framework::wait::Timeout>
     where
         T: serde::de::DeserializeOwned + serde::Serialize + std::fmt::Debug + Send + 'static,
         R: Send + 'static,
         FT: Fn(&T) -> R,
         FA: Fn(&R) -> bool,
     {
-        let interval = std::time::Duration::from_millis(50);
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
+        test_framework::wait_for_value! {
+            what: format!("a matching entry in `{table}`"),
+            timeout: timeout;
             let entries = self.query_table::<T>(table).await;
             let results: Vec<R> = entries.iter().map(&transform).collect();
-
-            if results.iter().any(&any_fn) {
-                return results;
-            }
-
-            if tokio::time::Instant::now() + interval > deadline {
-                return vec![];
-            }
-            tokio::time::sleep(interval).await;
+            results.iter().any(&any_fn).then_some(results)
         }
     }
 

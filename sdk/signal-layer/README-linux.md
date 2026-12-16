@@ -1,6 +1,6 @@
 # sdk/signal-layer
 
-Linux-side crates for FEAT-2026-SIG-002 (Signal Layer on Linux).
+Linux-side crates for the Signal Layer on Linux.
 
 | Crate | Role |
 |---|---|
@@ -9,9 +9,9 @@ Linux-side crates for FEAT-2026-SIG-002 (Signal Layer on Linux).
 | `linux-i2c-shim` | `embedded_hal_async::i2c::I2c` over blocking `i2cdev` via `spawn_blocking` |
 | `linux-codegen` | `LinuxChipBackend` codegen library; generates a tokio pipeline from a pipeline YAML + Linux manifest (used by `myrmic signal-layer new` and the pipeline `build.rs`) |
 
-## D7 probe result (collision confirmed; test-filter remediation applied)
+## Workspace feature collision (confirmed; test-filter remediation applied)
 
-`cargo test --workspace --no-run` produces a compile error even before Task 1 changes:
+`cargo test --workspace --no-run` produces a compile error even without the Linux signal-layer crates:
 
 ```
 error: You must set at most one of these Cargo features:
@@ -27,7 +27,7 @@ to this pre-existing conflict.
 
 **Remediation applied (test-filter path):** `critical-section/std` is NOT declared in
 `signal-layer-linux-rt`'s `Cargo.toml`.  It belongs only in the **generated** pipeline
-binary (Task 10), which is a standalone Cargo project outside this workspace and will
+binary, which is a standalone Cargo project outside this workspace and will
 never see `esp-hal` in its dependency tree, so no conflict arises there.
 
 Signal-layer Linux crate tests must be invoked per-package rather than `--workspace`:

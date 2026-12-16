@@ -13,6 +13,7 @@ use super::{node_id, start_node_on, vouches_for};
 use cell_protocol::node_lease_scope;
 use db_client::v1::Client;
 use db_commons::models;
+use test_framework::wait_until;
 
 /// Forwards loopback TCP to `upstream` until `cut` is set, then swallows
 /// everything in both directions while keeping the sockets open.
@@ -86,7 +87,7 @@ const LINK_LEASE: Duration = Duration::from_secs(3);
 /// until zenoh's link lease notices the cut; after that, both sides of a
 /// lasting partition write locally, every time.
 #[tokio::test(flavor = "multi_thread")]
-async fn writes_recover_once_the_link_lease_notices_a_partition() {
+async fn writes_recover_once_the_link_lease_notices_a_partition() -> anyhow::Result<()> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -118,31 +119,22 @@ async fn writes_recover_once_the_link_lease_notices_a_partition() {
     let client_a = Client::new(&a);
     let client_b = Client::new(&b);
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let vouched = wait_until! { poll: 200 ms, timeout: 30 s;
         write_lease_row(&client_a).await.expect("a's write failed");
         write_lease_row(&client_b).await.expect("b's write failed");
-        if vouches_for(&a, &scope, node_id(&b)).await && vouches_for(&b, &scope, node_id(&a)).await
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the pair never vouched for each other"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+        vouches_for(&a, &scope, node_id(&b)).await && vouches_for(&b, &scope, node_id(&a)).await
+    };
+    assert!(vouched, "the pair never vouched for each other");
 
     cut.store(true, Ordering::Relaxed);
 
-    let deadline = Instant::now() + LINK_LEASE + Duration::from_secs(5);
-    while vouches_for(&a, &scope, node_id(&b)).await || vouches_for(&b, &scope, node_id(&a)).await {
-        assert!(
-            Instant::now() < deadline,
-            "a partitioned peer was still vouched for past the link lease"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let past_the_lease = LINK_LEASE + Duration::from_secs(5);
+    assert!(
+        wait_until! { timeout: past_the_lease;
+            !vouches_for(&a, &scope, node_id(&b)).await && !vouches_for(&b, &scope, node_id(&a)).await
+        },
+        "a partitioned peer was still vouched for past the link lease"
+    );
 
     let until = Instant::now() + Duration::from_secs(10);
     while Instant::now() < until {
@@ -154,4 +146,5 @@ async fn writes_recover_once_the_link_lease_notices_a_partition() {
             .expect("b's write failed during the partition");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    Ok(())
 }

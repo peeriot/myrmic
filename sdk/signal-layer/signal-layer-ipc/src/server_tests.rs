@@ -125,7 +125,8 @@ struct StubOutletStore;
 
 const LED_NAME: &str = "led_cmd";
 const LED_HANDLE: u32 = 1;
-/// The only payload the stub accepts as decodable (OUT-08 stand-in).
+/// The only payload the stub accepts as decodable (stand-in for the typed-decode
+/// check).
 const LED_OK_PAYLOAD: &[u8] = &[7];
 
 impl OutletStore for StubOutletStore {
@@ -305,7 +306,7 @@ async fn tap_take_event_value() {
         },
     )
     .await;
-    // TapTakeEvent → Event{bytes} per spec §4 table.
+    // TapTakeEvent -> Event{bytes} per the request-response table.
     assert_eq!(resp, Response::Event { bytes: vec![7, 8] });
 }
 
@@ -335,13 +336,13 @@ async fn tap_drain_batch_always_empty() {
     assert_eq!(resp, Response::Empty);
 }
 
-// ── Spec §4 handle-0 and D1 drain-batch invariants ───────────────────────────
+// --- Handle-0 and drain-batch invariants ---
 //
-// SR-11: "Any handle not present in the host's virtual-handle table — including
+// "Any handle not present in the host's virtual-handle table - including
 // 0 and fabricated values — gets `InvalidHandle`."
-// D1: TapDrainBatch always returns `Empty` in v1, regardless of handle value.
+// TapDrainBatch always returns `Empty` in v1, regardless of handle value.
 
-/// handle-0 for `TapReadRetained` must return `InvalidHandle` (spec §4: "handle 0
+/// handle-0 for `TapReadRetained` must return `InvalidHandle` ("handle 0
 /// is reserved as the invalid/unresolved sentinel").
 #[tokio::test]
 async fn tap_read_retained_handle_zero_returns_invalid_handle() {
@@ -357,7 +358,7 @@ async fn tap_read_retained_handle_zero_returns_invalid_handle() {
     );
 }
 
-/// D1: `TapDrainBatch` with handle-0 must return `Empty` (D1 overrides the
+/// `TapDrainBatch` with handle-0 must return `Empty` (this overrides the
 /// normal invalid-handle path — drain-batch is always `Empty` in v1).
 #[tokio::test]
 async fn tap_drain_batch_handle_zero_returns_empty() {
@@ -369,11 +370,11 @@ async fn tap_drain_batch_handle_zero_returns_empty() {
     assert_eq!(
         resp,
         Response::Empty,
-        "TapDrainBatch must always return Empty regardless of handle (D1)"
+        "TapDrainBatch must always return Empty regardless of handle"
     );
 }
 
-/// D1: `TapDrainBatch` with a fabricated invalid non-zero handle must return
+/// `TapDrainBatch` with a fabricated invalid non-zero handle must return
 /// `Empty` (drain-batch is always `Empty` in v1 — no `InvalidHandle` path).
 #[tokio::test]
 async fn tap_drain_batch_invalid_handle_returns_empty() {
@@ -385,7 +386,7 @@ async fn tap_drain_batch_invalid_handle_returns_empty() {
     assert_eq!(
         resp,
         Response::Empty,
-        "TapDrainBatch with invalid handle must still return Empty (D1)"
+        "TapDrainBatch with invalid handle must still return Empty"
     );
 }
 
@@ -591,7 +592,7 @@ async fn outlet_list_ops_unsupported_without_store() {
     assert_eq!(resp, Response::Unsupported);
 }
 
-/// S1 post-handshake idle timeout: a client that completes Hello then stalls
+/// Post-handshake idle timeout: a client that completes Hello then stalls
 /// mid-frame (sends nothing) must be dropped after `REQUEST_TIMEOUT_SECS`.
 /// Uses `tokio::time::pause` + `advance` for deterministic, zero-wall-clock timing.
 #[tokio::test(start_paused = true)]

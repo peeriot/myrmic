@@ -133,29 +133,57 @@ Now the page. Create `dashboard/assets/index.html` with:
     }
 
     // ---- writing: commands to the roots through the gateway's API path ----
-    // GET /greenhouse/api opens a session; its first message carries the
-    // session id, which every POST must present.
-    let session = null;
-    const stream = new EventSource('/greenhouse/api');
-    stream.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'ready') {
-        session = msg.session;
-        document.getElementById('status').textContent = 'connected';
-      }
-    };
-    stream.onerror = () => { document.getElementById('status').textContent = 'gateway unreachable'; };
+    // GET /greenhouse/api opens a session. Its `ready` message carries the
+    // session token every POST presents; the gateway also sets a cookie that
+    // ties the token to this browser, and fetch sends it along.
+    let token = null;
+    let reopened = false;
+    let stream = null;
+
+    function connect() {
+      if (stream) stream.close();
+      stream = new EventSource('/greenhouse/api');
+      stream.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        // Take the token from every `ready`: after an automatic reconnect
+        // the gateway always opens a new session.
+        if (msg.type === 'ready') {
+          token = msg.token;
+          document.getElementById('status').textContent = 'connected';
+        }
+      };
+      stream.onerror = () => { document.getElementById('status').textContent = 'gateway unreachable'; };
+    }
+    connect();
 
     async function command(target, name, payload) {
-      if (!session) return;
+      if (!token) {
+        // Waiting for the new `ready` after a reopen: say so instead of dropping silently.
+        document.getElementById('status').textContent = 'reconnecting - send it again in a moment';
+        return;
+      }
       const res = await fetch('/greenhouse/api', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Gateway-Session': session },
+        headers: { 'Content-Type': 'application/json', 'X-Gateway-Session': token },
         // The payload is JSON, carried as base64 inside the envelope.
         body: JSON.stringify({ type: 'command', sri: target, name, payload: btoa(JSON.stringify(payload)) }),
       });
-      document.getElementById('status').textContent =
-        res.ok ? `sent ${name} to ${target}` : `${name} failed: ${await res.text()}`;
+      const status = document.getElementById('status');
+      if (res.status === 401) {
+        // Session gone: the command is dropped. Reopen once; a second 401
+        // in a row means cookies are blocked, so stop instead of looping.
+        if (!reopened) {
+          reopened = true;
+          token = null;
+          connect();
+          status.textContent = `${name} dropped, reconnecting - send it again`;
+        } else {
+          status.textContent = 'session refused - are cookies blocked for this site?';
+        }
+        return;
+      }
+      if (res.ok) reopened = false;
+      status.textContent = res.ok ? `sent ${name} to ${target}` : `${name} failed: ${await res.text()}`;
     }
 
     document.getElementById('add-bed').onsubmit = (e) => {
@@ -181,9 +209,17 @@ Now the page. Create `dashboard/assets/index.html` with:
 
 The reading half is the Smart Greenhouse loop, polling `beds.json` every two seconds. The writing half is new, and worth following once:
 
-1. `GET /greenhouse/api` opens a stream. Its first message is `{"type":"ready","session":"..."}`: the gateway has created a **session** for this browser tab. While the stream is open, the session is alive.
-2. A command is a `POST` to the same path, with the session id in the `X-Gateway-Session` header and a small JSON envelope: the target cell as an SRN, the command name, and the payload as base64. The payload itself is what `myrmic send` would take - here the JSON string `"sectorA"`.
+1. `GET /greenhouse/api` opens a stream. Its first message is `{"type":"ready","session":"...","token":"..."}`: the gateway has created a **session** for this browser tab. `session` is the identity cells reply to; `token` is the secret the page sends back. The response also sets a `myrmic_gw` cookie that ties the token to this browser. While the stream is open, the session is alive.
+2. A command is a `POST` to the same path, with the token in the `X-Gateway-Session` header (the browser adds the cookie by itself) and a small JSON envelope: the target cell as an SRN, the command name, and the payload as base64. The payload itself is what `myrmic send` would take - here the JSON string `"sectorA"`. If the session is gone, the `POST` gets `401`: the page drops that command and reopens the stream once for a new session.
 3. The gateway resolves the SRN, checks that the cell exists, and puts the command in its mailbox. The response is `202 Accepted`; the command runs in the swarm, and the page learns the outcome the same way anyone does - by watching the swarm change.
+
+Good to know about the stream:
+
+- Every message on it carries an event id that counts up per session.
+- When the browser's `EventSource` reconnects by itself, the gateway opens a new session and sends a new `ready`, which is why the page takes the token from every `ready`. Replies addressed to the old session, and replies in flight when the connection dropped, are lost.
+- A client that can set headers keeps its session instead: it opens the stream with the token in `X-Gateway-Session`.
+- A second stream on the same session ends the first with an `error` message `superseded`; replies in flight to the ended or dropped connection can be lost.
+- A mount answers `503` when all 1024 sessions of it have an open stream; otherwise the oldest disconnected session makes room.
 
 The page names its targets `bed-root` and `sensor-root`. It can, because they are roots with fixed names from `app_specs.yml`; it never handles a UUID.
 
@@ -211,8 +247,10 @@ myrmic deploy app_specs.yml
 ```
 
 ```bash
-myrmic gateway
+myrmic gateway --anonymous
 ```
+
+`--anonymous` lets the browser in without a login - fine on your own machine. Without it the gateway refuses every page with `403 Forbidden`; a real deployment guards its mounts with OIDC in a [routing file](../../10_reference/02_myrmic-cli/10_gateway.md#routing-configuration) instead.
 
 ```bash
 myrmic cells
@@ -262,11 +300,9 @@ myrmic cells
   ├─ sensor-3  025bda92-5332-557a-a2a7-ef8d8933c4a5  wasm  [c]a157d28  24s  —       moisture-sensor  sensor-root/sensor-3
   ├─ sensor-4  b86e8291-adb5-55e3-b058-1352fc57b966  wasm  [4]f741c9b  23s  —       moisture-sensor  sensor-root/sensor-4
   └─ sensor-5  3bc2a4a0-90f6-523c-b9d7-b2d93278c3d7  wasm  [4]f741c9b  7s   —       moisture-sensor  sensor-root/sensor-5
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  —            2b2ae79a-589a-42de-966d-a0c0c6920890  N/A   —           14s  —       —                —
 ```
 
-`bed-5` and `sensor-5`, both in sector B, both created from a browser. The button went browser → gateway → `bed-root`'s mailbox → `add_bed` → `spawn_bed`: the same path `myrmic send` took in Part 1, with a different client at the front. The nameless row below the rule is your browser tab: the gateway registers each open session as a placeholder cell so that cells can address replies to it, and the row disappears half a minute or so after the tab is closed. And the file the page polls now has five entries:
+`bed-5` and `sensor-5`, both in sector B, both created from a browser. The button went browser → gateway → `bed-root`'s mailbox → `add_bed` → `spawn_bed`: the same path `myrmic send` took in Part 1, with a different client at the front. The file the page polls now has five entries:
 
 ```text
 [{"index":1,"moisture":55.399963},{"index":2,"moisture":54.99996},{"index":3,"moisture":55.399963},{"index":4,"moisture":55.399963},{"index":5,"moisture":62.19999}]

@@ -1,4 +1,4 @@
-//! Snapshot test for linux-codegen (SR-7).
+//! Snapshot test for linux-codegen.
 //!
 //! Generates the sensors-only fixture (BME280 + VEML7700 + moving-average)
 //! against the reference Linux manifest and asserts the output crate matches a
@@ -252,16 +252,16 @@ fn generated_cargo_toml_is_standalone_with_critical_section_std() {
 
     let toml = &crate_output.cargo_toml;
 
-    // Standalone project (has its own [workspace] table — D7).
+    // Standalone project (has its own [workspace] table).
     assert!(
         toml.contains("[workspace]"),
-        "Cargo.toml must declare [workspace] to be standalone (D7)"
+        "Cargo.toml must declare [workspace] to be standalone"
     );
 
-    // critical-section/std (D7).
+    // critical-section/std.
     assert!(
         toml.contains("critical-section") && toml.contains("std"),
-        "Cargo.toml must include critical-section with std feature (D7)"
+        "Cargo.toml must include critical-section with std feature"
     );
 
     // tokio dependency.

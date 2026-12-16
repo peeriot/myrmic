@@ -163,7 +163,7 @@ pub const SYS_CELL_LOST: &str = "__sys_cell_lost";
 /// Prefix reserved for host-emitted system commands.
 pub const SYS_COMMAND_PREFIX: &str = "__sys";
 
-/// Why a cell died (spec §5).
+/// Why a cell died.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LostReason {
     /// The cell's node lease expired.
@@ -220,7 +220,7 @@ pub enum TerminateError {
     /// Erasing the cell's records failed.
     EraseFailed,
     /// The target is not the caller or one of its descendants — kill
-    /// authority is ancestry (spec §6).
+    /// authority is ancestry.
     NotPermitted,
 }
 

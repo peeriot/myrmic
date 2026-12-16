@@ -5,7 +5,9 @@ use myrmic_build::firmware::Chip;
 
 use super::pins::{BoardPins, board_pins};
 use crate::args::Ctx;
-use crate::cmd::new::{render_project, seed_lockfile, write_partitions};
+use crate::cmd::new::{
+    Overwrite, PARTITIONS_FILE, render_project, seed_lockfile, write_partitions,
+};
 use crate::utils::validate_name;
 use crate::{determine_name, models};
 
@@ -57,6 +59,10 @@ pub struct New {
     /// checkout.
     #[clap(long, alias = "repo")]
     sdk: Option<String>,
+
+    /// Overwrite files that already exist in PATH.
+    #[clap(long)]
+    force: bool,
 }
 
 pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
@@ -65,7 +71,9 @@ pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
         name,
         firmware,
         sdk,
+        force,
     } = cmd;
+    let overwrite = Overwrite::from_force(force);
 
     let name = determine_name(name.as_deref(), &path)?;
     validate_name(name)?;
@@ -108,7 +116,9 @@ pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
                     pipeline_feature_deps,
                     toolchain: myrmic_build::TOOLCHAIN,
                 },
+                &[PARTITIONS_FILE],
                 &path,
+                overwrite,
             )?;
             write_partitions(chip, &path)?;
         }
@@ -126,7 +136,9 @@ pub fn handle(ctx: &Ctx, cmd: New) -> anyhow::Result<()> {
                 module_deps: models::CargoDeps(shipped_modules(&repo).collect()),
                 linux_codegen: dep("sdk/signal-layer/linux-codegen"),
             },
+            &[],
             &path,
+            overwrite,
         )?,
     }
 

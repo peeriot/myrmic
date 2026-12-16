@@ -333,6 +333,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
  "hash32",
+ "serde_core",
  "stable_deref_trait",
 ]
 
@@ -436,7 +437,7 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "linux-codegen"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -465,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "linux-gpio-shim"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -475,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "linux-i2c-shim"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -491,7 +492,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linux-spi-shim"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -539,8 +540,9 @@ dependencies = [
 
 [[package]]
 name = "myrmic-signal-layer-types"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
+ "heapless",
  "postcard",
  "serde",
 ]
@@ -637,7 +639,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pipeline-backend-api"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -650,10 +652,11 @@ dependencies = [
 
 [[package]]
 name = "pipeline-codegen"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "indexmap",
+ "myrmic-signal-layer-types",
  "pipeline-backend-api",
  "prettyplease",
  "proc-macro2",
@@ -846,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "critical-section",
  "heapless",
@@ -858,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-ipc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "postcard",
@@ -869,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-linux-rt"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "signal-layer-ipc",
@@ -878,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "sim-source-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal-async",
  "log",

@@ -196,8 +196,11 @@ mod tests {
         time::Duration,
     };
 
-    use sorg_common::{poison_channel, supervision::LeaseTracker};
-    use sorg_tests::test_session;
+    use sorg_common::{
+        poison_channel,
+        supervision::{FreezeWatch, LeaseTracker},
+    };
+    use test_framework::overlay::MulticastGroup;
     use tokio::time::timeout;
     use zenoh::config::ZenohId;
 
@@ -206,14 +209,17 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn orch_leave_then_rejoin_stays_known() {
-        let session = test_session().await;
+        let group = MulticastGroup::new_local();
+        let session = zenoh::open(group.get_zenoh_config())
+            .await
+            .expect("failed to open a zenoh session");
         let state = init_state(&session);
         let (_poison_snd, poison_rcv) = poison_channel();
         let (client, _handle) = set_up_event_loop(
             session.clone(),
             state.clone(),
             Config::default(),
-            Arc::new(Mutex::new(LeaseTracker::new())),
+            Arc::new(Mutex::new(LeaseTracker::new(FreezeWatch::start()))),
             poison_rcv,
         );
         let orch = ZenohId::from_str("37c72f467bc9c77f41b73fe16f054741").expect("valid zid");

@@ -90,20 +90,49 @@ pub(crate) async fn handle(
             available_commands,
             failure,
         } => {
-            *cell = Some((sri, available_commands));
+            // A `Delete` read while the module was loading is only answered now: the stop
+            // request would have been cleared by the module's init, so it is raised here.
+            let cancelled = *awaiting_deletion_confirmation;
             if failure.is_some() {
                 // Nothing is running; there is nothing to fence.
                 *watched = None;
             }
+            let confirmation = match (cancelled, failure) {
+                (false, failure) => {
+                    *cell = Some((sri, available_commands));
 
+                    Some(DeploymentConfirmation::Deployed { failure, sri })
+                }
+                (true, None) => {
+                    // `ConfirmDeletion` confirms `Deleted` once the cell is torn down.
+                    *cell = Some((sri, available_commands));
+                    wasm_runtime::terminate_module();
+
+                    None
+                }
+                (true, Some(_)) => {
+                    *awaiting_deletion_confirmation = false;
+
+                    Some(DeploymentConfirmation::Deleted { sri })
+                }
+            };
+            if let Some(confirmation) = confirmation {
+                crate::deploy::confirm_deployment(client, zid, confirmation).await;
+            }
+
+            db_responses.send(DbClientResponse::ConfirmDeployment).await;
+        }
+        DbClientRequest::ConfirmInitializing { sri } => {
             crate::deploy::confirm_deployment(
                 client,
                 zid,
-                DeploymentConfirmation::Deployed { failure, sri },
+                DeploymentConfirmation::Initializing { sri },
             )
             .await;
 
-            db_responses.send(DbClientResponse::ConfirmDeployment).await;
+            db_responses
+                .send(DbClientResponse::ConfirmInitializing)
+                .await;
         }
         DbClientRequest::ConfirmDeletion => {
             if *awaiting_deletion_confirmation {

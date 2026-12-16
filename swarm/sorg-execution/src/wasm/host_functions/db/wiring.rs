@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use cell_protocol::{Gen, Sri};
+use cell_protocol::{DEFAULT_MAX_DELIVERY_ATTEMPTS, Gen, Sri};
 use myrmic_common::db::{
     BlobHash, BlobId, BlobLinkRequest, BlobMoveRequest, BlobStoreRequest, BlobUnlinkRequest,
     Cursor, DeleteRequest, FindRequest, GetRequest, Measurement, PathResolveRequest,
@@ -16,7 +16,7 @@ use myrmic_common::types::error::{EINVAL, SUCCESS};
 use sorg_common::SpawnLineage;
 use wasmtime::{Engine, Extern, Instance, Linker, Module, Store, Val};
 
-use crate::wasm::cell::state::CellState;
+use crate::wasm::cell::state::{Attempts, CellState};
 
 use super::super::link_db_functions;
 use super::{MAX_KEY_PART_LEN, MAX_SEGMENT_LEN};
@@ -184,6 +184,8 @@ impl Guest {
             HashSet::new(),
             Duration::from_secs(60),
             1,
+            DEFAULT_MAX_DELIVERY_ATTEMPTS,
+            Attempts::default(),
         );
 
         let engine = Engine::default();

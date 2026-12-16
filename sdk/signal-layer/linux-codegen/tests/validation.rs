@@ -1,13 +1,12 @@
-//! Validation tests for linux-codegen (SR-3a, SR-3b, SR-4, SR-19).
+//! Validation tests for linux-codegen.
 
 #![allow(clippy::doc_markdown)]
 //!
-//! SR-3a: ESP32 example pipeline YAML passes with no `--manifest` (structural
-//!        validation only).
-//! SR-3b: Same YAML + reference Linux manifest generates successfully.
-//! SR-4:  Manifest with a malformed `/dev/i2c-*` path fails with a named error.
-//! SR-19: Pipeline with a non-empty `outlets:` list fails with
-//!        "outlets are not yet supported on Linux".
+//! - The ESP32 example pipeline YAML passes with no `--manifest` (structural
+//!   validation only).
+//! - The same YAML plus the reference Linux manifest generates successfully.
+//! - A manifest with a malformed `/dev/i2c-*` path fails with a named error.
+//! - Outlet pipelines pass validation and generate.
 
 use std::path::PathBuf;
 
@@ -39,12 +38,12 @@ fn steps_root() -> PathBuf {
     repo_root().join("signal-modules/steps")
 }
 
-// ── SR-3a: structural validation only (no --manifest) ───────────────────────
+// --- structural validation only (no --manifest) ---
 
-/// SR-3a: The ESP32 sensors-only fixture YAML is a structurally valid pipeline
+/// The ESP32 sensors-only fixture YAML is a structurally valid pipeline
 /// (it parses and passes structural validation when no manifest is provided).
 #[test]
-fn sr3a_esp32_sensors_only_passes_structural_validation() {
+fn esp32_sensors_only_passes_structural_validation() {
     let pipeline_path =
         repo_root().join("sdk/signal-layer/esp-codegen/tests/fixtures/sensors-only.yaml");
     let yaml = std::fs::read_to_string(&pipeline_path)
@@ -52,29 +51,29 @@ fn sr3a_esp32_sensors_only_passes_structural_validation() {
     let result = validate_pipeline_only(&yaml);
     assert!(
         result.is_ok(),
-        "SR-3a: sensors-only YAML should pass structural validation, got: {:?}",
+        "sensors-only YAML should pass structural validation, got: {:?}",
         result.unwrap_err()
     );
 }
 
-/// SR-3a: The Linux sensors-only fixture YAML also passes structural validation.
+/// The Linux sensors-only fixture YAML also passes structural validation.
 #[test]
-fn sr3a_linux_sensors_only_passes_structural_validation() {
+fn linux_sensors_only_passes_structural_validation() {
     let pipeline_path = fixtures_dir().join("linux-sensors-only.yaml");
     let yaml = std::fs::read_to_string(&pipeline_path).expect("reading linux-sensors-only.yaml");
     let result = validate_pipeline_only(&yaml);
     assert!(
         result.is_ok(),
-        "SR-3a: linux-sensors-only.yaml should pass structural validation, got: {:?}",
+        "linux-sensors-only.yaml should pass structural validation, got: {:?}",
         result.unwrap_err()
     );
 }
 
-// ── SR-3b: full generation with manifest ────────────────────────────────────
+// --- full generation with manifest ---
 
-/// SR-3b: The Linux sensors-only fixture + reference manifest generates a crate.
+/// The Linux sensors-only fixture + reference manifest generates a crate.
 #[test]
-fn sr3b_linux_sensors_only_with_manifest_generates() {
+fn linux_sensors_only_with_manifest_generates() {
     let pipeline_path = fixtures_dir().join("linux-sensors-only.yaml");
     let manifest_path = fixtures_dir().join("linux-manifest.yaml");
 
@@ -86,7 +85,7 @@ fn sr3b_linux_sensors_only_with_manifest_generates() {
     );
     assert!(
         result.is_ok(),
-        "SR-3b: generation should succeed, got: {:#}",
+        "generation should succeed, got: {:#}",
         result.unwrap_err()
     );
     let crate_output = result.unwrap();
@@ -96,19 +95,19 @@ fn sr3b_linux_sensors_only_with_manifest_generates() {
     assert!(!crate_output.tap_contract_rs.is_empty());
 }
 
-// ── SR-4: malformed /dev/i2c-* path validation ──────────────────────────────
+// --- malformed /dev/i2c-* path validation ---
 
-/// SR-4a: A well-formed `/dev/i2c-1` path passes path validation.
+/// A well-formed `/dev/i2c-1` path passes path validation.
 #[test]
-fn sr4a_valid_i2c_dev_path_passes() {
+fn valid_i2c_dev_path_passes() {
     assert!(validate_i2c_dev_path("/dev/i2c-0").is_ok());
     assert!(validate_i2c_dev_path("/dev/i2c-1").is_ok());
     assert!(validate_i2c_dev_path("/dev/i2c-99").is_ok());
 }
 
-/// SR-4b: A malformed path fails with a named error.
+/// A malformed path fails with a named error.
 #[test]
-fn sr4b_malformed_i2c_dev_path_fails() {
+fn malformed_i2c_dev_path_fails() {
     let result = validate_i2c_dev_path("/dev/i2c-BAD");
     assert!(result.is_err(), "expected error for malformed path, got Ok");
     let msg = result.unwrap_err();
@@ -118,18 +117,18 @@ fn sr4b_malformed_i2c_dev_path_fails() {
     );
 }
 
-/// SR-4c: A path missing the `/dev/i2c-` prefix fails.
+/// A path missing the `/dev/i2c-` prefix fails.
 #[test]
-fn sr4c_wrong_prefix_fails() {
+fn i2c_dev_path_wrong_prefix_fails() {
     let result = validate_i2c_dev_path("/dev/spi-0");
     assert!(result.is_err());
     let msg = result.unwrap_err();
     assert!(msg.contains("expected `/dev/i2c-N`"), "got: {msg}");
 }
 
-/// SR-4d: A manifest with a missing/malformed /dev path fails generation.
+/// A manifest with a missing/malformed /dev path fails generation.
 #[test]
-fn sr4d_manifest_with_bad_dev_path_fails_generation() {
+fn manifest_with_bad_dev_path_fails_generation() {
     let pipeline_path = fixtures_dir().join("linux-sensors-only.yaml");
     let bad_manifest_path = fixtures_dir().join("bad-devpath-manifest.yaml");
 
@@ -150,10 +149,10 @@ fn sr4d_manifest_with_bad_dev_path_fails_generation() {
     );
 }
 
-/// SR-4e: validate_manifest rejects a manifest with a missing dev_path when
+/// validate_manifest rejects a manifest with a missing dev_path when
 /// raw YAML is provided.
 #[test]
-fn sr4e_manifest_missing_dev_path_field_is_rejected() {
+fn manifest_missing_dev_path_field_is_rejected() {
     let yaml = r"
 id: rpi-no-path
 chip: linux
@@ -276,9 +275,9 @@ taps: []
     );
 }
 
-// ── SR-19 lifted: all outlet kinds accepted ──────────────────────────────────
+// --- all outlet kinds accepted ---
 
-/// SR-19 lifted: a pipeline with a cell-driven outlet (no `input:`) passes the
+/// A pipeline with a cell-driven outlet (no `input:`) passes the
 /// structural validation that used to reject it.
 #[test]
 fn cell_driven_outlet_is_accepted() {

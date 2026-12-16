@@ -43,7 +43,7 @@ fn now_us() -> u64 {
 
 /// Returns the number of milliseconds elapsed since the anchor was set.
 ///
-/// The anchor is pinned on the first call (process-start semantics, D6).
+/// The anchor is pinned on the first call (process-start semantics).
 /// Under `tokio::time::pause()` this advances only when the test advances
 /// the mock clock, making tests fully deterministic.
 pub fn now_millis() -> u64 {
@@ -67,7 +67,7 @@ pub fn now_millis() -> u64 {
 
 /// Re-anchor the time seam to "now".
 ///
-/// Intended only for tests that simulate a pipeline restart (SR-15 / D6).
+/// Intended only for tests that simulate a pipeline restart.
 /// Under `tokio::time::pause()` "now" is the paused mock clock value, so
 /// calling `advance` before this makes the next `now_millis()` return a value
 /// near 0 relative to the new anchor.
@@ -145,7 +145,7 @@ mod tests {
         let after_restart = now_millis();
         assert_eq!(
             after_restart, 0,
-            "scenario 4 SR-15/D6: now_millis must be 0 immediately after restart; got {after_restart}"
+            "scenario 4: now_millis must be 0 immediately after restart; got {after_restart}"
         );
 
         // ── Scenario 5: restart_clock_advances_from_zero_not_from_previous ───
@@ -164,7 +164,7 @@ mod tests {
         );
         assert!(
             post_restart_1s < pre_restart,
-            "scenario 5 SR-15/D6: post-restart clock ({post_restart_1s}) must be < pre-restart value ({pre_restart})"
+            "scenario 5: post-restart clock ({post_restart_1s}) must be < pre-restart value ({pre_restart})"
         );
         assert!(
             post_restart_1s < pre_restart / 2,

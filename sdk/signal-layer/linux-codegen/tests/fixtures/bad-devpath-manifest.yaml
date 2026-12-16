@@ -1,4 +1,4 @@
-# Linux manifest with a malformed /dev/i2c path — used to test SR-4 path validation.
+# Linux manifest with a malformed /dev/i2c path - used to test path validation.
 id: rpi-bad-path
 chip: linux
 

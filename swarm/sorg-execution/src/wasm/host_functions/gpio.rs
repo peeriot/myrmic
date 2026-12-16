@@ -317,7 +317,7 @@ fn gpio_watch(
     let Some(trigger) = decode_trigger(trigger) else {
         return EINVAL;
     };
-    let Some(callback) = read_guest_str(&mut caller, callback_ptr as usize, callback_len as usize)
+    let Ok(callback) = read_guest_str(&mut caller, callback_ptr as usize, callback_len as usize)
     else {
         return EINVAL;
     };

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#
+# Fails when a tracked file cites an internal design document by a short label
+# (`SR-9`, `(D1)`, `OUT-08`, `Task 8`, `spec §4`, `FEAT-2026-...`, ...)
+# instead of stating the property the label stands for. Those documents are not
+# in this repository, so a label tells the reader nothing.
+#
+# Only unambiguous forms are matched. A bare `D1:` is not, because the same
+# shape appears in plain prose (`Export to S3:`); extend PATTERN if such labels
+# come back.
+#
+# Usage: spec-labels [<tree-ish>]   (default: the working tree)
+
+set -uo pipefail
+
+SCRIPT_DIR="$(dirname "$0")"
+REPO_ROOT="$(readlink -f "$SCRIPT_DIR/../..")"
+
+PATTERN='\bSR-[0-9]|SR-Trace|\bOUT-[0-9]{2}\b|\bSDS\b|\bFEAT-[0-9]{4}|\bTask [0-9]+\b|\b[Ss]pec §|workflow G[0-9]|\([ADEFS]-?[0-9]{1,2}[),/ ]'
+
+# This script names the labels it rejects, so it is excluded from its own search.
+git -C "$REPO_ROOT" grep -nIE "$PATTERN" ${1:+"$1"} -- \
+    ':!*.lock' \
+    ':!*.js' \
+    ':!.ci/verify/spec-labels'
+rc=$?
+
+# git grep exits 1 for no match; anything above that is git failing, not a pass.
+case "$rc" in
+    0)
+        printf '\nspec labels found: state the property the label stands for instead\n' >&2
+        exit 1
+        ;;
+    1)
+        printf 'no spec labels found\n'
+        ;;
+    *)
+        printf 'git grep failed (exit %s)\n' "$rc" >&2
+        exit 2
+        ;;
+esac

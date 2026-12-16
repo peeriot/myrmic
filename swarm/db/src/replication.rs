@@ -384,7 +384,13 @@ impl<T: ReplicaTransport, M: Send + Sync + 'static> Replicator<T, M> {
         }
 
         let name = msg.name();
-        tracing::debug!("[{}] Received {} from [{}]", me, name, sender);
+        tracing::debug!(
+            subject = %self.subject,
+            "[{}] Received {} from [{}]",
+            me,
+            name,
+            sender
+        );
 
         let result = match msg {
             ReplicaMessage::Probe(probe) => self.handle_probe(probe).await,

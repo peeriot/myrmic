@@ -1,1 +1,3 @@
 doc-valid-idents = ["WiFi", "OpenTelemetry", "NimBLE", "SoC", "SoCs"]
+# Keep in sync with `rust-version` in Cargo.toml: most crates do not inherit it.
+msrv = "1.97"

@@ -1,41 +1,40 @@
-use claims::assert_ok;
-
 use cell_protocol::Sri;
 use sorg_common::FenceOutcome;
+use test_framework::setup::start_in_process_node;
 
-use super::{INSTANCE_SRI, SEEDED_GEN, seed_instance, seeded_class, sorg_client};
-use crate::integration::spawn_db_test_app;
+use super::{INSTANCE_SRI, SEEDED_GEN, seed_instance, seeded_class};
 
 const INSTANCE_SRI_B: &str = "test-instance-b";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn empty() {
-    let test_app = spawn_db_test_app().await;
-    let sorg = sorg_client(test_app.session());
+#[test_framework::test(worker_threads = 1)]
+async fn empty() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let sorg = swarm.get_sorg();
 
     // Act
-    let instances = assert_ok!(sorg.list_instances().await, "list_instances should succeed");
+    let instances = sorg.list_instances().await?;
 
     // Assert
     assert!(
         instances.is_empty(),
         "list should be empty when no instances exist"
     );
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn returns_created_instances() {
-    let test_app = spawn_db_test_app().await;
-    let sorg = sorg_client(test_app.session());
-    let sri_a = Sri::from_target(INSTANCE_SRI).unwrap();
-    let sri_b = Sri::from_target(INSTANCE_SRI_B).unwrap();
+#[test_framework::test(worker_threads = 1)]
+async fn returns_created_instances() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let sorg = swarm.get_sorg();
+    let sri_a = Sri::from_target(INSTANCE_SRI)?;
+    let sri_b = Sri::from_target(INSTANCE_SRI_B)?;
 
     // Arrange — seed two instances
-    seed_instance(test_app.session(), &sri_a).await;
-    seed_instance(test_app.session(), &sri_b).await;
+    seed_instance(swarm.get_session(), &sri_a).await?;
+    seed_instance(swarm.get_session(), &sri_b).await?;
 
     // Act
-    let instances = assert_ok!(sorg.list_instances().await, "list_instances should succeed");
+    let instances = sorg.list_instances().await?;
 
     // Assert — both instances present with correct fields
     assert_eq!(2, instances.len(), "both instances should be listed");
@@ -51,28 +50,26 @@ async fn returns_created_instances() {
             .any(|i| i.sri == sri_b && i.class == seeded_class()),
         "second instance should appear with correct sri and class name"
     );
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn reflects_removal() {
-    let test_app = spawn_db_test_app().await;
-    let sorg = sorg_client(test_app.session());
-    let sri_a = Sri::from_target(INSTANCE_SRI).unwrap();
-    let sri_b = Sri::from_target(INSTANCE_SRI_B).unwrap();
+#[test_framework::test(worker_threads = 1)]
+async fn reflects_removal() -> anyhow::Result<()> {
+    let (swarm, _db) = start_in_process_node(|rt| rt.db()).await?;
+    let sorg = swarm.get_sorg();
+    let sri_a = Sri::from_target(INSTANCE_SRI)?;
+    let sri_b = Sri::from_target(INSTANCE_SRI_B)?;
 
     // Arrange — seed two instances, remove one
-    seed_instance(test_app.session(), &sri_a).await;
-    seed_instance(test_app.session(), &sri_b).await;
+    seed_instance(swarm.get_session(), &sri_a).await?;
+    seed_instance(swarm.get_session(), &sri_b).await?;
     assert_eq!(
-        assert_ok!(
-            sorg.remove_instance(&sri_a, SEEDED_GEN).await,
-            "remove_instance should succeed"
-        ),
+        sorg.remove_instance(&sri_a, SEEDED_GEN).await?,
         FenceOutcome::Applied
     );
 
     // Act
-    let instances = assert_ok!(sorg.list_instances().await, "list_instances should succeed");
+    let instances = sorg.list_instances().await?;
 
     // Assert — only the remaining instance is listed
     assert_eq!(
@@ -84,4 +81,5 @@ async fn reflects_removal() {
         sri_b, instances[0].sri,
         "remaining instance should be the one that was not removed"
     );
+    Ok(())
 }

@@ -8,16 +8,15 @@
     clippy::cast_sign_loss
 )]
 //!
-//! SR-Trace: SR-10(a)(b), SR-14, SR-16(a), SR-2.
-//!
 //! ## Step 1 — end-to-end
 //!
 //! A stub [`TapStore`] whose retained tap is computed through the real,
-//! unmodified [`moving_average::MovingAverageState`] step (SR-2), plus a
-//! `_signal_layer_health` event tap emitting a postcard-encoded
-//! [`HealthEvent`]`{ state: Down }` (SR-14).  The store is served by
-//! `run_tap_server` (SR-16a: socket mode 0660).  A WAT-module "cell" loaded
-//! via `sorg_execution::wasm_tap::link_tap_functions` (SR-10a) resolves
+//! unmodified [`moving_average::MovingAverageState`] step, plus a
+//! `_signal_layer_health` event tap and the retained health tap of one source,
+//! both written by the real [`SourceHealth`] after a failed driver `init()`.
+//! The store is served by
+//! `run_tap_server` (socket mode 0660).  A WAT-module "cell" loaded
+//! via `sorg_execution::wasm_tap::link_tap_functions` resolves
 //! both taps, reads the retained value, and takes the health event.
 //!
 //! ## Step 2 — ABI conformance
@@ -28,24 +27,27 @@
 //! all i32 params/returns), matching what an ESP32-compiled cell binary
 //! expects at import resolution.  The binary is loaded byte-identical — no
 //! recompile — into sorg-execution via `link_tap_functions`, and
-//! resolve+read must succeed (SR-10b).
+//! resolve+read must succeed.
 
 use std::{os::unix::fs::MetadataExt as _, path::PathBuf, sync::Arc, time::Duration};
 
 use moving_average::{MovingAverageConfig, MovingAverageState};
-use signal_layer_core::ProcessingStep as _;
+use signal_layer_core::{
+    AnyEvent as _, AnyRetained as _, EventSlot, ProcessingStep as _, RetainedSlot, SourceHealth,
+    Timestamp,
+};
 use signal_layer_ipc::{StoreRead, TapStore};
 use signal_layer_types::{DriverHealth, HealthEvent, WireType as _};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 use wasmtime::{Config, Engine, Instance, Linker, Module, Store};
 
-// ── Moving-average step exercise (SR-2) ──────────────────────────────────────
+// --- Moving-average step exercise ---
 
 /// Feed the real, unmodified moving-average step with enough samples to produce
 /// an output, then return the serialised retained value bytes.
 ///
-/// The step crate is imported unmodified — this is SR-2's checkable property.
+/// The step crate is imported unmodified.
 fn compute_retained_via_moving_average() -> Vec<u8> {
     let mut state = MovingAverageState::new(MovingAverageConfig { window: 3 });
     // Need `window` samples to produce an output.
@@ -60,28 +62,38 @@ fn compute_retained_via_moving_average() -> Vec<u8> {
 
 // ── Stub TapStore ─────────────────────────────────────────────────────────────
 
-/// Two-tap store: `"temperature"` (retained, filled via moving-average) +
-/// `"_signal_layer_health"` (event, one pre-queued [`HealthEvent`] with `Down` state).
+/// Id of the source whose driver `init()` failed.
+const SOURCE_ID: &str = "bme280";
+/// Name of that source's retained health tap.
+const SOURCE_HEALTH_TAP: &str = "_signal_layer_health.bme280";
+/// When the source went `Down`, in milliseconds since process start.
+const DOWN_SINCE_MS: u64 = 1500;
+
+const TEMPERATURE: u32 = 1;
+const HEALTH_EVENTS: u32 = 2;
+const SOURCE_HEALTH: u32 = 3;
+
+/// `"temperature"` (retained, filled via moving-average) plus the health taps
+/// of one source whose driver `init()` failed: the shared event tap with the
+/// queued `Down` event, and the source's retained health tap.
 struct E2eStore {
     retained_bytes: Vec<u8>,
-    health_event_bytes: Vec<u8>,
-    health_taken: std::sync::Mutex<bool>,
+    health_events: &'static EventSlot<HealthEvent>,
+    source_health: &'static RetainedSlot<DriverHealth>,
 }
 
 impl E2eStore {
     fn new() -> Self {
-        let retained_bytes = compute_retained_via_moving_average();
-
-        let event = HealthEvent {
-            source: 0,
-            state: DriverHealth::Down,
-        };
-        let health_event_bytes = postcard::to_allocvec(&event).expect("postcard HealthEvent");
+        let health_events: &'static EventSlot<HealthEvent> = Box::leak(Box::default());
+        let source_health: &'static RetainedSlot<DriverHealth> = Box::leak(Box::default());
+        let mut health = SourceHealth::new(SOURCE_ID, health_events, source_health, Timestamp(0))
+            .expect("source id fits a health event");
+        health.init_failed(Timestamp(DOWN_SINCE_MS));
 
         Self {
-            retained_bytes,
-            health_event_bytes,
-            health_taken: std::sync::Mutex::new(false),
+            retained_bytes: compute_retained_via_moving_average(),
+            health_events,
+            source_health,
         }
     }
 }
@@ -89,34 +101,44 @@ impl E2eStore {
 impl TapStore for E2eStore {
     fn resolve(&self, name: &str) -> Option<u32> {
         match name {
-            "temperature" => Some(1),
-            "_signal_layer_health" => Some(2),
+            "temperature" => Some(TEMPERATURE),
+            "_signal_layer_health" => Some(HEALTH_EVENTS),
+            SOURCE_HEALTH_TAP => Some(SOURCE_HEALTH),
             _ => None,
         }
     }
 
     fn read_retained(&self, h: u32) -> StoreRead {
         match h {
-            1 => StoreRead::Value {
+            TEMPERATURE => StoreRead::Value {
                 timestamp_ms: 1000,
                 bytes: self.retained_bytes.clone(),
             },
+            SOURCE_HEALTH => {
+                let mut timestamp_ms = 0u64;
+                let mut buf = [0u8; 1];
+                match self.source_health.read_bytes(&mut timestamp_ms, &mut buf) {
+                    Ok(n) => StoreRead::Value {
+                        timestamp_ms,
+                        bytes: buf[..n].to_vec(),
+                    },
+                    Err(_) => StoreRead::Empty,
+                }
+            }
             _ => StoreRead::InvalidHandle,
         }
     }
 
     fn take_event(&self, h: u32) -> StoreRead {
         match h {
-            2 => {
-                let mut taken = self.health_taken.lock().unwrap();
-                if *taken {
-                    StoreRead::Empty
-                } else {
-                    *taken = true;
-                    StoreRead::Value {
+            HEALTH_EVENTS => {
+                let mut buf = [0u8; HealthEvent::MAX_ENCODED_LEN];
+                match self.health_events.take_bytes(&mut buf) {
+                    Ok(n) => StoreRead::Value {
                         timestamp_ms: 0,
-                        bytes: self.health_event_bytes.clone(),
-                    }
+                        bytes: buf[..n].to_vec(),
+                    },
+                    Err(_) => StoreRead::Empty,
                 }
             }
             _ => StoreRead::InvalidHandle,
@@ -124,13 +146,14 @@ impl TapStore for E2eStore {
     }
 
     fn list_len(&self) -> u32 {
-        2
+        3
     }
 
     fn type_id(&self, h: u32) -> Option<u32> {
         match h {
-            1 => Some(f32::TYPE_ID),
-            2 => Some(HealthEvent::TYPE_ID),
+            TEMPERATURE => Some(f32::TYPE_ID),
+            HEALTH_EVENTS => Some(HealthEvent::TYPE_ID),
+            SOURCE_HEALTH => Some(DriverHealth::TYPE_ID),
             _ => None,
         }
     }
@@ -139,6 +162,7 @@ impl TapStore for E2eStore {
         match index {
             0 => Some(("temperature".to_owned(), 0)), // retained
             1 => Some(("_signal_layer_health".to_owned(), 1)), // event
+            2 => Some((SOURCE_HEALTH_TAP.to_owned(), 0)), // retained
             _ => None,
         }
     }
@@ -148,7 +172,7 @@ impl TapStore for E2eStore {
 
 /// WAT for the e2e "cell": imports and re-exports all six tap host functions.
 /// This is the "existing, unmodified tap-reading test cell" pattern used in
-/// sorg-execution's own `tap_host_functions.rs` — SR-10(a).
+/// sorg-execution's own `tap_host_functions.rs`.
 const TAP_PROBE_WAT: &str = r#"
 (module
   (import "tap" "tap_resolve"
@@ -296,7 +320,7 @@ fn spawn_server(socket_path: PathBuf, store: Arc<dyn TapStore>) -> tokio::task::
 
 // ── Step 1: End-to-end tests ──────────────────────────────────────────────────
 
-/// SR-16(a): `run_tap_server` creates the socket with mode 0660.
+/// `run_tap_server` creates the socket with mode 0660.
 #[tokio::test]
 async fn e2e_socket_mode_is_0660() {
     let dir = TempDir::new().unwrap();
@@ -306,12 +330,12 @@ async fn e2e_socket_mode_is_0660() {
     // Allow time for the server to bind.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    assert_socket_mode_0660(&socket_path); // SR-16(a)
+    assert_socket_mode_0660(&socket_path);
 
     server.abort();
 }
 
-/// SR-2: The retained value the cell sees is the output of the real, unmodified
+/// The retained value the cell sees is the output of the real, unmodified
 /// moving-average step (window=3, inputs 10/20/30 → avg 20.0 encoded as f32).
 #[tokio::test]
 async fn e2e_cell_reads_retained_value_from_moving_average_step() {
@@ -352,14 +376,14 @@ async fn e2e_cell_reads_retained_value_from_moving_average_step() {
         "expected moving-average output 20.0, got {value}"
     );
 
-    // Also verify the timestamp was written (SR-14 — timestamp is non-zero).
+    // Also verify the timestamp was written (non-zero).
     let ts = read_i64(&mut store, &instance, 512);
     assert!(ts > 0, "timestamp_ms should be positive, got {ts}");
 
     server.abort();
 }
 
-/// SR-14: A `HealthEvent { state: Down }` emitted on `_signal_layer_health`
+/// A `HealthEvent { state: Down }` emitted on `_signal_layer_health`
 /// reaches the cell via `tap_take_event`.
 #[tokio::test]
 async fn e2e_cell_observes_health_event_down() {
@@ -390,7 +414,7 @@ async fn e2e_cell_observes_health_event_down() {
     // Decode and verify it's HealthEvent { state: Down }.
     let raw = read_bytes(&mut store, &instance, 256, n as usize);
     let event: HealthEvent = postcard::from_bytes(&raw).expect("decode HealthEvent");
-    assert_eq!(event.source, 0, "expected source=0");
+    assert_eq!(event.source.as_str(), SOURCE_ID);
     assert_eq!(
         event.state,
         DriverHealth::Down,
@@ -401,6 +425,56 @@ async fn e2e_cell_observes_health_event_down() {
     let n2: i32 =
         call_tap!(&mut store, &instance, "tap_take_event", (handle, 256i32, 64i32) -> i32);
     assert_eq!(n2, 0, "second tap_take_event should return 0 (empty)");
+
+    server.abort();
+}
+
+/// A cell that starts after the source went `Down`, and after an earlier reader
+/// took the event, still reads `Down` from the source's retained health tap.
+#[tokio::test]
+async fn e2e_late_cell_reads_down_after_the_event_was_taken() {
+    let dir = TempDir::new().unwrap();
+    let socket_path = dir.path().join("sl_late.sock");
+
+    let e2e_store = Arc::new(E2eStore::new());
+    assert!(
+        matches!(e2e_store.take_event(HEALTH_EVENTS), StoreRead::Value { .. }),
+        "the earlier reader should find the Down event"
+    );
+    let server = spawn_server(socket_path.clone(), e2e_store);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = Arc::new(signal_layer_ipc::TapClient::new(socket_path.clone()));
+    let (engine, linker, mut store) = build_wasmtime_env(client);
+    let instance = make_instance(&linker, &mut store, &engine).await;
+
+    let events = "_signal_layer_health";
+    write_str(&mut store, &instance, 0, events);
+    let events_handle: i32 =
+        call_tap!(&mut store, &instance, "tap_resolve", (0i32, events.len() as i32) -> i32);
+    let n: i32 =
+        call_tap!(&mut store, &instance, "tap_take_event", (events_handle, 256i32, 64i32) -> i32);
+    assert_eq!(n, 0, "the late cell should find no event left");
+
+    write_str(&mut store, &instance, 0, SOURCE_HEALTH_TAP);
+    let handle: i32 = call_tap!(
+        &mut store, &instance, "tap_resolve",
+        (0i32, SOURCE_HEALTH_TAP.len() as i32) -> i32
+    );
+    assert!(
+        handle >= 1,
+        "source health tap should resolve, got {handle}"
+    );
+
+    let n: i32 = call_tap!(
+        &mut store, &instance, "tap_read_retained",
+        (handle, 256i32, 64i32, 512i32, 8i32) -> i32
+    );
+    assert!(n > 0, "tap_read_retained should return the state, got {n}");
+    let raw = read_bytes(&mut store, &instance, 256, n as usize);
+    let state: DriverHealth = postcard::from_bytes(&raw).expect("decode DriverHealth");
+    assert_eq!(state, DriverHealth::Down);
+    assert_eq!(read_i64(&mut store, &instance, 512), DOWN_SINCE_MS as i64);
 
     server.abort();
 }
@@ -416,14 +490,14 @@ async fn e2e_full_pipeline_retained_and_health_event_with_socket_mode() {
     let server = spawn_server(socket_path.clone(), Arc::new(E2eStore::new()));
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // SR-16(a): socket mode 0660.
+    // Socket mode is 0660.
     assert_socket_mode_0660(&socket_path);
 
     let client = Arc::new(signal_layer_ipc::TapClient::new(socket_path.clone()));
     let (engine, linker, mut store) = build_wasmtime_env(client);
     let instance = make_instance(&linker, &mut store, &engine).await;
 
-    // ── Retained tap via moving-average step (SR-2) ──────────────────────────
+    // --- Retained tap via moving-average step ---
     let temp_name = "temperature";
     write_str(&mut store, &instance, 0, temp_name);
     let temp_handle: i32 =
@@ -442,7 +516,7 @@ async fn e2e_full_pipeline_retained_and_health_event_with_socket_mode() {
         "moving-average value should be 20.0"
     );
 
-    // ── Health event tap (SR-14) ─────────────────────────────────────────────
+    // --- Health event tap ---
     let health_name = "_signal_layer_health";
     write_str(&mut store, &instance, 0, health_name);
     let health_handle: i32 = call_tap!(
@@ -463,7 +537,7 @@ async fn e2e_full_pipeline_retained_and_health_event_with_socket_mode() {
 
 // ── Step 2: ABI conformance tests ─────────────────────────────────────────────
 
-/// SR-10(b): Load the committed `tap_probe_wamr_abi.wasm` binary byte-identical
+/// Load the committed `tap_probe_wamr_abi.wasm` binary byte-identical
 /// — no recompile — and assert that `tap_resolve` + `tap_read_retained` work via
 /// `sorg_execution::wasm_tap::link_tap_functions`.
 ///
@@ -485,7 +559,7 @@ async fn abi_conformance_wasm_fixture_resolve_and_read_work() {
     let client = Arc::new(signal_layer_ipc::TapClient::new(socket_path));
     let (engine, linker, mut store) = build_wasmtime_env(client);
 
-    // Load the committed binary (byte-identical, no recompile — SR-10b).
+    // Load the committed binary (byte-identical, no recompile).
     let instance = make_instance_from_bytes(&linker, &mut store, &engine, ABI_FIXTURE_WASM).await;
 
     // Resolve "temperature" → valid handle.
@@ -517,7 +591,7 @@ async fn abi_conformance_wasm_fixture_resolve_and_read_work() {
     );
 }
 
-/// SR-10(b): All six tap host functions work with the committed `.wasm` binary.
+/// All six tap host functions work with the committed `.wasm` binary.
 #[tokio::test]
 async fn abi_conformance_all_six_tap_functions_work() {
     let dir = TempDir::new().unwrap();
@@ -533,9 +607,9 @@ async fn abi_conformance_all_six_tap_functions_work() {
     let (engine, linker, mut store) = build_wasmtime_env(client);
     let instance = make_instance_from_bytes(&linker, &mut store, &engine, ABI_FIXTURE_WASM).await;
 
-    // tap_list_len → 2 taps.
+    // tap_list_len → 3 taps.
     let count: i32 = call_tap!(&mut store, &instance, "tap_list_len", () -> i32);
-    assert_eq!(count, 2, "ABI fixture: tap_list_len should return 2");
+    assert_eq!(count, 3, "ABI fixture: tap_list_len should return 3");
 
     // tap_list_entry(0) → "temperature", kind=0 (retained).
     let n0: i32 = call_tap!(
@@ -561,7 +635,7 @@ async fn abi_conformance_all_six_tap_functions_work() {
         "ABI fixture: tap_take_event should return event bytes"
     );
 
-    // tap_drain_batch → always 0 (D1).
+    // tap_drain_batch -> always 0.
     let db: i32 = call_tap!(&mut store, &instance, "tap_drain_batch", (hh, 256i32, 64i32) -> i32);
     assert_eq!(db, 0, "ABI fixture: tap_drain_batch should always return 0");
 }

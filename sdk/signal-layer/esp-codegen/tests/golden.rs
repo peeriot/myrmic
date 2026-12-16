@@ -1,7 +1,7 @@
 //! Golden-fixture test for esp-codegen.
 //!
-//! Pins the current generation output byte-for-byte so that the Task 8/9
-//! refactor can be proven byte-identical.  Two fixtures are tested:
+//! Pins the current generation output byte-for-byte so that a refactor
+//! of the generator can be proven byte-identical.  Two fixtures are tested:
 //!
 //!   * `sensors-only`   — BME280 source + moving-average step + retained taps.
 //!     Guards: `#[embassy_executor::task]`, `Ticker`, `Instant::now` (`source_task`),
@@ -180,7 +180,7 @@ fn output_direction_pin_enables_output() {
 }
 
 /// Verify that the sensors-only expected output contains the tokens that
-/// Task 8/9 will move behind hooks — so this test guards those refactors.
+/// belong behind backend hooks.
 ///
 /// Skipped when `UPDATE_GOLDEN=1` is set (expected file may not exist yet) or
 /// when the expected file is absent (first run before capture).
@@ -268,10 +268,10 @@ fn outlet_bearing_expected_contains_required_tokens() {
         src.contains("Instant::now"),
         "missing Instant::now in outlet-bearing expected output"
     );
-    // init_outlet_registry — outlets handoff (key guard for Task 8/9 refactor)
+    // init_outlet_registry - outlets handoff
     assert!(
         src.contains("init_outlet_registry"),
-        "missing init_outlet_registry in outlet-bearing expected output (F-1 guard)"
+        "missing init_outlet_registry in outlet-bearing expected output"
     );
     // setup_outlet_registry — the public entry point
     assert!(

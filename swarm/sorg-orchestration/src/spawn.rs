@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use sorg_common::{
     PoisonRcv, SorgPayload, bail, custom_err, poison_channel, set_up_queryable,
-    supervision::LeaseTracker,
+    supervision::{FreezeWatch, LeaseTracker},
 };
 use tracing::{Instrument, Level, debug, info, span, warn};
 use zenoh::{Session, config::ZenohId};
@@ -58,11 +58,13 @@ async fn run(
         )
     };
 
-    let lease_tracker = Arc::new(Mutex::new(LeaseTracker::new()));
+    let freeze = FreezeWatch::start();
+    let lease_tracker = Arc::new(Mutex::new(LeaseTracker::new(freeze.clone())));
     let _lease_watcher = crate::supervision::spawn_lease_watcher(
         session.clone(),
         orch_state.clone(),
         lease_tracker.clone(),
+        freeze.clone(),
         sorg_common::supervision::SupervisionTiming::default(),
     );
 

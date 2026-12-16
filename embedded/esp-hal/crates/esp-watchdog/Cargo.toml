@@ -15,8 +15,8 @@ esp32c6  = ["esp-hal/esp32c6"]
 esp32c61 = ["esp-hal/esp32c61"]
 
 # Retain the hang evidence and the cumulative reset count across a watchdog
-# reset (SDS-FEAT-2026-HWD-001 Area D). Which always-on storage backs it is
-# picked per chip in `watchdog::record_storage`.
+# reset. Which always-on storage backs it is picked per chip in
+# `watchdog::record_storage`.
 hang-record = []
 
 # Emit structured heap-stats snapshots at key milestones over the log channel
