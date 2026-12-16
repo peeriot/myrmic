@@ -79,7 +79,7 @@ impl ChipBackend for LinuxChipBackend {
 
             inits.push(quote! {
                 let #field_ident = {
-                    // S3 / design decision: bus open failure is fatal-by-design in v1.
+                    // Bus open failure is fatal by design in v1.
                     // If the I2C device file is missing or inaccessible the whole
                     // pipeline process terminates here with a clear error message.
                     // Per the resilient-per-device health model this will be replaced
@@ -556,7 +556,7 @@ pub fn emit_linux_tap_handoff() -> TokenStream {
 pub fn validate_linux_manifest(manifest: &BoardManifest) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
-    // SR-4: validate /dev/i2c-* paths.
+    // Validate /dev/i2c-* paths.
     for (bus_id, bus) in &manifest.buses {
         if bus.transport != BusTransport::I2c {
             continue;

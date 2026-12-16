@@ -51,6 +51,7 @@ requests! {
     Rollback => (),
     RuntimeTags => Vec<String>,
     ConfirmDeployment { sri: Sri, available_commands: Vec<Command>, failure: Option<String> } => (),
+    ConfirmInitializing { sri: Sri } => (),
     ConfirmDeletion => (),
     SendCommand { dest_sri: Sri, command: MailboxCommand } => ResponseResult,
     PublishEvent { event: MailboxEvent } => ResponseResult,

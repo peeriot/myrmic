@@ -1,6 +1,6 @@
 //! The myrmic socket gateway.
 //!
-//! A native process that joins the swarm as a peer and exposes a socket
+//! A native process that joins the swarm as a client and exposes a socket
 //! (HTTP / `WebSocket`) entrypoint into the network. External clients reach the
 //! swarm through it: static web assets are served straight out of the blob
 //! store, and a `WebSocket`/HTTP API maps requests onto cell commands and
@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::future::pending;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -24,23 +25,23 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow, bail};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
 use cell_protocol::{PlacementEntry, PlacementKind, Sri};
 use db_client::v1::models::{Scope, path_resolve};
 use futures_util::{SinkExt, Stream, StreamExt, stream};
 use myrmic_common::cells::{Command as CellCommand, Event as CellEvent};
-use serde::Deserialize;
-use sorg_common::gateway_config::{AssetConfig, Fallback};
+use serde::{Deserialize, Deserializer};
+use sorg_common::gateway_config::{AssetConfig, Fallback, GatewayRoute};
 use sorg_common::{Mailbox, claim_placement, placement_exists, remove_placement};
 use tokio::time::Instant;
-use tower_sessions::cookie::time;
+use tower_sessions::cookie::{Cookie, SameSite, time};
 use uuid::Uuid;
 use zenoh::Session;
 
 use crate::api::{ClientMessage, ServerMessage};
-use crate::sessions::Sessions;
+use crate::sessions::{Attachment, Registered, Secret, Sessions};
 
 pub mod api;
 pub mod oidc;
@@ -62,12 +63,19 @@ const HTTP_SESSION_GRACE: Duration = Duration::from_secs(30);
 /// mount outlives its login's ID token.
 const TOKEN_EXPIRED_REASON: &str = "revoked";
 
+/// The reason a stream ends when a newer stream took its session over.
+const SUPERSEDED_REASON: &str = "superseded";
+
 /// How long the close frame of an expired `WebSocket` may take to send, so a
 /// client that stopped reading cannot keep the session alive.
 const WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum accepted body size for a `POST` to the HTTP cell API (1 `MiB`).
 const MAX_HTTP_BODY: usize = 1 << 20;
+
+/// How many `myrmic_gw` cookie values a request may present; the rest are
+/// ignored. Bounds the work done under the `Sessions` lock.
+const MAX_PRESENTED_BINDINGS: usize = 8;
 
 /// Operator-provided configuration for a gateway process.
 ///
@@ -91,11 +99,32 @@ pub struct Config {
     #[serde(default)]
     pub session_inactivity_timer_secs: Option<i64>,
 
-    /// Which discovered routes to serve, and the OIDC provider guarding each —
+    /// Serve mounts without `oidc` to anyone, with full API access; routes
+    /// marked `anonymous: true` stay owner-only. Local development only; logs
+    /// a warning at startup.
+    #[serde(default)]
+    pub anonymous: bool,
+
+    /// Which discovered routes to serve, and the OIDC provider guarding each -
     /// either inline, or a path to a JSON file holding the same. `None` serves
-    /// every route that is discovered, unguarded.
-    #[serde(default, flatten)]
+    /// every route that is discovered, but refuses each one with 403 unless
+    /// [`Config::anonymous`] is set. A `base_url` or `routes` key that does not
+    /// parse fails the whole config instead of dropping the routing.
+    #[serde(flatten, deserialize_with = "deserialize_routing")]
     pub routing: Option<Either<PathBuf, RoutingConfig>>,
+}
+
+/// Reads the flattened routing keys, keeping parse errors that serde would
+/// otherwise swallow into `None` for an optional flattened field.
+fn deserialize_routing<'de, D>(
+    deserializer: D,
+) -> Result<Option<Either<PathBuf, RoutingConfig>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let routing = RoutingConfig::deserialize(deserializer)?;
+
+    Ok((routing.base_url.is_some() || routing.routes.is_some()).then_some(Either::Right(routing)))
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -117,6 +146,16 @@ pub struct RoutingConfig {
     pub routes: Option<HashMap<String, RouteConfig>>,
 }
 
+impl RoutingConfig {
+    fn has_guarded_route(&self) -> bool {
+        self.routes.as_ref().is_some_and(|routes| {
+            routes
+                .values()
+                .any(|route| route.oidc.is_some() || route.anonymous)
+        })
+    }
+}
+
 /// How this gateway treats one mount.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RouteConfig {
@@ -125,9 +164,16 @@ pub struct RouteConfig {
     #[serde(default)]
     pub srn: Option<String>,
 
-    /// The provider guarding this mount. `None` leaves it public.
+    /// The provider guarding this mount. Without it (and without
+    /// `anonymous`) the mount is refused, unless the gateway runs with
+    /// `--anonymous`.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
+
+    /// Serve this mount without a login. Its API then only reaches the
+    /// mount's owner cell, and clients may not publish events through it.
+    #[serde(default)]
+    pub anonymous: bool,
 }
 
 /// Per-route OIDC configuration
@@ -153,6 +199,10 @@ struct AppState {
     sessions: sessions::Sessions,
 
     routing: Option<RoutingView>,
+
+    anonymous: bool,
+
+    over_https: bool,
 
     http_client: reqwest::Client,
 }
@@ -181,6 +231,7 @@ where
         port,
         over_https,
         session_inactivity_timer_secs,
+        anonymous,
         routing,
     } = config;
 
@@ -202,6 +253,24 @@ where
         Some(Either::Right(config)) => Some(Arc::new(RwLock::new(config))),
         None => None,
     };
+
+    if anonymous {
+        tracing::warn!(
+            "gateway: --anonymous / gateway.anonymous is set; mounts without `oidc` are served to anyone, without a login"
+        );
+    } else if routing.is_none() {
+        tracing::warn!(
+            "gateway: no routing config and no --anonymous / gateway.anonymous; every mount answers 403 until a route has `oidc` or `anonymous: true`"
+        );
+    } else if routing.as_ref().is_some_and(|routing| {
+        routing
+            .read()
+            .is_ok_and(|config| !config.has_guarded_route())
+    }) {
+        tracing::warn!(
+            "gateway: no route has `oidc` or `anonymous: true` and no --anonymous / gateway.anonymous; every mount answers 403"
+        );
+    }
 
     let port = port.unwrap_or(DEFAULT_PORT);
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
@@ -233,6 +302,8 @@ where
         routes,
         sessions,
         routing,
+        anonymous,
+        over_https,
         http_client,
     };
 
@@ -247,7 +318,6 @@ where
         .with_state(state)
         .layer(sessions)
         .layer(DefaultBodyLimit::max(4096));
-    // .layer(CorsLayer::permissive())
     // .layer(TraceLayer::new_for_http());
 
     let result = axum::serve(listener, app)
@@ -281,12 +351,11 @@ async fn handler(State(state): State<AppState>, req: Request) -> Response {
             .into_response();
     };
 
-    // `expires_at` is when the caller's login ends on a guarded mount; a
-    // stream opened by this request ends then. `None` on a public mount.
-    let (req, expires_at) = if let Some(routing) = state.routing.as_ref() {
-        let oidc = {
-            // Fail closed: without the config we cannot tell whether this route
-            // is guarded, so we must not serve it as if it were public.
+    // Fail closed: a login, `anonymous: true` (owner only) or `--anonymous`, else 403.
+    let (oidc, owner_only) = match state.routing.as_ref() {
+        Some(routing) => {
+            // Without the config we cannot tell whether this route is
+            // guarded, so we must not serve it as if it were public.
             let Ok(guard) = routing.read() else {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -294,24 +363,35 @@ async fn handler(State(state): State<AppState>, req: Request) -> Response {
                 )
                     .into_response();
             };
-            guard
-                .routes
-                .as_ref()
-                .and_then(|map| map.get(&route.mount).and_then(|c| c.oidc.clone()))
-        };
+            let entry = guard.routes.as_ref().and_then(|map| map.get(&route.mount));
 
-        if let Some(oidc) = oidc {
-            match oidc::apply_oidc(&state.http_client, req, oidc).await {
-                Ok((req, expires_at)) => (req, Some(expires_at)),
-                Err(err) => {
-                    return err;
-                }
-            }
-        } else {
-            (req, None)
+            (
+                entry.and_then(|config| config.oidc.clone()),
+                entry.is_some_and(|config| config.anonymous),
+            )
         }
-    } else {
+        None => (None, false),
+    };
+
+    // `expires_at` is when the caller's login ends on a guarded mount; a
+    // stream opened by this request ends then. `None` without a login.
+    let (req, expires_at) = if let Some(oidc) = oidc {
+        match oidc::apply_oidc(&state.http_client, req, oidc).await {
+            Ok((req, expires_at)) => (req, Some(expires_at)),
+            Err(err) => return err,
+        }
+    } else if owner_only || state.anonymous {
         (req, None)
+    } else {
+        tracing::info!(
+            "gateway: refusing {method} {path}: mount {} has no `oidc`; set `anonymous: true` on the route or start the gateway with --anonymous",
+            route.mount
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            "myrmic gateway: forbidden: login required\n",
+        )
+            .into_response();
     };
 
     // Canonicalize a bare mount root to a trailing slash (the standard
@@ -333,7 +413,7 @@ async fn handler(State(state): State<AppState>, req: Request) -> Response {
 
     // WebSocket upgrade path → the bidirectional cell API.
     if route.ws.as_deref().is_some_and(|p| path_is_under(&rel, p)) {
-        return ws_upgrade(state, route.owner, req, expires_at).await;
+        return ws_upgrade(state, route.owner, owner_only, req, expires_at).await;
     }
 
     // HTTP API path → the same per-session cell API as WebSocket, method-
@@ -341,10 +421,10 @@ async fn handler(State(state): State<AppState>, req: Request) -> Response {
     // POST sends one fire-and-forget command/event.
     if route.api.as_deref().is_some_and(|p| path_is_under(&rel, p)) {
         if method == Method::GET || method == Method::HEAD {
-            return sse_stream(state, req, expires_at).await;
+            return sse_stream(state, &route, req, expires_at).await;
         }
         if method == Method::POST {
-            return http_send(state, route.owner, req).await;
+            return http_send(state, &route, owner_only, req).await;
         }
         return (StatusCode::METHOD_NOT_ALLOWED, "method not allowed\n").into_response();
     }
@@ -500,17 +580,19 @@ fn looks_like_file(path: &str) -> bool {
 
 /// Upgrades a request on the route's `ws` path to a `WebSocket` carrying
 /// `ClientMessage`/`ServerMessage`. `owner` is the cell that declared the
-/// route — the default target for messages that name none.
+/// route - the default target for messages that name none. `owner_only` limits
+/// commands to `owner` and refuses client events (an anonymous mount).
 async fn ws_upgrade(
     state: AppState,
     owner: Sri,
+    owner_only: bool,
     req: Request,
     expires_at: Option<Instant>,
 ) -> Response {
     let (mut parts, _body) = req.into_parts();
     match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
         Ok(ws) => ws
-            .on_upgrade(move |socket| handle_ws(state, owner, socket, expires_at))
+            .on_upgrade(move |socket| handle_ws(state, owner, owner_only, socket, expires_at))
             .into_response(),
         Err(rejection) => rejection.into_response(),
     }
@@ -521,10 +603,18 @@ async fn ws_upgrade(
 /// Mints a per-session SRI, announces it as `Ready`, forwards inbound
 /// `ClientMessage`s as fire-and-forget cell commands/events (stamped with the
 /// session SRI as sender, and addressed to `owner` when they name no target),
-/// and streams the session's mailbox back as `ServerMessage`s. On a guarded
-/// mount the session ends when `expires_at` passes: the client gets a `1008
-/// revoked` close frame and no frame read after that is dispatched.
-async fn handle_ws(state: AppState, owner: Sri, socket: WebSocket, expires_at: Option<Instant>) {
+/// and streams the session's mailbox back as `ServerMessage`s. `owner_only`
+/// limits commands to `owner` and refuses client events (an anonymous mount).
+/// On a guarded mount the session ends when `expires_at` passes: the client
+/// gets a `1008 revoked` close frame and no frame read after that is
+/// dispatched.
+async fn handle_ws(
+    state: AppState,
+    owner: Sri,
+    owner_only: bool,
+    socket: WebSocket,
+    expires_at: Option<Instant>,
+) {
     let session_uuid = Uuid::new_v4();
     let session_sri = Sri::from_uuid(session_uuid);
     tracing::debug!("ws session up: {session_sri}");
@@ -552,6 +642,7 @@ async fn handle_ws(state: AppState, owner: Sri, socket: WebSocket, expires_at: O
     // the address replies are delivered to.
     let ready = serde_json::to_string(&ServerMessage::Ready {
         session: session_uuid.to_string(),
+        token: None,
     })
     .unwrap_or_default();
     if sink.send(Message::Text(ready.into())).await.is_err() {
@@ -565,7 +656,7 @@ async fn handle_ws(state: AppState, owner: Sri, socket: WebSocket, expires_at: O
         let sri = session_sri;
         let sink = &mut sink;
         async move {
-            let mut replies = std::pin::pin!(session_replies(session, sri));
+            let mut replies = std::pin::pin!(session_replies(session, sri, None));
             while let Some(message) = replies.next().await {
                 let json = serde_json::to_string(&message).unwrap_or_default();
                 if sink.send(Message::Text(json.into())).await.is_err() {
@@ -591,7 +682,9 @@ async fn handle_ws(state: AppState, owner: Sri, socket: WebSocket, expires_at: O
 
                 match parsed {
                     Ok(message) => {
-                        if let Err(err) = dispatch(&session, session_uuid, owner, message).await {
+                        if let Err(err) =
+                            dispatch(&session, session_uuid, owner, owner_only, message).await
+                        {
                             tracing::warn!("session {session_uuid} dispatch failed: {err}");
                         }
                     }
@@ -632,10 +725,15 @@ async fn handle_ws(state: AppState, owner: Sri, socket: WebSocket, expires_at: O
 /// A command naming no target goes to `owner`, the cell that declared the route
 /// the message arrived on, so a front end talking only to its own cell never
 /// has to discover an SRI.
+///
+/// On an anonymous mount (`owner_only`), a command may only target `owner` and
+/// events are refused, so a page served without login cannot reach the rest of
+/// the swarm.
 async fn dispatch(
     session: &Session,
     session_uuid: Uuid,
     owner: Sri,
+    owner_only: bool,
     message: ClientMessage,
 ) -> anyhow::Result<()> {
     let mailbox = Mailbox::new(session);
@@ -647,6 +745,12 @@ async fn dispatch(
                 }
                 None => owner,
             };
+
+            if owner_only && target_sri != owner {
+                bail!(
+                    "anonymous mount: commands may only target the mount owner '{owner}', not '{target_sri}'"
+                );
+            }
 
             if !placement_exists(session, &target_sri)
                 .await
@@ -663,6 +767,10 @@ async fn dispatch(
                 .map_err(|e| anyhow!("failed to send command: {e}"))?;
         }
         ClientMessage::Event { name, payload } => {
+            if owner_only {
+                bail!("anonymous mount: clients may not publish events");
+            }
+
             let event = CellEvent::try_from(name.as_str())
                 .map_err(|_| anyhow!("invalid event name '{name}'"))?;
             mailbox
@@ -679,9 +787,15 @@ async fn dispatch(
 async fn token_expiry(expires_at: Option<Instant>) {
     match expires_at {
         Some(at) => tokio::time::sleep_until(at).await,
-        None => std::future::pending().await,
+        None => pending().await,
     }
 }
+
+/// How many replies one mailbox read pulls in.
+const REPLY_BATCH_SIZE: usize = 16;
+
+/// How many replies a stream buffers for a reader that is slow to take them.
+const REPLY_CHANNEL_SIZE: usize = 32;
 
 /// A stream of a session's cell replies (its inbound mailbox), shared by the
 /// `WebSocket` and SSE transports.
@@ -689,20 +803,59 @@ async fn token_expiry(expires_at: Option<Instant>) {
 /// Spawns a task that subscribes to the session's mailbox, drains it on every
 /// change (with a periodic backstop for missed pokes), and forwards each queued
 /// command as a [`ServerMessage`] over a channel. The task lives until the
-/// returned stream is dropped — at which point the receiver closes, the send
-/// fails, and the subscription is released.
-/// How many replies one mailbox read pulls in.
-const REPLY_BATCH_SIZE: usize = 16;
-
-fn session_replies(session: Session, sri: Sri) -> impl Stream<Item = ServerMessage> {
-    let (tx, rx) = tokio::sync::mpsc::channel::<ServerMessage>(32);
+/// returned stream is dropped, which closes the receiver and releases the
+/// subscription.
+///
+/// A reply is consumed only once a channel slot is reserved for it. A reply
+/// consumed while its slot is held is dropped if the client disconnects during
+/// that one consume round trip. With a `handoff` (the SSE transport, as the
+/// stream's [`Attachment`]) the task also waits for the previous consumer of
+/// the session to finish and stops, leaving the queue untouched, as soon as a
+/// newer stream takes the session over; the stream then ends after what was
+/// already forwarded.
+///
+/// When a stream is superseded or dropped, the replies already forwarded (up to
+/// [`REPLY_CHANNEL_SIZE`]) plus what the transport still buffers reach only that
+/// connection and are lost if it is dead.
+fn session_replies(
+    session: Session,
+    sri: Sri,
+    mut handoff: Option<Attachment>,
+) -> impl Stream<Item = ServerMessage> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<ServerMessage>(REPLY_CHANNEL_SIZE);
 
     tokio::spawn(async move {
+        let lease = handoff.as_ref().map(|attachment| attachment.lease.clone());
+        let _lease = match lease {
+            Some(lease) => tokio::select! {
+                biased;
+                () = taken_over(&mut handoff) => return,
+                () = tx.closed() => return,
+                guard = lease.lock_owned() => Some(guard),
+            },
+            None => None,
+        };
         let mut commands = Mailbox::new(&session)
             .commands(sri, Duration::from_secs(2), REPLY_BATCH_SIZE)
             .await;
 
-        while let Some(incoming) = commands.next().await {
+        loop {
+            let incoming = tokio::select! {
+                biased;
+                () = taken_over(&mut handoff) => return,
+                () = tx.closed() => return,
+                incoming = commands.next() => incoming,
+            };
+            let Some(incoming) = incoming else { return };
+            let permit = tokio::select! {
+                biased;
+                () = taken_over(&mut handoff) => return,
+                permit = tx.reserve() => match permit {
+                    Ok(permit) => permit,
+                    Err(_) => return,
+                },
+            };
+
             let command = incoming.command();
             let message = ServerMessage::Command {
                 sri: command.attachment.sender().map(|u| u.to_string()),
@@ -716,133 +869,222 @@ fn session_replies(session: Session, sri: Sri) -> impl Stream<Item = ServerMessa
                 tracing::warn!("session {sri} reply consume failed: {err}");
                 continue;
             }
-
-            if tx.send(message).await.is_err() {
-                return; // the consumer dropped the stream
-            }
+            permit.send(message);
         }
     });
 
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|m| (m, rx)) })
 }
 
+/// Resolves once a newer stream took the session over; never without a
+/// handoff.
+async fn taken_over(handoff: &mut Option<Attachment>) {
+    match handoff {
+        Some(attachment) => {
+            let generation = attachment.generation;
+            match attachment
+                .stop
+                .wait_for(|current| *current != generation)
+                .await
+            {
+                Ok(_) => {}
+                Err(_) => tracing::debug!("session gone, counts as taken over"),
+            }
+        }
+        None => pending().await,
+    }
+}
+
 /// Opens an SSE receive stream for an HTTP session.
 ///
 /// A fresh connection mints a new session SRI (registered as a placeholder cell
 /// so replies can be delivered) and announces it as the first `Ready` event. A
-/// connection carrying a known token — via `?token=` or the `Last-Event-ID`
-/// header that `EventSource` resends on auto-reconnect — re-attaches to the
-/// existing session within its grace window instead. The client echoes the
-/// session id in `X-Gateway-Session` on its `POST`s. On a guarded mount the
-/// stream ends when `expires_at` passes, with a final `Error { message:
-/// "revoked" }` event.
-async fn sse_stream(state: AppState, req: Request, expires_at: Option<Instant>) -> Response {
-    let session_uuid = match reattach_token(&req) {
-        Some(id) if sessions::attach_stream(&state.sessions, id) => {
-            tracing::debug!("http session reattached: {id}");
-            id
+/// connection carrying the token in `X-Gateway-Session` re-attaches to the
+/// existing session within its grace window instead, but only when it also
+/// presents the session's binding cookie on the mount and for the owner it was
+/// minted on; any other request mints a fresh session. A session has one
+/// stream: the newest wins, and the one it replaced ends with a final
+/// `Error { message: "superseded" }` event. Every event id is the session's
+/// next sequence number. On a guarded mount the stream ends when `expires_at`
+/// passes, with a final `Error { message: "revoked" }` event.
+async fn sse_stream(
+    state: AppState,
+    route: &GatewayRoute,
+    req: Request,
+    expires_at: Option<Instant>,
+) -> Response {
+    let presented = presented_bindings(&req, cookie_name(state.over_https));
+    let reattached = session_header(&req).and_then(|token| {
+        sessions::attach_stream(
+            &state.sessions,
+            token,
+            &presented,
+            &route.mount,
+            route.owner,
+        )
+    });
+    let mut set_cookie = None;
+    let (session_uuid, token, attachment, guard) = match reattached {
+        Some((session_uuid, token, attachment)) => {
+            tracing::debug!(
+                "http session reattached: {} on {}",
+                Sri::from_uuid(session_uuid),
+                route.mount
+            );
+            let guard = StreamGuard::new(&state.sessions, &token, &attachment);
+
+            (session_uuid, token, attachment, guard)
         }
-        _ => {
-            let id = Uuid::new_v4();
-            let sri = Sri::from_uuid(id);
-            let gen_id = cell_protocol::Gen::from_timestamp(&state.session.new_timestamp());
-            if let Err(err) = claim_placement(
-                &state.session,
-                PlacementEntry {
-                    sri,
-                    kind: PlacementKind::Placeholder,
-                    app: None,
-                    gen_id,
-                },
-            )
-            .await
-            {
-                tracing::warn!("failed to register http session {id}: {err}");
-            }
-            sessions::register(&state.sessions, id, gen_id);
-            tracing::debug!("http session up: {id}");
-            id
+        None => {
+            let (id, token, binding, attachment, guard) =
+                match mint_session(&state, route, &presented).await {
+                    Ok(minted) => minted,
+                    Err(refused) => return refused,
+                };
+            set_cookie = Some(binding);
+
+            (id, token, attachment, guard)
         }
     };
 
-    let session_sri = Sri::from_uuid(session_uuid);
-    let id = session_uuid.to_string();
-
-    // Decrements the stream count (and arms the grace countdown) when the client
-    // disconnects — the guard is dropped with the response stream below.
-    let guard = StreamGuard {
-        sessions: state.sessions.clone(),
-        id: session_uuid,
-    };
-
-    let ready = stream::once({
-        let id = id.clone();
-        async move {
-            Ok::<Event, Infallible>(sse_event(
-                &ServerMessage::Ready {
-                    session: id.clone(),
-                },
-                &id,
-            ))
-        }
-    });
-    let replies = session_replies(state.session.clone(), session_sri).map({
-        let id = id.clone();
-        move |message| Ok::<Event, Infallible>(sse_event(&message, &id))
-    });
-    let revoked = sse_event(
-        &ServerMessage::Error {
-            message: TOKEN_EXPIRED_REASON.to_owned(),
-        },
-        &id,
+    let ready = stream::iter([ServerMessage::Ready {
+        session: session_uuid.to_string(),
+        token: Some(token),
+    }]);
+    let replies = session_replies(
+        state.session.clone(),
+        Sri::from_uuid(session_uuid),
+        Some(attachment.clone()),
     );
 
-    // The guard rides in the stream's state, so it drops when the client goes
-    // away or the login expires; expiry is checked first and `revoked` is last.
+    // The guard rides in the stream's state. Expiry is checked first; the final
+    // `revoked` or `superseded` event closes the stream.
     let body = stream::unfold(
         Some((
             Box::pin(ready.chain(replies)),
             Box::pin(token_expiry(expires_at)),
             guard,
-            revoked,
+            attachment,
         )),
         |state| async move {
-            let (mut body, mut expiry, guard, revoked) = state?;
-            tokio::select! {
+            let (mut messages, mut expiry, guard, attachment) = state?;
+            let (message, last) = tokio::select! {
                 biased;
-                () = &mut expiry => Some((Ok(revoked), None)),
-                item = body.next() => {
-                    item.map(|item| (item, Some((body, expiry, guard, revoked))))
-                }
-            }
+                () = &mut expiry => (
+                    ServerMessage::Error { message: TOKEN_EXPIRED_REASON.to_owned() },
+                    true,
+                ),
+                message = messages.next() => match message {
+                    Some(message) => (message, false),
+                    None if attachment.superseded() => (
+                        ServerMessage::Error { message: SUPERSEDED_REASON.to_owned() },
+                        true,
+                    ),
+                    None => return None,
+                },
+            };
+            let event = sse_event(&message, attachment.next_event_id());
+
+            Some((
+                Ok::<Event, Infallible>(event),
+                (!last).then_some((messages, expiry, guard, attachment)),
+            ))
         },
     );
 
-    Sse::new(body)
+    let mut response = Sse::new(body)
         .keep_alive(KeepAlive::default())
-        .into_response()
+        .into_response();
+    if let Some(binding) = set_cookie {
+        match HeaderValue::try_from(binding_cookie(&binding, state.over_https)) {
+            Ok(value) => {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+            Err(err) => tracing::warn!("binding cookie is not a valid header value: {err}"),
+        }
+    }
+
+    response
+}
+
+/// Mints a fresh HTTP session on `route`: a new session SRI and a new token bound to the first
+/// live presented binding or a new one. The session is registered in the table first, evicting
+/// the mount's oldest detached session at its cap (released in a spawned task, so a cancelled
+/// request cannot skip it) and refusing before any placement is written when every session has a
+/// stream attached; only then is the SRI registered as a placeholder cell so replies can be
+/// delivered. Returns the session id, its token, the binding to set as the cookie, the stream's
+/// attachment and its guard, or a `503` when every session of the mount has a stream attached.
+/// The guard exists before the placement is awaited, so a client that goes away meanwhile still
+/// lets the session expire.
+async fn mint_session(
+    state: &AppState,
+    route: &GatewayRoute,
+    presented: &[String],
+) -> Result<(Uuid, Secret, Secret, Attachment, StreamGuard), Response> {
+    let id = Uuid::new_v4();
+    let sri = Sri::from_uuid(id);
+    let gen_id = cell_protocol::Gen::from_timestamp(&state.session.new_timestamp());
+    let Some(registered) = sessions::register(
+        &state.sessions,
+        id,
+        gen_id,
+        presented,
+        &route.mount,
+        route.owner,
+    ) else {
+        tracing::debug!("refusing new http session on {}", route.mount);
+
+        return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
+    let Registered {
+        token,
+        binding,
+        attachment,
+        evicted,
+    } = registered;
+    let guard = StreamGuard::new(&state.sessions, &token, &attachment);
+    if let Some((evicted_sri, evicted_gen)) = evicted {
+        tracing::debug!(
+            "evicted detached http session {evicted_sri} on {}",
+            route.mount
+        );
+        let session = state.session.clone();
+        tokio::spawn(
+            async move { sessions::release_session(&session, evicted_sri, evicted_gen).await },
+        );
+    }
+    if let Err(err) = claim_placement(
+        &state.session,
+        PlacementEntry {
+            sri,
+            kind: PlacementKind::Placeholder,
+            app: None,
+            gen_id,
+        },
+    )
+    .await
+    {
+        tracing::warn!("failed to register http session {id}: {err}");
+    }
+    tracing::debug!("http session up: {sri} on {}", route.mount);
+
+    Ok((id, token, binding, attachment, guard))
 }
 
 /// Sends one `POST`ed [`ClientMessage`] into the swarm as a fire-and-forget
 /// command/event, stamped with the caller's session SRI so cells can reply to
-/// it, and addressed to `owner` when the message names no target.
-async fn http_send(state: AppState, owner: Sri, req: Request) -> Response {
-    let Some(session_uuid) = req
-        .headers()
-        .get("x-gateway-session")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| Uuid::parse_str(value).ok())
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            "missing or malformed X-Gateway-Session header\n",
-        )
-            .into_response();
+/// it, and addressed to `owner` when the message names no target. `owner_only`
+/// limits commands to `owner` and refuses client events (an anonymous mount).
+async fn http_send(
+    state: AppState,
+    route: &GatewayRoute,
+    owner_only: bool,
+    req: Request,
+) -> Response {
+    let session_uuid = match authorize(&state, &route.mount, route.owner, &req) {
+        Ok(session_uuid) => session_uuid,
+        Err(refused) => return refused,
     };
-
-    if !sessions::touch(&state.sessions, session_uuid) {
-        return (StatusCode::UNAUTHORIZED, "unknown or expired session\n").into_response();
-    }
 
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MAX_HTTP_BODY).await else {
         return (StatusCode::BAD_REQUEST, "unable to read request body\n").into_response();
@@ -858,7 +1100,15 @@ async fn http_send(state: AppState, owner: Sri, req: Request) -> Response {
         }
     };
 
-    match dispatch(&state.session, session_uuid, owner, message).await {
+    match dispatch(
+        &state.session,
+        session_uuid,
+        route.owner,
+        owner_only,
+        message,
+    )
+    .await
+    {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(err) => {
             tracing::warn!("http session {session_uuid} dispatch failed: {err}");
@@ -876,56 +1126,119 @@ async fn http_send(state: AppState, owner: Sri, req: Request) -> Response {
     }
 }
 
-/// Builds an SSE event for one `ServerMessage`. The `id` is the session token,
-/// so a browser resends it as `Last-Event-ID` on auto-reconnect. No `event:`
-/// name is set, so the browser dispatches it to the default `onmessage` handler
-/// carrying the same tagged JSON the `WebSocket` transport emits.
-fn sse_event(message: &ServerMessage, id: &str) -> Event {
+/// Checks a `POST`'s session and returns the SRI to send as. Every refusal is
+/// [`session_refused`].
+fn authorize(state: &AppState, mount: &str, owner: Sri, req: &Request) -> Result<Uuid, Response> {
+    let token = session_header(req).ok_or_else(session_refused)?;
+    let presented = presented_bindings(req, cookie_name(state.over_https));
+
+    sessions::touch(&state.sessions, token, &presented, mount, owner).ok_or_else(session_refused)
+}
+
+/// The one response for every refused session.
+fn session_refused() -> Response {
+    (StatusCode::UNAUTHORIZED, "unknown or expired session\n").into_response()
+}
+
+/// Builds an SSE event for one `ServerMessage`. The `id` is the session's event
+/// sequence number, never the token. No `event:` name is set, so the browser
+/// dispatches it to the default `onmessage` handler carrying the same tagged
+/// JSON the `WebSocket` transport emits.
+fn sse_event(message: &ServerMessage, id: u64) -> Event {
     Event::default()
-        .id(id)
+        .id(id.to_string())
         .data(serde_json::to_string(message).unwrap_or_default())
 }
 
-/// Extracts a re-attach token from a stream request: the `?token=` query
-/// parameter takes precedence over the `Last-Event-ID` header.
-fn reattach_token(req: &Request) -> Option<Uuid> {
-    if let Some(query) = req.uri().query() {
-        for pair in query.split('&') {
-            if let Some(value) = pair.strip_prefix("token=")
-                && let Ok(id) = Uuid::parse_str(value)
-            {
-                return Some(id);
-            }
-        }
+/// The token a request presents in `X-Gateway-Session`: exactly one header
+/// value, valid as text. The only carrier of a session token, for `POST`s and
+/// for re-attaching a stream; never the URL.
+fn session_header(req: &Request) -> Option<&str> {
+    let mut values = req.headers().get_all("x-gateway-session").iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
     }
-    req.headers()
-        .get("last-event-id")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| Uuid::parse_str(value).ok())
 }
 
-/// Decrements a session's stream count when an SSE response is dropped, arming
-/// the grace countdown once the last stream goes away.
+/// The browser binding cookie's name; `__Host-` pins it to this host over HTTPS.
+fn cookie_name(over_https: bool) -> &'static str {
+    if over_https {
+        "__Host-myrmic_gw"
+    } else {
+        "myrmic_gw"
+    }
+}
+
+/// The first `MAX_PRESENTED_BINDINGS` values of cookie `name`, in request
+/// order, across every `Cookie` header.
+fn presented_bindings(req: &Request, name: &str) -> Vec<String> {
+    req.headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(Cookie::split_parse)
+        .filter_map(Result::ok)
+        .filter(|cookie| cookie.name() == name)
+        .map(|cookie| cookie.value().to_owned())
+        .take(MAX_PRESENTED_BINDINGS)
+        .collect()
+}
+
+/// The `Set-Cookie` value carrying `binding`. All attributes are constants.
+fn binding_cookie(binding: &Secret, over_https: bool) -> String {
+    Cookie::build((cookie_name(over_https), binding.expose().to_owned()))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .secure(over_https)
+        .build()
+        .to_string()
+}
+
+/// Detaches a stream from its session when the SSE response is dropped, arming
+/// the grace countdown unless a newer stream has taken the session over.
 struct StreamGuard {
     sessions: Sessions,
-    id: Uuid,
+    token: Secret,
+    generation: u64,
+}
+
+impl StreamGuard {
+    fn new(sessions: &Sessions, token: &Secret, attachment: &Attachment) -> Self {
+        Self {
+            sessions: sessions.clone(),
+            token: token.clone(),
+            generation: attachment.generation,
+        }
+    }
 }
 
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.sessions.lock()
-            && let Some(state) = map.get_mut(&self.id)
-        {
-            state.active_streams = state.active_streams.saturating_sub(1);
-            if state.active_streams == 0 {
-                state.deadline = Instant::now() + HTTP_SESSION_GRACE;
-            }
+        if let Ok(mut table) = self.sessions.lock() {
+            table.release_stream(&self.token, self.generation);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+    use std::str::from_utf8;
+
+    use axum::body::{Body, BodyDataStream, to_bytes};
+    use axum::http::HeaderName;
+    use cell_protocol::Gen;
+    use futures_util::FutureExt as _;
+    use serde_json::Value;
+    use sorg_common::gateway_config::GatewayRoute;
+    use sorg_common::list_placements;
+    use test_framework::in_process::RunningRt;
+    use test_framework::setup::start_in_process_node;
+    use test_framework::swarm::{Rt, Swarm};
+    use tokio::time::{Instant, timeout};
+
     use super::*;
 
     #[test]
@@ -999,46 +1312,31 @@ mod tests {
     }
 
     #[test]
-    fn reattach_token_sources() {
-        use axum::body::Body;
+    fn session_header_takes_exactly_one_value() -> anyhow::Result<()> {
+        // `?token=` and `Last-Event-ID` are not carriers.
+        let req = Request::builder()
+            .uri("/chat/api?token=abc")
+            .header("last-event-id", "abc")
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), None);
 
-        let want = Uuid::new_v4();
+        let req = Request::builder()
+            .header("x-gateway-session", "abc")
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), Some("abc"));
 
-        // `?token=` query parameter.
-        let req = axum::http::Request::builder()
-            .uri(format!("/chat/api?token={want}"))
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(reattach_token(&req), Some(want));
+        // Repeated or non-text values are refused.
+        let req = Request::builder()
+            .header("x-gateway-session", "abc")
+            .header("x-gateway-session", "abc")
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), None);
+        let req = Request::builder()
+            .header("x-gateway-session", &b"\xff"[..])
+            .body(Body::empty())?;
+        assert_eq!(session_header(&req), None);
 
-        // `Last-Event-ID` header — what EventSource resends on auto-reconnect.
-        let req = axum::http::Request::builder()
-            .uri("/chat/api")
-            .header("last-event-id", want.to_string())
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(reattach_token(&req), Some(want));
-
-        // The query parameter wins over the header.
-        let other = Uuid::new_v4();
-        let req = axum::http::Request::builder()
-            .uri(format!("/chat/api?token={want}"))
-            .header("last-event-id", other.to_string())
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(reattach_token(&req), Some(want));
-
-        // Absent or malformed → no token (a fresh session is minted).
-        let req = axum::http::Request::builder()
-            .uri("/chat/api")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(reattach_token(&req), None);
-        let req = axum::http::Request::builder()
-            .uri("/chat/api?token=not-a-uuid")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(reattach_token(&req), None);
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
@@ -1068,6 +1366,1360 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mount_access_without_login() -> anyhow::Result<()> {
+        let unguarded = RoutingConfig {
+            base_url: None,
+            routes: Some(HashMap::from([(
+                "/chat".to_owned(),
+                RouteConfig::default(),
+            )])),
+        };
+        // (case, routing, --anonymous, method, path, expected status)
+        let cases = [
+            // No routing, no --anonymous: the whole mount is refused.
+            (
+                "no routing GET api",
+                None,
+                false,
+                Method::GET,
+                "/chat/api",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no routing POST api",
+                None,
+                false,
+                Method::POST,
+                "/chat/api",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no routing GET ws",
+                None,
+                false,
+                Method::GET,
+                "/chat/ws",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "no routing GET root",
+                None,
+                false,
+                Method::GET,
+                "/chat/",
+                StatusCode::FORBIDDEN,
+            ),
+            // --anonymous: served as before (ws extractor rejects a non-upgrade GET).
+            (
+                "--anonymous GET ws",
+                None,
+                true,
+                Method::GET,
+                "/chat/ws",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "--anonymous GET root",
+                None,
+                true,
+                Method::GET,
+                "/chat/",
+                StatusCode::NOT_FOUND,
+            ),
+            // Routing entry without oidc and without anonymous: refused.
+            (
+                "unguarded route POST api",
+                Some(unguarded.clone()),
+                false,
+                Method::POST,
+                "/chat/api",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "unguarded route GET ws",
+                Some(unguarded),
+                false,
+                Method::GET,
+                "/chat/ws",
+                StatusCode::FORBIDDEN,
+            ),
+            // Routing file without routes: nothing is guarded, all refused.
+            (
+                "routes None POST api",
+                Some(RoutingConfig::default()),
+                false,
+                Method::POST,
+                "/chat/api",
+                StatusCode::FORBIDDEN,
+            ),
+            // Routing entry marked anonymous: served.
+            (
+                "anonymous route GET ws",
+                Some(anonymous_route()),
+                false,
+                Method::GET,
+                "/chat/ws",
+                StatusCode::BAD_REQUEST,
+            ),
+        ];
+
+        for (case, routing, anonymous, method, path, expected) in cases {
+            let state = AppState::for_test(routing, anonymous).await?;
+            let response =
+                handler(State(state), request(method.clone(), path, None, None, "")?).await;
+            assert_eq!(
+                response.status(),
+                expected,
+                "{case}: {method} {path}, --anonymous={anonymous}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_refusals_are_uniform() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let event = r#"{"type":"event","name":"x"}"#;
+        let seeded = Seeded::new(&state)?;
+        let post = |token: Option<&str>, cookie: Option<&str>, body: &str| {
+            request(Method::POST, "/chat/api", token, cookie, body)
+        };
+        let (token, cookie) = (seeded.token.expose(), Some(seeded.cookie.as_str()));
+
+        // Positive control: the valid header and cookie get past the check and
+        // refresh only the deadline of their own session.
+        let before = seeded.snapshot(&state);
+        let (status, set_cookie, _) = send(&state, post(Some(token), cookie, event)?).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(set_cookie, None);
+        let touched = seeded.snapshot(&state);
+        assert!(touched[0] > before[0]);
+        assert_eq!(touched[1..], before[1..]);
+
+        let before = touched;
+        let mut twice = post(Some(token), cookie, event)?;
+        twice
+            .headers_mut()
+            .append("x-gateway-session", token.parse()?);
+        let mut refused = vec![
+            ("missing header".to_owned(), post(None, cookie, event)?),
+            ("two headers".to_owned(), twice),
+            (
+                "unknown token".to_owned(),
+                post(Some(Secret::random().expose()), cookie, event)?,
+            ),
+            (
+                "bad body, no header".to_owned(),
+                post(None, cookie, "not json")?,
+            ),
+            (
+                "mount mismatch".to_owned(),
+                post(
+                    Some(seeded.mount_token.expose()),
+                    Some(&seeded.mount_cookie),
+                    event,
+                )?,
+            ),
+            (
+                "owner mismatch".to_owned(),
+                post(
+                    Some(seeded.owner_token.expose()),
+                    Some(&seeded.owner_cookie),
+                    event,
+                )?,
+            ),
+            (
+                "binding mismatch".to_owned(),
+                post(Some(token), Some(&seeded.random_cookie), event)?,
+            ),
+            ("missing cookie".to_owned(), post(Some(token), None, event)?),
+            (
+                "empty cookie".to_owned(),
+                post(Some(token), Some("myrmic_gw="), event)?,
+            ),
+            (
+                "another session's binding".to_owned(),
+                post(Some(token), Some(&seeded.mount_cookie), event)?,
+            ),
+        ];
+        for (case, value) in seeded.hostile_values() {
+            let mut req = post(None, cookie, event)?;
+            req.headers_mut()
+                .insert("x-gateway-session", HeaderValue::from_bytes(&value)?);
+            refused.push((format!("header {case}"), req));
+        }
+
+        for (case, req) in refused {
+            let (status, set_cookie, body) = send(&state, req).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{case}");
+            assert_eq!(set_cookie, None, "{case}");
+            assert_eq!(body, "unknown or expired session\n", "{case}");
+            assert_eq!(seeded.snapshot(&state), before, "{case}");
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refused_session_header_mints_a_fresh_session() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let seeded = Seeded::new(&state)?;
+        let token = seeded.token.expose().as_bytes();
+        let (cookie, random) = (Some(&seeded.cookie), Some(&seeded.random_cookie));
+        let mut reattach = vec![
+            (
+                "missing cookie".to_owned(),
+                None,
+                token.to_vec(),
+                seeded.sri,
+            ),
+            (
+                "binding mismatch".to_owned(),
+                random,
+                token.to_vec(),
+                seeded.sri,
+            ),
+            (
+                "mount mismatch".to_owned(),
+                Some(&seeded.mount_cookie),
+                seeded.mount_token.expose().into(),
+                seeded.mount_sri,
+            ),
+            (
+                "owner mismatch".to_owned(),
+                Some(&seeded.owner_cookie),
+                seeded.owner_token.expose().into(),
+                seeded.owner_sri,
+            ),
+        ];
+        for (case, value) in seeded.hostile_values() {
+            reattach.push((format!("header {case}"), cookie, value, seeded.sri));
+        }
+        let before = seeded.snapshot(&state);
+
+        for (case, cookie, value, target) in reattach {
+            let opened = open_stream(
+                &state,
+                "/chat/api",
+                cookie.map(String::as_str),
+                Some(&value),
+            )
+            .await?;
+            assert_ne!(opened.session, target.to_string(), "{case}");
+            assert_eq!(seeded.snapshot(&state), before, "{case}");
+        }
+
+        // Two values are as refused as on a `POST`.
+        let twice = [("x-gateway-session", token), ("x-gateway-session", token)];
+        let opened =
+            open_stream_with(&state, "/chat/api", cookie.map(String::as_str), &twice).await?;
+        assert_ne!(opened.session, seeded.sri.to_string(), "two headers");
+        assert_eq!(seeded.snapshot(&state), before, "two headers");
+
+        // Positive control: the valid token and cookie do re-attach.
+        let opened =
+            open_stream(&state, "/chat/api", cookie.map(String::as_str), Some(token)).await?;
+        assert_eq!(opened.session, seeded.sri.to_string());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn last_event_id_alone_mints_a_fresh_session() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+
+        // Neither a valid token nor a sequence number re-attaches, whatever
+        // the cookie says.
+        for value in [first.token.as_str(), "5", "1"] {
+            let headers = [("last-event-id", value.as_bytes())];
+            let opened = open_stream_with(&state, "/chat/api", Some(&cookie), &headers).await?;
+            assert_ne!(opened.session, first.session, "last-event-id {value}");
+            assert_ne!(opened.token, first.token, "last-event-id {value}");
+            assert_eq!(opened.id, "1", "a fresh session counts from 1");
+        }
+
+        // The first session was left alone: its token still re-attaches.
+        let again = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+        assert_eq!(again.session, first.session);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sse_token_is_not_the_sri() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let owner = chat_owner()?;
+        let opened = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(opened.set_cookie.as_deref())?;
+        let binding = cookie.trim_start_matches("myrmic_gw=").to_owned();
+
+        assert_eq!(opened.token.len(), 43);
+        assert!(Uuid::parse_str(&opened.token).is_err());
+        assert_ne!(opened.token, opened.session);
+        assert_eq!(opened.id, "1");
+        assert!(!opened.id.contains(&opened.token));
+        assert_eq!(
+            sessions::touch(&state.sessions, &opened.token, &[binding], "/chat", owner),
+            Some(Uuid::parse_str(&opened.session)?)
+        );
+
+        // The token gets past the check; the SRI does not.
+        let event = r#"{"type":"event","name":"x"}"#;
+        let (status, _, body) = send(
+            &state,
+            request(
+                Method::POST,
+                "/chat/api",
+                Some(&opened.token),
+                Some(&cookie),
+                event,
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.contains("failed to publish event:"), "{body}");
+        let (status, _, _) = send(
+            &state,
+            request(
+                Method::POST,
+                "/chat/api",
+                Some(&opened.session),
+                Some(&cookie),
+                event,
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // The SRI is no re-attach carrier either.
+        let again = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(opened.session.as_bytes()),
+        )
+        .await?;
+        assert_ne!(again.session, opened.session);
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reattach_keeps_session_and_token() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let again = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+
+        assert_eq!(again.session, first.session);
+        assert_eq!(again.token, first.token);
+        assert_eq!(again.set_cookie, None);
+        // The counter lives in the session, so it goes on across the re-attach.
+        assert!(again.id.parse::<u64>()? > first.id.parse::<u64>()?);
+        assert_eq!(
+            stream_state(&state, &first.token).map(|(attached, _)| attached),
+            Some(true)
+        );
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn second_stream_takes_over_and_gets_every_reply() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let mut second = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+        assert_eq!(second.session, first.session);
+
+        // The first stream ends with `superseded`, and nothing else.
+        let ended = first.until_end().await?;
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert!(ended[0].is_superseded(), "{ended:?}");
+
+        let names = reply_names("r", 20);
+        send_replies(&state, &first.session, &names).await?;
+        assert_eq!(second.replies(20).await?, names);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn stalled_superseded_stream_does_not_block_takeover() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+
+        // More replies than the stream's channel holds, and nobody reads them.
+        send_replies(&state, &first.session, &reply_names("a", 40)).await?;
+        timeout(FRAME_WAIT, async {
+            while queue_head(&state, &first.session).await? != format!("a{REPLY_CHANNEL_SIZE}") {
+                tokio::task::yield_now().await;
+            }
+
+            anyhow::Ok(())
+        })
+        .await??;
+
+        let mut second = open_stream(
+            &state,
+            "/chat/api",
+            Some(&cookie),
+            Some(first.token.as_bytes()),
+        )
+        .await?;
+        let names = reply_names("b", 20);
+        send_replies(&state, &first.session, &names).await?;
+
+        // The stalled stream reserved no slot for the rest, so none was consumed.
+        let left = reply_names("a", 40)[REPLY_CHANNEL_SIZE..].to_vec();
+        assert_eq!(
+            second.replies(left.len() + names.len()).await?,
+            [left, names].concat()
+        );
+
+        // It was stuck on a full channel: it forwarded exactly that many
+        // replies, then ends `superseded` once it is read.
+        let ended = first.until_end().await?;
+        let (last, forwarded) = ended
+            .split_last()
+            .ok_or_else(|| anyhow!("stream ended empty"))?;
+        assert!(last.is_superseded(), "{ended:?}");
+        assert_eq!(
+            forwarded.iter().map(Seen::label).collect::<Vec<_>>(),
+            reply_names("a", REPLY_CHANNEL_SIZE)
+        );
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn chained_takeover() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let token = first.token.clone();
+        let mut second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        let mut third =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        assert_eq!(third.session, first.session);
+
+        for (name, stream) in [("first", &mut first), ("second", &mut second)] {
+            let ended = stream.until_end().await?;
+            assert!(
+                ended.last().is_some_and(Seen::is_superseded),
+                "{name}: {ended:?}"
+            );
+        }
+
+        let names = reply_names("c", 20);
+        send_replies(&state, &first.session, &names).await?;
+        assert_eq!(third.replies(20).await?, names);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn event_ids_are_a_sequence_without_the_token() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let mut first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let token = first.token.clone();
+        send_replies(&state, &first.session, &reply_names("a", 3)).await?;
+
+        let mut before = vec![first.id.clone()];
+        for _ in 0..3 {
+            let event = first
+                .next_event()
+                .await?
+                .ok_or_else(|| anyhow!("stream ended early"))?;
+            before.push(event.id);
+        }
+        let mut second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        let handover: Vec<String> = first
+            .until_end()
+            .await?
+            .into_iter()
+            .map(|event| event.id)
+            .collect();
+        send_replies(&state, &first.session, &reply_names("b", 2)).await?;
+        let mut after = vec![second.id.clone()];
+        for _ in 0..2 {
+            let event = second
+                .next_event()
+                .await?
+                .ok_or_else(|| anyhow!("stream ended early"))?;
+            after.push(event.id);
+        }
+
+        // The counter goes on past the re-attach: the old stream's `superseded`
+        // and the new stream's `ready` take one number each.
+        assert_eq!(before, ["1", "2", "3", "4"]);
+        assert_eq!(handover.len(), 1, "{handover:?}");
+        let mut all = Vec::new();
+        for id in before.iter().chain(&handover).chain(&after) {
+            assert!(id.bytes().all(|b| b.is_ascii_digit()), "not decimal: {id}");
+            assert!(!id.contains(&token), "{id}");
+            all.push(id.parse::<u64>()?);
+        }
+        let numbers: Vec<u64> = after
+            .iter()
+            .map(|id| id.parse())
+            .collect::<Result<_, _>>()?;
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] < pair[1]),
+            "{after:?}"
+        );
+        all.sort_unstable();
+        assert_eq!(all, (1..=u64::try_from(all.len())?).collect::<Vec<_>>());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropped_old_stream_keeps_new_attached() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let token = first.token.clone();
+        let second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        assert_eq!(second.session, first.session);
+
+        drop(first);
+
+        let past_grace = Instant::now() + HTTP_SESSION_GRACE * 2;
+        let table = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?;
+        let session = table.get(&token).ok_or_else(|| anyhow!("session gone"))?;
+        assert!(session.attached);
+        assert!(!session.is_reapable(past_grace));
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn disconnect_does_not_drop_a_reply() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let first = open_stream(&state, "/chat/api", None, None).await?;
+        let cookie = cookie_pair(first.set_cookie.as_deref())?;
+        let (session, token) = (first.session.clone(), first.token.clone());
+        drop(first);
+
+        // No wait: a consumer must leave on its closed channel before it takes
+        // the reply, and the next one only starts once it let go of the lease.
+        send_replies(&state, &session, &reply_names("lost", 1)).await?;
+
+        let mut second =
+            open_stream(&state, "/chat/api", Some(&cookie), Some(token.as_bytes())).await?;
+        assert_eq!(second.session, session);
+        assert_eq!(second.replies(1).await?, ["lost0"]);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn dropped_mint_leaves_a_reapable_session() -> anyhow::Result<()> {
+        // The placement claim is a db round trip, so the first poll stops
+        // inside the mint, after the session was registered.
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let minting = handler(
+            State(state.clone()),
+            request(Method::GET, "/chat/api", None, None, "")?,
+        );
+        assert!(minting.now_or_never().is_none(), "mint finished");
+
+        let reaped = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?
+            .take_expired(Instant::now() + HTTP_SESSION_GRACE * 2);
+        assert_eq!(reaped.len(), 1);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn mount_at_cap_answers_503() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let owner = chat_owner()?;
+        let mut tokens = Vec::new();
+        for _ in 0..sessions::MAX_HTTP_SESSIONS_PER_MOUNT {
+            let (_, token, _, attachment) = seed(&state, "/chat", owner)?;
+            tokens.push((token, attachment.generation));
+        }
+        let placements = list_placements(&state.session).await?.len();
+
+        let response = timeout(
+            FRAME_WAIT,
+            handler(
+                State(state.clone()),
+                request(Method::GET, "/chat/api", None, None, "")?,
+            ),
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers().get(header::SET_COOKIE), None);
+
+        // A refused request costs no db write and no table entry.
+        assert_eq!(list_placements(&state.session).await?.len(), placements);
+
+        // The cap is per mount: another mount still mints.
+        state
+            .routes
+            .write()
+            .map_err(|err| anyhow!("routes lock: {err}"))?
+            .push(GatewayRoute {
+                owner,
+                mount: "/other".to_owned(),
+                assets: None,
+                api: Some("/api".to_owned()),
+                ws: None,
+            });
+        let other = open_stream(&state, "/other/api", None, None).await?;
+        assert!(!other.token.is_empty());
+
+        let mut table = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?;
+        for (token, generation) in &tokens {
+            table.release_stream(token, *generation);
+        }
+        let reaped = table.take_expired(Instant::now() + HTTP_SESSION_GRACE * 2);
+        assert_eq!(reaped.len(), sessions::MAX_HTTP_SESSIONS_PER_MOUNT);
+
+        Ok(())
+    }
+
+    #[test_framework::test(worker_threads = 2)]
+    async fn mount_at_cap_of_detached_sessions_evicts_the_oldest() -> anyhow::Result<()> {
+        let (state, _db) = AppState::for_test_with_db().await?;
+        let owner = chat_owner()?;
+        let oldest = open_stream(&state, "/chat/api", None, None).await?;
+        let oldest_sri = Sri::from_uuid(Uuid::parse_str(&oldest.session)?);
+        let oldest_token = oldest.token.clone();
+        assert!(placement_exists(&state.session, &oldest_sri).await?);
+        drop(oldest);
+        let mut others = Vec::new();
+        for _ in 1..sessions::MAX_HTTP_SESSIONS_PER_MOUNT {
+            let (_, token, _, attachment) = seed(&state, "/chat", owner)?;
+            others.push((token, attachment.generation));
+        }
+        {
+            let mut table = state
+                .sessions
+                .lock()
+                .map_err(|err| anyhow!("sessions lock: {err}"))?;
+            for (token, generation) in &others {
+                table.release_stream(token, *generation);
+            }
+        }
+
+        let fresh = open_stream(&state, "/chat/api", None, None).await?;
+        assert!(!fresh.token.is_empty());
+
+        timeout(FRAME_WAIT, async {
+            while placement_exists(&state.session, &oldest_sri).await? {
+                tokio::task::yield_now().await;
+            }
+
+            anyhow::Ok(())
+        })
+        .await??;
+        let table = state
+            .sessions
+            .lock()
+            .map_err(|err| anyhow!("sessions lock: {err}"))?;
+        assert!(table.get(&oldest_token).is_none());
+        assert!(table.get(&fresh.token).is_some());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn any_of_the_first_eight_cookies_matches() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let event = r#"{"type":"event","name":"x"}"#;
+        let (_, token, binding, _) = seed(&state, "/chat", chat_owner()?)?;
+        let right = format!("myrmic_gw={}", binding.expose());
+        let other = format!("myrmic_gw={}", Secret::random().expose());
+
+        for cookie in [format!("{other}; {right}"), format!("{right}; {other}")] {
+            let (status, _, _) = send(
+                &state,
+                request(
+                    Method::POST,
+                    "/chat/api",
+                    Some(token.expose()),
+                    Some(&cookie),
+                    event,
+                )?,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{cookie}");
+        }
+
+        // The right value at position 9 is never looked at.
+        let ninth = [other.as_str(); 8].join("; ") + "; " + &right;
+        let (status, _, _) = send(
+            &state,
+            request(
+                Method::POST,
+                "/chat/api",
+                Some(token.expose()),
+                Some(&ninth),
+                event,
+            )?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        Ok(())
+    }
+
+    #[test]
+    fn presented_bindings_keeps_the_first_eight() -> anyhow::Result<()> {
+        let values: Vec<String> = (1..=9).map(|n| format!("v{n}")).collect();
+        let pairs = |range: Range<usize>| {
+            values
+                .iter()
+                .skip(range.start)
+                .take(range.len())
+                .map(|value| format!("myrmic_gw={value}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let req = Request::builder()
+            .header(header::COOKIE, format!("other=x; =; {}", pairs(0..5)))
+            .header(header::COOKIE, pairs(5..9))
+            .body(Body::empty())?;
+
+        let presented = presented_bindings(&req, "myrmic_gw");
+        assert_eq!(presented.len(), MAX_PRESENTED_BINDINGS);
+        assert_eq!(
+            presented,
+            values.iter().take(8).cloned().collect::<Vec<_>>()
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn binding_cookie_attributes() -> anyhow::Result<()> {
+        let mut state = AppState::for_test(None, true).await?;
+        for (over_https, name) in [(false, "myrmic_gw"), (true, "__Host-myrmic_gw")] {
+            state.over_https = over_https;
+            let opened = open_stream(&state, "/chat/api", None, None).await?;
+            let cookie = Cookie::parse(
+                opened
+                    .set_cookie
+                    .clone()
+                    .ok_or_else(|| anyhow!("no Set-Cookie"))?,
+            )?;
+
+            assert_eq!(cookie.name(), name);
+            assert_eq!(cookie.value().len(), 43);
+            assert_eq!(cookie.path(), Some("/"));
+            assert_eq!(cookie.http_only(), Some(true));
+            assert_eq!(cookie.same_site(), Some(SameSite::Strict));
+            assert_eq!(cookie.secure().unwrap_or(false), over_https);
+            assert_eq!(cookie.domain(), None);
+            assert_eq!(cookie.max_age(), None);
+            assert_eq!(cookie.expires(), None);
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mint_reuses_only_a_live_binding() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+        let event = r#"{"type":"event","name":"x"}"#;
+        let (_, token, binding, _) = seed(&state, "/chat", chat_owner()?)?;
+        let live = format!("myrmic_gw={}", binding.expose());
+        let garbage = format!("myrmic_gw={}", "x".repeat(4000));
+        let dead = format!("myrmic_gw={}", Secret::random().expose());
+
+        let reused = open_stream(&state, "/chat/api", Some(&live), None).await?;
+        assert_eq!(cookie_pair(reused.set_cookie.as_deref())?, live);
+
+        // Both streams post with the one cookie jar.
+        assert_ne!(reused.token, token.expose());
+        for token in [token.expose(), &reused.token] {
+            let (status, _, _) = send(
+                &state,
+                request(Method::POST, "/chat/api", Some(token), Some(&live), event)?,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+        }
+
+        // Not live or oversized: a fresh value.
+        for cookie in [garbage, dead.clone()] {
+            let opened = open_stream(&state, "/chat/api", Some(&cookie), None).await?;
+            let minted = cookie_pair(opened.set_cookie.as_deref())?;
+            assert_ne!(minted, live);
+            assert_ne!(minted, dead);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn mistyped_anonymous_is_rejected() {
+        let route =
+            serde_json::from_str::<RoutingConfig>(r#"{"routes": {"/chat": {"anonymous": "yes"}}}"#);
+        let config = serde_json::from_str::<Config>(r#"{"anonymous": "yes"}"#);
+
+        for error in [route.err(), config.err()] {
+            assert!(error.is_some_and(|err| err.to_string().contains("expected a boolean")));
+        }
+    }
+
+    #[test]
+    fn mistyped_inline_route_fails_the_whole_config() {
+        for json in [
+            r#"{"anonymous": true, "routes": {"/echo": {"anonymous": "yes"}}}"#,
+            r#"{"routes": {"/echo": {"oidc": 5}}}"#,
+        ] {
+            assert!(serde_json::from_str::<Config>(json).is_err());
+        }
+    }
+
+    #[test]
+    fn inline_routing_is_read_only_when_present() -> anyhow::Result<()> {
+        let inline =
+            serde_json::from_str::<Config>(r#"{"routes": {"/echo": {"anonymous": true}}}"#)?;
+        let Some(Either::Right(routing)) = inline.routing else {
+            bail!("inline routes were not parsed");
+        };
+        let echo = routing.routes.and_then(|mut routes| routes.remove("/echo"));
+        assert!(echo.is_some_and(|route| route.anonymous));
+
+        let bare = serde_json::from_str::<Config>(r#"{"port": 8080}"#)?;
+        assert!(bare.routing.is_none());
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn anonymous_mount_reaches_only_its_owner() -> anyhow::Result<()> {
+        let owner = Sri::of_path("chat-owner").map_err(|err| anyhow!("srn: {err}"))?;
+        let other = Sri::of_path("someone-else").map_err(|err| anyhow!("srn: {err}"))?;
+        let owner_refusal = format!(
+            "anonymous mount: commands may only target the mount owner '{owner}', not '{other}'"
+        );
+        let owner_name = "chat-owner";
+        let owner_uuid = owner.to_string();
+        let event_refusal = "anonymous mount: clients may not publish events";
+
+        // A route marked anonymous stays owner-only even with --anonymous set.
+        for gateway_anonymous in [false, true] {
+            let state = AppState::for_test(Some(anonymous_route()), gateway_anonymous).await?;
+
+            let (status, message) = post(
+                &state,
+                r#"{"type":"command","sri":"someone-else","name":"x"}"#,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(message, owner_refusal);
+
+            let (status, message) = post(&state, r#"{"type":"event","name":"x"}"#).await?;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(message, event_refusal);
+
+            // The owner itself, or a command without a target, gets past the
+            // guard, to the placement lookup.
+            let owner_bodies = [owner_name.to_owned(), owner_uuid.clone()]
+                .map(|target| format!(r#"{{"type":"command","sri":"{target}","name":"x"}}"#))
+                .into_iter()
+                .chain([r#"{"type":"command","name":"x"}"#.to_owned()]);
+            for body in owner_bodies {
+                let (_, message) = post(&state, &body).await?;
+                assert!(message.starts_with("placement check failed:"), "{message}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn gateway_wide_anonymous_keeps_events() -> anyhow::Result<()> {
+        let state = AppState::for_test(None, true).await?;
+
+        // Past the guard the publish itself fails: the test has no db.
+        let (status, message) = post(&state, r#"{"type":"event","name":"x"}"#).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(message.starts_with("failed to publish event:"), "{message}");
+
+        Ok(())
+    }
+
+    impl AppState {
+        /// A gateway state over a loopback zenoh session (no scouting, no
+        /// peers) serving one route, `/chat`, owned by `chat-owner`, with
+        /// `api` at `/api` and `ws` at `/ws` and no assets.
+        async fn for_test(routing: Option<RoutingConfig>, anonymous: bool) -> anyhow::Result<Self> {
+            let mut config = zenoh::Config::default();
+            config
+                .insert_json5("scouting/multicast/enabled", "false")
+                .map_err(|err| anyhow!("scouting config: {err}"))?;
+            config
+                .insert_json5("timestamping/enabled", "{ peer: true }")
+                .map_err(|err| anyhow!("timestamping config: {err}"))?;
+            let session = zenoh::open(config)
+                .await
+                .map_err(|err| anyhow!("unable to open session: {err}"))?;
+
+            let route = GatewayRoute {
+                owner: Sri::of_path("chat-owner").map_err(|err| anyhow!("srn: {err}"))?,
+                mount: "/chat".to_owned(),
+                assets: None,
+                api: Some("/api".to_owned()),
+                ws: Some("/ws".to_owned()),
+            };
+
+            Ok(Self {
+                session,
+                routes: Arc::new(RwLock::new(vec![route])),
+                sessions: Sessions::default(),
+                routing: routing.map(|routing| Arc::new(RwLock::new(routing))),
+                http_client: reqwest::Client::new(),
+                anonymous,
+                over_https: false,
+            })
+        }
+    }
+
+    impl AppState {
+        /// Like [`AppState::for_test`] with anonymous mounts, but over the
+        /// session of an in-process swarm node that runs the db, so
+        /// placements and mailboxes work.
+        async fn for_test_with_db() -> anyhow::Result<(Self, DbNode)> {
+            let (swarm, node) =
+                timeout(Duration::from_secs(60), start_in_process_node(|rt| rt.db())).await??;
+            let mut state = Self::for_test(None, true).await?;
+            state.session = swarm.get_session().clone();
+
+            Ok((
+                state,
+                DbNode {
+                    _swarm: swarm,
+                    _node: node,
+                },
+            ))
+        }
+    }
+
+    fn request(
+        method: Method,
+        path: &str,
+        session: Option<&str>,
+        cookie: Option<&str>,
+        body: &str,
+    ) -> anyhow::Result<Request> {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(session) = session {
+            builder = builder.header("x-gateway-session", session);
+        }
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+
+        Ok(builder.body(Body::from(body.to_owned()))?)
+    }
+
+    /// Runs one request through `handler`, bounded, and returns status,
+    /// `Set-Cookie` and body.
+    async fn send(
+        state: &AppState,
+        req: Request,
+    ) -> anyhow::Result<(StatusCode, Option<String>, String)> {
+        let response = timeout(Duration::from_secs(10), handler(State(state.clone()), req)).await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .map(|value| value.to_str().map(str::to_owned))
+            .transpose()?;
+        let bytes = to_bytes(response.into_body(), MAX_HTTP_BODY).await?;
+
+        Ok((status, set_cookie, String::from_utf8(bytes.to_vec())?))
+    }
+
+    /// How long a test waits for one SSE frame before it fails.
+    const FRAME_WAIT: Duration = Duration::from_secs(10);
+
+    /// One SSE event of a stream.
+    #[derive(Debug)]
+    struct Seen {
+        id: String,
+        data: Value,
+    }
+
+    impl Seen {
+        /// The `type` of the event's message.
+        fn kind(&self) -> &str {
+            self.data
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        }
+
+        /// The command name of a reply, or the error message of an error.
+        fn label(&self) -> &str {
+            self.data
+                .get("name")
+                .or_else(|| self.data.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        }
+
+        /// Whether this is the final `superseded` error.
+        fn is_superseded(&self) -> bool {
+            self.kind() == "error" && self.label() == "superseded"
+        }
+    }
+
+    /// An open SSE stream and its first frame. Dropping it drops the body, and
+    /// with it the session's `StreamGuard`.
+    struct Opened {
+        set_cookie: Option<String>,
+        session: String,
+        token: String,
+        id: String,
+        body: BodyDataStream,
+        pending: String,
+    }
+
+    impl Opened {
+        /// The next event, or `None` when the stream ended. Comment frames
+        /// (keep-alives) are skipped; fails after [`FRAME_WAIT`].
+        async fn next_event(&mut self) -> anyhow::Result<Option<Seen>> {
+            loop {
+                if let Some(end) = self.pending.find("\n\n") {
+                    let frame: String = self.pending.drain(..end + 2).collect();
+                    let field = |name: &str| {
+                        frame
+                            .lines()
+                            .find_map(|line| line.strip_prefix(name))
+                            .map(|value| value.trim_start().to_owned())
+                    };
+                    let (Some(id), Some(data)) = (field("id:"), field("data:")) else {
+                        continue;
+                    };
+
+                    return Ok(Some(Seen {
+                        id,
+                        data: serde_json::from_str(&data)?,
+                    }));
+                }
+                match timeout(FRAME_WAIT, self.body.next()).await? {
+                    Some(chunk) => self.pending.push_str(from_utf8(&chunk?)?),
+                    None => return Ok(None),
+                }
+            }
+        }
+
+        /// Reads until the stream ends and returns every event on the way.
+        async fn until_end(&mut self) -> anyhow::Result<Vec<Seen>> {
+            let mut seen = Vec::new();
+            while let Some(event) = self.next_event().await? {
+                seen.push(event);
+            }
+
+            Ok(seen)
+        }
+
+        /// Reads until `n` replies arrived and returns their command names in
+        /// order; any other event on the way is skipped.
+        async fn replies(&mut self, n: usize) -> anyhow::Result<Vec<String>> {
+            let mut names = Vec::new();
+            while names.len() < n {
+                let event = self
+                    .next_event()
+                    .await?
+                    .ok_or_else(|| anyhow!("stream ended after {} of {n} replies", names.len()))?;
+                if event.kind() == "command" {
+                    names.push(event.label().to_owned());
+                }
+            }
+
+            Ok(names)
+        }
+    }
+
+    /// Opens `GET path` with an optional `Cookie` and the session token in
+    /// `X-Gateway-Session`, and reads the first frame.
+    async fn open_stream(
+        state: &AppState,
+        path: &str,
+        cookie: Option<&str>,
+        session: Option<&[u8]>,
+    ) -> anyhow::Result<Opened> {
+        let headers: Vec<(&str, &[u8])> = session
+            .map(|value| ("x-gateway-session", value))
+            .into_iter()
+            .collect();
+
+        open_stream_with(state, path, cookie, &headers).await
+    }
+
+    /// Opens `GET path` with an optional `Cookie` and any extra headers, and
+    /// reads the first frame.
+    async fn open_stream_with(
+        state: &AppState,
+        path: &str,
+        cookie: Option<&str>,
+        headers: &[(&str, &[u8])],
+    ) -> anyhow::Result<Opened> {
+        let mut req = request(Method::GET, path, None, cookie, "")?;
+        for (name, value) in headers {
+            req.headers_mut().append(
+                HeaderName::from_bytes(name.as_bytes())?,
+                HeaderValue::from_bytes(value)?,
+            );
+        }
+        let response = timeout(FRAME_WAIT, handler(State(state.clone()), req)).await?;
+        let set_cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .map(|value| value.to_str().map(str::to_owned))
+            .transpose()?;
+        let mut opened = Opened {
+            set_cookie,
+            session: String::new(),
+            token: String::new(),
+            id: String::new(),
+            body: response.into_body().into_data_stream(),
+            pending: String::new(),
+        };
+        let ready = opened
+            .next_event()
+            .await?
+            .ok_or_else(|| anyhow!("stream ended before the first frame"))?;
+        let text = |key: &str| {
+            ready
+                .data
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        opened.session = text("session");
+        opened.token = text("token");
+        opened.id = ready.id;
+
+        Ok(opened)
+    }
+
+    /// Queues one reply command per name in the mailbox of session `session`,
+    /// in order, as a cell would send them.
+    async fn send_replies(state: &AppState, session: &str, names: &[String]) -> anyhow::Result<()> {
+        let sri = Sri::from_uuid(Uuid::parse_str(session)?);
+        let mailbox = Mailbox::new(&state.session);
+        for name in names {
+            let command = CellCommand::try_from(name.as_str()).map_err(|err| anyhow!("{err}"))?;
+            mailbox.send_command(&sri, &command, None, None).await?;
+        }
+
+        Ok(())
+    }
+
+    /// `count` reply names `{prefix}0`, `{prefix}1`, ...
+    fn reply_names(prefix: &str, count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("{prefix}{n}")).collect()
+    }
+
+    /// The command name at the head of the session's mailbox queue, read
+    /// without consuming it. Waits while the queue is empty.
+    async fn queue_head(state: &AppState, session: &str) -> anyhow::Result<String> {
+        let sri = Sri::from_uuid(Uuid::parse_str(session)?);
+        let mut commands = Mailbox::new(&state.session)
+            .commands(sri, Duration::from_secs(2), 1)
+            .await;
+        let incoming = commands
+            .next()
+            .await
+            .ok_or_else(|| anyhow!("mailbox closed"))?;
+
+        Ok(incoming.command().cmd.as_ref().to_owned())
+    }
+
+    /// Keeps the in-process swarm behind [`AppState::for_test_with_db`] alive.
+    struct DbNode {
+        _swarm: Swarm,
+        _node: Rt<RunningRt>,
+    }
+
+    /// A session on `/chat` with its cookie, one minted on another mount and
+    /// one for another owner, and a cookie that is bound to nothing.
+    struct Seeded {
+        sri: Uuid,
+        token: Secret,
+        cookie: String,
+        mount_sri: Uuid,
+        mount_token: Secret,
+        mount_cookie: String,
+        owner_sri: Uuid,
+        owner_token: Secret,
+        owner_cookie: String,
+        random_cookie: String,
+    }
+
+    impl Seeded {
+        fn new(state: &AppState) -> anyhow::Result<Self> {
+            let other = Sri::of_path("someone-else").map_err(|err| anyhow!("srn: {err}"))?;
+            let (sri, token, binding, _) = seed(state, "/chat", chat_owner()?)?;
+            let (mount_sri, mount_token, mount_binding, _) = seed(state, "/secure", chat_owner()?)?;
+            let (owner_sri, owner_token, owner_binding, _) = seed(state, "/chat", other)?;
+            let jar = |binding: &Secret| format!("myrmic_gw={}", binding.expose());
+
+            Ok(Self {
+                sri,
+                token,
+                cookie: jar(&binding),
+                mount_sri,
+                mount_token,
+                mount_cookie: jar(&mount_binding),
+                owner_sri,
+                owner_token,
+                owner_cookie: jar(&owner_binding),
+                random_cookie: jar(&Secret::random()),
+            })
+        }
+
+        /// Values a client could send as the token that must never match.
+        fn hostile_values(&self) -> [(&'static str, Vec<u8>); 4] {
+            [
+                ("empty", Vec::new()),
+                ("non-utf8", b"\xff".to_vec()),
+                ("4 KiB", vec![b'a'; 4096]),
+                ("session sri", self.sri.to_string().into_bytes()),
+            ]
+        }
+
+        /// `attached` and `deadline` of the three sessions.
+        fn snapshot(&self, state: &AppState) -> [Option<(bool, Instant)>; 3] {
+            [&self.token, &self.mount_token, &self.owner_token]
+                .map(|token| stream_state(state, token.expose()))
+        }
+    }
+
+    /// Registers a session as `sse_stream` mints one; returns its SRI, token,
+    /// binding and the stream's attachment.
+    fn seed(
+        state: &AppState,
+        mount: &str,
+        owner: Sri,
+    ) -> anyhow::Result<(Uuid, Secret, Secret, Attachment)> {
+        let sri = Uuid::new_v4();
+        let gen_id = Gen::from_timestamp(&state.session.new_timestamp());
+        let registered = sessions::register(&state.sessions, sri, gen_id, &[], mount, owner)
+            .ok_or_else(|| anyhow!("mount at its cap"))?;
+
+        Ok((
+            sri,
+            registered.token,
+            registered.binding,
+            registered.attachment,
+        ))
+    }
+
+    /// `attached` and `deadline` of the session behind `token`.
+    fn stream_state(state: &AppState, token: &str) -> Option<(bool, Instant)> {
+        let table = state.sessions.lock().ok()?;
+
+        table
+            .get(token)
+            .map(|session| (session.attached, session.deadline))
+    }
+
+    /// The `name=value` pair of a `Set-Cookie` header, as a browser sends it back.
+    fn cookie_pair(set_cookie: Option<&str>) -> anyhow::Result<String> {
+        let cookie = Cookie::parse(set_cookie.ok_or_else(|| anyhow!("no Set-Cookie"))?)?;
+
+        Ok(format!("{}={}", cookie.name(), cookie.value()))
+    }
+
+    fn chat_owner() -> anyhow::Result<Sri> {
+        Sri::of_path("chat-owner").map_err(|err| anyhow!("srn: {err}"))
+    }
+
+    /// The `/chat` mount marked `anonymous: true`.
+    fn anonymous_route() -> RoutingConfig {
+        RoutingConfig {
+            base_url: None,
+            routes: Some(HashMap::from([(
+                "/chat".to_owned(),
+                RouteConfig {
+                    anonymous: true,
+                    ..RouteConfig::default()
+                },
+            )])),
+        }
+    }
+
+    /// Posts `body` to `/chat/api` with a fresh registered session and returns
+    /// the status and the error message of the reply (empty on `202`). Bounded:
+    /// past the guard, dispatch goes on to a placement lookup against a db that
+    /// is not there.
+    async fn post(state: &AppState, body: &str) -> anyhow::Result<(StatusCode, String)> {
+        let (_, token, binding, _) = seed(state, "/chat", chat_owner()?)?;
+        let cookie = format!("myrmic_gw={}", binding.expose());
+
+        let response = timeout(
+            Duration::from_secs(10),
+            handler(
+                State(state.clone()),
+                request(
+                    Method::POST,
+                    "/chat/api",
+                    Some(token.expose()),
+                    Some(&cookie),
+                    body,
+                )?,
+            ),
+        )
+        .await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), MAX_HTTP_BODY).await?;
+        let message = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|reply| reply.get("message")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+
+        Ok((status, message))
     }
 }
 

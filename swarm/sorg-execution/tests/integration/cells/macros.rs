@@ -13,12 +13,15 @@
 
 use std::time::Duration;
 
-use claims::assert_ok;
+use anyhow::Context as _;
 use module_examples_common::Temperature;
 use serde::Deserialize;
-use sorg_tests::{register_fixture_class, swarm_config};
+use test_framework::{
+    setup::{Fixture, start_cell_node},
+    swarm::SorgExt,
+};
 
-use crate::integration::spawn_test_app_with_swarm;
+use super::ROOM;
 
 const ROOM_SRI: &str = "room_cell";
 const THERMOSTAT_SRI: &str = "thermostat_cell";
@@ -37,460 +40,343 @@ struct CountChanged {
 
 // --- Room (single cell): default + set/get via the `temperature` event ---
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn room_returns_default_temperature() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class("../../tests/fixtures/cell-room-logic", "room", &swarm).await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn room_returns_default_temperature() -> anyhow::Result<()> {
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut temp_q = sorg.subscribe("temperature").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut temp_q = test_app.subscribe_cell_event("temperature").await;
+    sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
 
-    test_app
-        .deploy_wasm_cell("room.wasm".to_owned(), ROOM_SRI.to_owned())
-        .await;
-    test_app
-        .command_send(ROOM_SRI, "get_temperature", None)
-        .await;
-
-    let received = assert_ok!(temp_q.receive().await);
-    let temp = Temperature::from_payload(&received).expect("deser");
+    let received = temp_q.receive().await?;
+    let temp = Temperature::from_payload(&received).map_err(anyhow::Error::msg)?;
     assert_eq!(temp.degrees_celsius, 20);
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn room_set_and_get_temperature() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class("../../tests/fixtures/cell-room-logic", "room", &swarm).await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn room_set_and_get_temperature() -> anyhow::Result<()> {
+    let t = start_cell_node([ROOM]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut temp_q = sorg.subscribe("temperature").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut temp_q = test_app.subscribe_cell_event("temperature").await;
+    sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
 
-    test_app
-        .deploy_wasm_cell("room.wasm".to_owned(), ROOM_SRI.to_owned())
-        .await;
+    let payload = Temperature::new(25)
+        .to_payload()
+        .map_err(anyhow::Error::msg)?;
+    sorg.send(ROOM_SRI, "set_temperature", Some(&payload))
+        .await?;
+    sorg.send(ROOM_SRI, "get_temperature", None).await?;
 
-    let payload = Temperature::new(25).to_payload().unwrap();
-    test_app
-        .command_send(ROOM_SRI, "set_temperature", Some(payload))
-        .await;
-    test_app
-        .command_send(ROOM_SRI, "get_temperature", None)
-        .await;
-
-    let received = assert_ok!(temp_q.receive().await);
-    let temp = Temperature::from_payload(&received).expect("deser");
+    let received = temp_q.receive().await?;
+    let temp = Temperature::from_payload(&received).map_err(anyhow::Error::msg)?;
     assert_eq!(temp.degrees_celsius, 25);
+    Ok(())
 }
 
 // --- Thermostat delegates a set to the room cell (cross-cell fire-and-forget) ---
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn thermostat_sets_temperature() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class("../../tests/fixtures/cell-room-logic", "room", &swarm).await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-thermostat-logic",
-        "thermostat",
-        &swarm,
-    )
-    .await;
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut confirm_q = test_app.subscribe_cell_event("room_temperature_set").await;
+const THERMOSTAT: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-thermostat-logic",
+    name: "thermostat",
+};
 
-    test_app
-        .deploy_wasm_cell("room.wasm".to_owned(), ROOM_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell("thermostat.wasm".to_owned(), THERMOSTAT_SRI.to_owned())
-        .await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn thermostat_sets_temperature() -> anyhow::Result<()> {
+    let t = start_cell_node([ROOM, THERMOSTAT]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut confirm_q = sorg.subscribe("room_temperature_set").await?;
+
+    sorg.deploy_by_name("room.wasm", ROOM_SRI).await?;
+    sorg.deploy_by_name("thermostat.wasm", THERMOSTAT_SRI)
+        .await?;
 
     // `set_room_temperature` takes a bare `String`, carried as a JSON string.
-    let payload = serde_json::to_vec("25").unwrap();
-    test_app
-        .command_send(THERMOSTAT_SRI, "set_room_temperature", Some(payload))
-        .await;
+    let payload = serde_json::to_vec("25")?;
+    sorg.send(THERMOSTAT_SRI, "set_room_temperature", Some(&payload))
+        .await?;
 
     // The thermostat confirms the value it forwarded to the room cell.
-    let received = assert_ok!(confirm_q.receive().await);
-    let confirmed: String = serde_json::from_slice(&received).expect("deser confirm string");
+    let received = confirm_q.receive().await?;
+    let confirmed: String = serde_json::from_slice(&received)?;
     assert_eq!(confirmed, "25");
+    Ok(())
 }
 
 // --- Counter caller delegates increment + read to the counter cell via Callback ---
 
+const COUNTER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-counter-logic",
+    name: "counter",
+};
+const COUNTER_CALLER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-counter-caller-logic",
+    name: "counter_caller",
+};
 const COUNTER_SRI: &str = "counter_cell";
 const COUNTER_CALLER_SRI: &str = "counter_caller_cell";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn counter_caller_increments_via_api() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class("../../tests/fixtures/cell-counter-logic", "counter", &swarm).await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-counter-caller-logic",
-        "counter_caller",
-        &swarm,
-    )
-    .await;
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut value_q = test_app.subscribe_cell_event("counter_value").await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn counter_caller_increments_via_api() -> anyhow::Result<()> {
+    let t = start_cell_node([COUNTER, COUNTER_CALLER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut value_q = sorg.subscribe("counter_value").await?;
 
-    test_app
-        .deploy_wasm_cell("counter.wasm".to_owned(), COUNTER_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell(
-            "counter_caller.wasm".to_owned(),
-            COUNTER_CALLER_SRI.to_owned(),
-        )
-        .await;
+    sorg.deploy_by_name("counter.wasm", COUNTER_SRI).await?;
+    sorg.deploy_by_name("counter_caller.wasm", COUNTER_CALLER_SRI)
+        .await?;
 
     // Increment by 5, then by 3; the caller publishes the accumulated count each
     // time as a bare `i32` (a JSON number).
-    let payload1 = serde_json::to_vec(&5i32).unwrap();
-    test_app
-        .command_send(COUNTER_CALLER_SRI, "increment_and_get", Some(payload1))
-        .await;
-    let received1 = assert_ok!(value_q.receive().await);
-    let count1: i32 = serde_json::from_slice(&received1).expect("deser count");
+    let payload1 = serde_json::to_vec(&5i32)?;
+    sorg.send(COUNTER_CALLER_SRI, "increment_and_get", Some(&payload1))
+        .await?;
+    let received1 = value_q.receive().await?;
+    let count1: i32 = serde_json::from_slice(&received1)?;
     assert_eq!(count1, 5);
 
-    let payload2 = serde_json::to_vec(&3i32).unwrap();
-    test_app
-        .command_send(COUNTER_CALLER_SRI, "increment_and_get", Some(payload2))
-        .await;
-    let received2 = assert_ok!(value_q.receive().await);
-    let count2: i32 = serde_json::from_slice(&received2).expect("deser count");
+    let payload2 = serde_json::to_vec(&3i32)?;
+    sorg.send(COUNTER_CALLER_SRI, "increment_and_get", Some(&payload2))
+        .await?;
+    let received2 = value_q.receive().await?;
+    let count2: i32 = serde_json::from_slice(&received2)?;
     assert_eq!(count2, 8);
+    Ok(())
 }
 
 // --- Nested domain types read back through a Callback reply ---
 
+const NESTED: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-nested-logic",
+    name: "nested",
+};
+const NESTED_CALLER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-nested-caller-logic",
+    name: "nested_caller",
+};
 const NESTED_SRI: &str = "nested_cell";
 const NESTED_CALLER_SRI: &str = "nested_caller_cell";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn nested_caller_reads_nested_value() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class("../../tests/fixtures/cell-nested-logic", "nested", &swarm).await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-nested-caller-logic",
-        "nested_caller",
-        &swarm,
-    )
-    .await;
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut value_q = test_app.subscribe_cell_event("measurement_value").await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn nested_caller_reads_nested_value() -> anyhow::Result<()> {
+    let t = start_cell_node([NESTED, NESTED_CALLER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut value_q = sorg.subscribe("measurement_value").await?;
 
-    test_app
-        .deploy_wasm_cell("nested.wasm".to_owned(), NESTED_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell(
-            "nested_caller.wasm".to_owned(),
-            NESTED_CALLER_SRI.to_owned(),
-        )
-        .await;
+    sorg.deploy_by_name("nested.wasm", NESTED_SRI).await?;
+    sorg.deploy_by_name("nested_caller.wasm", NESTED_CALLER_SRI)
+        .await?;
 
-    test_app
-        .command_send(NESTED_CALLER_SRI, "read_value", None)
-        .await;
+    sorg.send(NESTED_CALLER_SRI, "read_value", None).await?;
 
-    let received = assert_ok!(value_q.receive().await);
-    let value: String = serde_json::from_slice(&received).expect("deser string");
+    let received = value_q.receive().await?;
+    let value: String = serde_json::from_slice(&received)?;
     assert_eq!(value, "42");
+    Ok(())
 }
 
 // --- Event macro tests ---
 
+const EVENT_PUB: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-event-pub-logic",
+    name: "event_pub",
+};
 const EVENT_PUB_SRI: &str = "event_pub_cell";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn event_pub_publishes_event() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-event-pub-logic",
-        "event_pub",
-        &swarm,
-    )
-    .await;
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn event_pub_publishes_event() -> anyhow::Result<()> {
+    let t = start_cell_node([EVENT_PUB]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("count_changed").await?;
 
-    let mut event_queue = test_app.subscribe_cell_event("count_changed").await;
-
-    test_app
-        .deploy_wasm_cell("event_pub.wasm".to_owned(), EVENT_PUB_SRI.to_owned())
-        .await;
-    test_app.command_send(EVENT_PUB_SRI, "trigger", None).await;
+    sorg.deploy_by_name("event_pub.wasm", EVENT_PUB_SRI).await?;
+    sorg.send(EVENT_PUB_SRI, "trigger", None).await?;
 
     // `count_changed` is a `#[codec(Postcard)]` message struct.
-    let received = assert_ok!(event_queue.receive().await);
-    let count_changed: CountChanged = postcard::from_bytes(&received).expect("deser event payload");
+    let received = event_queue.receive().await?;
+    let count_changed: CountChanged = postcard::from_bytes(&received)?;
     assert_eq!(count_changed.counter.count, 1);
+    Ok(())
 }
 
+const EVENT_SUB: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-event-sub-logic",
+    name: "event_sub",
+};
 const EVENT_SUB_SRI: &str = "event_sub_cell";
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn event_sub_forwards_event() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-event-pub-logic",
-        "event_pub",
-        &swarm,
-    )
-    .await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-event-sub-logic",
-        "event_sub",
-        &swarm,
-    )
-    .await;
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn event_sub_forwards_event() -> anyhow::Result<()> {
+    let t = start_cell_node([EVENT_PUB, EVENT_SUB]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut forward_queue = sorg.subscribe("count_forwarded").await?;
 
-    let mut forward_queue = test_app.subscribe_cell_event("count_forwarded").await;
+    sorg.deploy_by_name("event_pub.wasm", EVENT_PUB_SRI).await?;
+    sorg.deploy_by_name("event_sub.wasm", EVENT_SUB_SRI).await?;
 
-    test_app
-        .deploy_wasm_cell("event_pub.wasm".to_owned(), EVENT_PUB_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell("event_sub.wasm".to_owned(), EVENT_SUB_SRI.to_owned())
-        .await;
-
-    test_app.command_send(EVENT_PUB_SRI, "trigger", None).await;
+    sorg.send(EVENT_PUB_SRI, "trigger", None).await?;
 
     // The subscriber forwards the bare counter value as a JSON number.
-    let received = assert_ok!(
-        forward_queue.receive().await,
-        "subscriber should have forwarded the count_forwarded event"
-    );
-    let forwarded: i32 = serde_json::from_slice(&received).expect("deser forwarded event payload");
+    let received = forward_queue.receive().await?;
+    let forwarded: i32 = serde_json::from_slice(&received)?;
     assert_eq!(forwarded, 1);
+    Ok(())
 }
 
 // --- Fire-and-forget tests ---
 
+const FF_RECEIVER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-ff-receiver-logic",
+    name: "ff_receiver",
+};
+const FF_SENDER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-ff-sender-logic",
+    name: "ff_sender",
+};
 const FF_SENDER_SRI: &str = "ff_sender_cell";
 const FF_RECEIVER_SRI: &str = "ff_receiver_cell";
 
 /// The sender fires two commands to the receiver and then publishes its own
 /// event. Because sends are non-blocking (and the receiver delays), the
 /// sender's event arrives before the receiver's echoes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn ff_macro_non_blocking_with_ordered_delivery() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-ff-receiver-logic",
-        "ff_receiver",
-        &swarm,
-    )
-    .await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-ff-sender-logic",
-        "ff_sender",
-        &swarm,
-    )
-    .await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn ff_macro_non_blocking_with_ordered_delivery() -> anyhow::Result<()> {
+    let t = start_cell_node([FF_RECEIVER, FF_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("ff_echo").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event("ff_echo").await;
+    sorg.deploy_by_name("ff_receiver.wasm", FF_RECEIVER_SRI)
+        .await?;
+    sorg.deploy_by_name("ff_sender.wasm", FF_SENDER_SRI).await?;
 
-    test_app
-        .deploy_wasm_cell("ff_receiver.wasm".to_owned(), FF_RECEIVER_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell("ff_sender.wasm".to_owned(), FF_SENDER_SRI.to_owned())
-        .await;
+    sorg.send(FF_SENDER_SRI, "trigger", None).await?;
 
-    test_app.command_send(FF_SENDER_SRI, "trigger", None).await;
-
-    let msg1 = assert_ok!(event_queue.receive().await);
-    let msg1: String = serde_json::from_slice(&msg1).expect("deser ff_echo");
+    let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "sender_done");
 
-    let msg2 = assert_ok!(event_queue.receive().await);
-    let msg2: String = serde_json::from_slice(&msg2).expect("deser ff_echo");
+    let msg2: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg2, "first");
 
-    let msg3 = assert_ok!(event_queue.receive().await);
-    let msg3: String = serde_json::from_slice(&msg3).expect("deser ff_echo");
+    let msg3: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg3, "second");
+    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn ff_macro_no_args_command() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-ff-receiver-logic",
-        "ff_receiver",
-        &swarm,
-    )
-    .await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-ff-sender-logic",
-        "ff_sender",
-        &swarm,
-    )
-    .await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn ff_macro_no_args_command() -> anyhow::Result<()> {
+    let t = start_cell_node([FF_RECEIVER, FF_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("ff_echo").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event("ff_echo").await;
+    sorg.deploy_by_name("ff_receiver.wasm", FF_RECEIVER_SRI)
+        .await?;
+    sorg.deploy_by_name("ff_sender.wasm", FF_SENDER_SRI).await?;
 
-    test_app
-        .deploy_wasm_cell("ff_receiver.wasm".to_owned(), FF_RECEIVER_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell("ff_sender.wasm".to_owned(), FF_SENDER_SRI.to_owned())
-        .await;
+    sorg.send(FF_SENDER_SRI, "trigger_ping", None).await?;
 
-    test_app
-        .command_send(FF_SENDER_SRI, "trigger_ping", None)
-        .await;
-
-    let msg1 = assert_ok!(event_queue.receive().await);
-    let msg1: String = serde_json::from_slice(&msg1).expect("deser ff_echo");
+    let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "ping_done");
 
-    let msg2 = assert_ok!(event_queue.receive().await);
-    let msg2: String = serde_json::from_slice(&msg2).expect("deser ff_echo");
+    let msg2: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg2, "pong");
+    Ok(())
 }
 
 // --- Callback command tests ---
 
+const CB_RECEIVER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-cb-receiver-logic",
+    name: "cb_receiver",
+};
+const CB_SENDER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-cb-sender-logic",
+    name: "cb_sender",
+};
 const CB_SENDER_SRI: &str = "cb_sender_cell";
 const CB_RECEIVER_SRI: &str = "cb_receiver_cell";
 
 /// Happy path: sender fires a callback command and publishes an immediate
 /// event; the callback handler fires after the receiver completes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn cb_macro_happy_path() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-cb-receiver-logic",
-        "cb_receiver",
-        &swarm,
-    )
-    .await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-cb-sender-logic",
-        "cb_sender",
-        &swarm,
-    )
-    .await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn cb_macro_happy_path() -> anyhow::Result<()> {
+    let t = start_cell_node([CB_RECEIVER, CB_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("cb_echo").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event("cb_echo").await;
+    sorg.deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
+        .await?;
+    sorg.deploy_by_name("cb_sender.wasm", CB_SENDER_SRI).await?;
 
-    test_app
-        .deploy_wasm_cell("cb_receiver.wasm".to_owned(), CB_RECEIVER_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell("cb_sender.wasm".to_owned(), CB_SENDER_SRI.to_owned())
-        .await;
+    sorg.send(CB_SENDER_SRI, "trigger", None).await?;
 
-    test_app.command_send(CB_SENDER_SRI, "trigger", None).await;
-
-    let msg1 = assert_ok!(event_queue.receive().await);
-    let msg1: String = serde_json::from_slice(&msg1).expect("deser cb_echo");
+    let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "sender_immediate");
 
-    let msg2 = assert_ok!(event_queue.receive().await);
-    let msg2: String = serde_json::from_slice(&msg2).expect("deser cb_echo");
+    let msg2: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg2, "receiver_done");
 
-    let msg3 = assert_ok!(event_queue.receive().await);
-    let msg3: String = serde_json::from_slice(&msg3).expect("deser cb_echo");
+    let msg3: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg3, "callback_done");
+    Ok(())
 }
 
 /// No-args void-return callback path.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn cb_macro_no_args_void_return() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-cb-receiver-logic",
-        "cb_receiver",
-        &swarm,
-    )
-    .await;
-    register_fixture_class(
-        "../../tests/fixtures/cell-cb-sender-logic",
-        "cb_sender",
-        &swarm,
-    )
-    .await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn cb_macro_no_args_void_return() -> anyhow::Result<()> {
+    let t = start_cell_node([CB_RECEIVER, CB_SENDER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("cb_echo").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event("cb_echo").await;
+    sorg.deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
+        .await?;
+    sorg.deploy_by_name("cb_sender.wasm", CB_SENDER_SRI).await?;
 
-    test_app
-        .deploy_wasm_cell("cb_receiver.wasm".to_owned(), CB_RECEIVER_SRI.to_owned())
-        .await;
-    test_app
-        .deploy_wasm_cell("cb_sender.wasm".to_owned(), CB_SENDER_SRI.to_owned())
-        .await;
+    sorg.send(CB_SENDER_SRI, "trigger_ping", None).await?;
 
-    test_app
-        .command_send(CB_SENDER_SRI, "trigger_ping", None)
-        .await;
-
-    let msg1 = assert_ok!(event_queue.receive().await);
-    let msg1: String = serde_json::from_slice(&msg1).expect("deser cb_echo");
+    let msg1: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg1, "sender_immediate");
 
-    let msg2 = assert_ok!(event_queue.receive().await);
-    let msg2: String = serde_json::from_slice(&msg2).expect("deser cb_echo");
+    let msg2: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg2, "pong");
 
-    let msg3 = assert_ok!(event_queue.receive().await);
-    let msg3: String = serde_json::from_slice(&msg3).expect("deser cb_echo");
+    let msg3: String = serde_json::from_slice(&event_queue.receive().await?)?;
     assert_eq!(msg3, "ping_done");
+    Ok(())
 }
 
 /// `myrmic send <cell> <cmd>` carries no callback and no identity to answer.
 /// An optional callback payload has to let the handler run anyway.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-pub async fn cb_macro_optional_callback_from_a_non_cell_caller() {
-    let swarm = swarm_config!("cells/macros/swarm.jsonnet");
-    register_fixture_class(
-        "../../tests/fixtures/cell-cb-receiver-logic",
-        "cb_receiver",
-        &swarm,
-    )
-    .await;
+#[test_framework::test(worker_threads = 1)]
+pub async fn cb_macro_optional_callback_from_a_non_cell_caller() -> anyhow::Result<()> {
+    let t = start_cell_node([CB_RECEIVER]).await?;
+    let sorg = t.swarm.get_sorg();
+    let mut event_queue = sorg.subscribe("cb_echo").await?;
 
-    let mut test_app = spawn_test_app_with_swarm(swarm).await;
-    let mut event_queue = test_app.subscribe_cell_event("cb_echo").await;
-
-    test_app
-        .deploy_wasm_cell("cb_receiver.wasm".to_owned(), CB_RECEIVER_SRI.to_owned())
-        .await;
+    sorg.deploy_by_name("cb_receiver.wasm", CB_RECEIVER_SRI)
+        .await?;
 
     // No payload at all: the argument buffer reaching the guest is empty.
-    test_app.command_send(CB_RECEIVER_SRI, "ping", None).await;
+    sorg.send(CB_RECEIVER_SRI, "ping", None).await?;
 
-    let msg1 = assert_ok!(
-        tokio::time::timeout(Duration::from_secs(10), event_queue.receive())
-            .await
-            .expect("timed out waiting for cb_echo from the no-payload send")
-    );
-    let msg1: String = serde_json::from_slice(&msg1).expect("deser cb_echo");
+    let msg1 = tokio::time::timeout(Duration::from_secs(10), event_queue.receive())
+        .await
+        .context("timed out waiting for cb_echo from the no-payload send")??;
+    let msg1: String = serde_json::from_slice(&msg1)?;
     assert_eq!(msg1, "pong");
 
     // A valid callback name with a nil sender: it decodes, but there is nobody
     // to invoke it on. `myrmic send <cell> ping 6f6e5f70696e67 --raw` sends
     // exactly these bytes.
-    test_app
-        .command_send(CB_RECEIVER_SRI, "ping", Some(b"on_ping".to_vec()))
-        .await;
+    sorg.send(CB_RECEIVER_SRI, "ping", Some(b"on_ping")).await?;
 
-    let msg2 = assert_ok!(
-        tokio::time::timeout(Duration::from_secs(10), event_queue.receive())
-            .await
-            .expect("timed out waiting for cb_echo from the raw-callback send")
-    );
-    let msg2: String = serde_json::from_slice(&msg2).expect("deser cb_echo");
+    let msg2 = tokio::time::timeout(Duration::from_secs(10), event_queue.receive())
+        .await
+        .context("timed out waiting for cb_echo from the raw-callback send")??;
+    let msg2: String = serde_json::from_slice(&msg2)?;
     assert_eq!(msg2, "pong");
+    Ok(())
 }
 
 // --- PARKED / DELETED (new-model) ---

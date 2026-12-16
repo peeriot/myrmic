@@ -6,7 +6,9 @@
 //! process-wide, which nextest's process-per-test keeps to this test.
 
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use test_framework::wait_until;
 
 use crate::domain::Scope;
 use crate::store::{Options, Store, TransactionOptions, Unavailable};
@@ -75,7 +77,7 @@ fn fill_until_poisoned(store: &Store, scope: &Scope<'_>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_poisoned_store_refuses_writes_and_reopens() {
+async fn a_poisoned_store_refuses_writes_and_reopens() -> anyhow::Result<()> {
     let dir = tempfile::tempdir().expect("unable to create a temp dir");
     let store = open(dir.path());
     let scope = Scope::default();
@@ -103,14 +105,10 @@ async fn a_poisoned_store_refuses_writes_and_reopens() {
 
     drop(limit);
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while store.is_unavailable() {
-        assert!(
-            Instant::now() < deadline,
-            "the store never reopened after writes could land again"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! { timeout: 30 s; !store.is_unavailable() },
+        "the store never reopened after writes could land again"
+    );
 
     assert!(
         store.find_remote_tx(remote).is_none(),
@@ -135,16 +133,17 @@ async fn a_poisoned_store_refuses_writes_and_reopens() {
             .is_none(),
         "a refused write must not appear"
     );
+    Ok(())
 }
 
 /// A reopen that fails leaves no database at all, not even one that serves
 /// reads, so it is retried promptly rather than on the flap backoff.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_reopen_is_retried_promptly() {
+async fn a_failed_reopen_is_retried_promptly() -> anyhow::Result<()> {
     // SAFETY: plain libc call.
     if unsafe { libc::geteuid() } == 0 {
         // Root ignores directory permissions, which is what makes the reopen fail.
-        return;
+        return Ok(());
     }
 
     let dir = tempfile::tempdir().expect("unable to create a temp dir");
@@ -170,33 +169,25 @@ async fn a_failed_reopen_is_retried_promptly() {
     drop(limit);
 
     // The failed reopen left nothing behind: reads stop working too.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match store.begin_local(&TransactionOptions::read()) {
-            Ok(_) => {
-                assert!(Instant::now() < deadline, "no reopen was attempted");
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(err) => {
-                assert!(err.is::<Unavailable>(), "got: {err:#}");
-                break;
-            }
-        }
-    }
+    assert!(
+        wait_until! { store.begin_local(&TransactionOptions::read()).is_err() },
+        "no reopen was attempted"
+    );
+    // Every reopen fails while the directory stays locked, so reads stay refused.
+    let Err(err) = store.begin_local(&TransactionOptions::read()) else {
+        panic!("reads stay refused while the reopen keeps failing");
+    };
+    assert!(err.is::<Unavailable>(), "got: {err:#}");
 
     // Long enough that a backoff doubling on every failure would put the next
     // attempt well after the directory is usable again.
     tokio::time::sleep(Duration::from_secs(7)).await;
     std::fs::set_permissions(dir.path(), permissions).expect("unable to unlock the data directory");
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while store.is_unavailable() {
-        assert!(
-            Instant::now() < deadline,
-            "the store did not reopen promptly once it could"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    assert!(
+        wait_until! { timeout: 3 s; !store.is_unavailable() },
+        "the store did not reopen promptly once it could"
+    );
 
     let mut tx = read(&store);
     assert!(
@@ -205,4 +196,5 @@ async fn a_failed_reopen_is_retried_promptly() {
             .is_some(),
         "'before' must survive the reopen"
     );
+    Ok(())
 }

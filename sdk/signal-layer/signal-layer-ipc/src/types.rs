@@ -78,14 +78,14 @@ pub enum Response {
         kind: u8,
     },
     OutOfRange,
-    /// Flat top-level variant for reserved/unimplemented operations (SR-19) —
+    /// Flat top-level variant for reserved/unimplemented operations -
     /// still answered for outlet requests when the server has no outlet store.
     Unsupported,
     // Appended after v1 (postcard encodes variants by index).
     /// An outlet write was accepted and stored.
     Written,
     /// An outlet write was refused because the payload does not decode into
-    /// the outlet's declared command type (OUT-08).
+    /// the outlet's declared command type.
     Rejected,
     /// A slot's declared wire type (`WireType::TYPE_ID`, swarm#1315).
     TypeId {
@@ -114,7 +114,7 @@ pub enum ClientRead {
 pub enum StoreWrite {
     /// The command was decoded and stored as the outlet's latest value.
     Ok,
-    /// The payload does not decode into the outlet's declared type (OUT-08).
+    /// The payload does not decode into the outlet's declared type.
     Rejected,
     InvalidHandle,
 }

@@ -86,6 +86,7 @@ pub async fn deploy_cells(
     timeout: Duration,
 ) -> std::result::Result<DeployResponse, DeploymentError> {
     let payload = request
+        .with_timeout(timeout)
         .to_payload()
         .map_err(|err| DeploymentError::Internal(err.to_string()))?;
 

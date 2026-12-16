@@ -298,11 +298,11 @@ pub(crate) async fn renew_node_lease(
     result.is_ok()
 }
 
-/// Reports a hardware-watchdog reset to the swarm (SDS-FEAT-2026-HWD-001
-/// Area D) by upserting this device's reset report in the watchdog-resets
-/// table. Keyed on [`device_id`], so repeated resets of one device update its
-/// single row and the table stays bounded by the number of devices. No
-/// retention: the record documents reset history, it must not silently expire.
+/// Reports a hardware-watchdog reset to the swarm by upserting this device's
+/// reset report in the watchdog-resets table. Keyed on [`device_id`], so
+/// repeated resets of one device update its single row and the table stays
+/// bounded by the number of devices. No retention: the record documents reset
+/// history, it must not silently expire.
 ///
 /// The transaction result is returned rather than logged away: the caller owns
 /// the pending report and may only drop it once this reports success, so a

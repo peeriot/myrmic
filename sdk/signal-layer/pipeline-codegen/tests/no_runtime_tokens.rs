@@ -1,10 +1,10 @@
-//! SR-5 grep gate: no runtime-family token literals may appear inside `quote!`
+//! Grep gate: no runtime-family token literals may appear inside `quote!`
 //! or `quote_spanned!` blocks in the seven `emit/*.rs` source files.
 //!
-//! After the Task 9 refactor, every `embassy_*`, `tokio::`, `static_cell`,
-//! `NoopRawMutex`, and `wasm_runtime::` token is emitted only by
-//! `pipeline-backend-api`'s scaffold functions (called through `ChipBackend`
-//! hooks), never inline in the chip-agnostic emitter.
+//! Every `embassy_*`, `tokio::`, `static_cell`, `NoopRawMutex`, and
+//! `wasm_runtime::` token is emitted only by `pipeline-backend-api`'s scaffold
+//! functions (called through `ChipBackend` hooks), never inline in the
+//! chip-agnostic emitter.
 //!
 //! Implementation note: the simplest and most conservative gate is to scan
 //! for these strings anywhere in the emit source files (not just inside
@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-/// The seven emit files owned by Task 9.
+/// The seven emit files that must stay free of runtime tokens.
 const EMIT_FILES: &[&str] = &[
     "src/emit/imports.rs",
     "src/emit/source_task.rs",
@@ -72,7 +72,7 @@ fn no_runtime_token_literals_in_emit_files() {
 
     assert!(
         violations.is_empty(),
-        "Runtime-family token literals found in emit/*.rs files (SR-5 violation).\n\
+        "Runtime-family token literals found in emit/*.rs files.\n\
          These must live only in pipeline-backend-api scaffold modules, not inline \
          in the chip-agnostic emitter.\n\nViolations:\n{}",
         violations.join("\n")

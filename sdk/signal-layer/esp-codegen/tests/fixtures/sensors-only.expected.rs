@@ -1,7 +1,7 @@
 #![allow(unused_imports, dead_code, unused_variables)]
 use signal_layer_core::{
     ProcessingStep, EventSlot, Metric, OutletEntry, OutletRegistry, RetainedSlot, Signal,
-    SlotEntry, TapError, TapRegistry, Timestamp,
+    SlotEntry, SourceHealth, TapError, TapRegistry, Timestamp,
 };
 use signal_layer_types::{DriverHealth, HealthEvent};
 use embassy_embedded_hal::shared_bus::asynch::i2c::I2cDevice;
@@ -16,6 +16,7 @@ use esp_hal::i2c::master::I2c;
 use esp_hal::spi::master::Spi;
 use esp_hal::Async;
 pub static TAP__SIGNAL_LAYER_HEALTH: EventSlot<HealthEvent> = EventSlot::new();
+pub static TAP__SIGNAL_LAYER_HEALTH_BME280: RetainedSlot<DriverHealth> = RetainedSlot::new();
 pub static TAP_TEMPERATURE: RetainedSlot<f32, Metric> = RetainedSlot::new();
 pub static TAP_HUMIDITY: RetainedSlot<f32, Metric> = RetainedSlot::new();
 pub static TAP_AVG_TEMPERATURE: RetainedSlot<f32, Metric> = RetainedSlot::new();
@@ -83,7 +84,13 @@ async fn bme280_task(
     let mut avg_temp_node = moving_average::MovingAverageState::new(moving_average::MovingAverageConfig {
         window: 4usize,
     });
-    let mut health = DriverHealth::Up;
+    let mut health = SourceHealth::new(
+            "bme280",
+            &TAP__SIGNAL_LAYER_HEALTH,
+            &TAP__SIGNAL_LAYER_HEALTH_BME280,
+            Timestamp(embassy_time::Instant::now().as_millis()),
+        )
+        .expect("source id fits a health event");
     let mut ready = false;
     let mut ticker = Ticker::every(Duration::from_millis(1000u64));
     loop {
@@ -92,13 +99,9 @@ async fn bme280_task(
             match driver.init(&mut bus).await {
                 Ok(()) => ready = true,
                 Err(_e) => {
-                    if health != DriverHealth::Down {
-                        health = DriverHealth::Down;
-                        TAP__SIGNAL_LAYER_HEALTH
-                            .emit(HealthEvent {
-                                source: 0u8,
-                                state: DriverHealth::Down,
-                            });
+                    if health
+                        .init_failed(Timestamp(embassy_time::Instant::now().as_millis()))
+                    {
                         log::error!("[{}] init failed — sensor Down", "bme280");
                     }
                     continue;
@@ -107,16 +110,10 @@ async fn bme280_task(
         }
         match driver.sample(&mut bus).await {
             Ok(readings) => {
-                if health != DriverHealth::Up {
-                    health = DriverHealth::Up;
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 0u8,
-                            state: DriverHealth::Up,
-                        });
-                    log::info!("[{}] recovered — sensor Up", "bme280");
-                }
                 let ts = Timestamp(embassy_time::Instant::now().as_millis());
+                if health.sample_ok(ts) {
+                    log::info!("[{}] sample ok — sensor Up", "bme280");
+                }
                 TAP_TEMPERATURE.update(ts, readings.temperature);
                 TAP_HUMIDITY.update(ts, readings.humidity);
                 let avg_temp_out = avg_temp_node.step(readings.temperature);
@@ -126,16 +123,12 @@ async fn bme280_task(
             }
             Err(_e) => {
                 ready = false;
-                if health == DriverHealth::Up {
-                    health = DriverHealth::Degraded;
+                if health
+                    .sample_failed(Timestamp(embassy_time::Instant::now().as_millis()))
+                {
                     TAP_TEMPERATURE.clear();
                     TAP_HUMIDITY.clear();
                     TAP_AVG_TEMPERATURE.clear();
-                    TAP__SIGNAL_LAYER_HEALTH
-                        .emit(HealthEvent {
-                            source: 0u8,
-                            state: DriverHealth::Degraded,
-                        });
                     log::warn!("[{}] sample error — sensor Degraded", "bme280");
                 }
             }
@@ -159,6 +152,11 @@ pub fn spawn_sources(spawner: &Spawner, peripherals: BoardPeripherals) {
 pub fn register_taps(registry: &mut TapRegistry) -> Result<(), TapError> {
     registry
         .register("_signal_layer_health", SlotEntry::event(&TAP__SIGNAL_LAYER_HEALTH))?;
+    registry
+        .register(
+            "_signal_layer_health.bme280",
+            SlotEntry::retained(&TAP__SIGNAL_LAYER_HEALTH_BME280),
+        )?;
     registry.register("temperature", SlotEntry::retained(&TAP_TEMPERATURE))?;
     registry.register("humidity", SlotEntry::retained(&TAP_HUMIDITY))?;
     registry.register("avg_temperature", SlotEntry::retained(&TAP_AVG_TEMPERATURE))?;

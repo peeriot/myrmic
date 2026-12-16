@@ -51,6 +51,7 @@ impl Runtime {
         // death deliberate for the exit watcher.
         self.cells.remove(&sri);
         self.meta.remove(&sri);
+        self.attempts.remove(&sri);
         self.fencing.forget(&sri);
         Ok(())
     }

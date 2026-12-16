@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-use myrmic_sdk::signal_layer::{HealthEvent, ThresholdAlarm};
+use myrmic_sdk::signal_layer::{DriverHealth, HEALTH_TAP_PREFIX, HealthEvent, ThresholdAlarm};
 use myrmic_sdk::tap::{Tap, TapKind};
 use myrmic_sdk::{Callback, Metadata, Result};
 
@@ -36,6 +36,13 @@ fn log_taps(_md: Metadata) -> Result<()> {
         };
 
         match kind {
+            TapKind::Retained if name_str.starts_with(HEALTH_TAP_PREFIX) => {
+                if let Ok(Some((ts_ms, state))) = tap.read_typed::<DriverHealth>() {
+                    let _ = myrmic_sdk::info!(
+                        "[signal-layer-logger] {name_str} = {state:?} (since={ts_ms}ms)"
+                    );
+                }
+            }
             TapKind::Retained => {
                 match tap.read_typed::<f32>() {
                     Ok(Some((ts_ms, value))) => {

@@ -1,4 +1,4 @@
-//! Hardware-watchdog reset reporting (SDS-FEAT-2026-HWD-001, Area D).
+//! Hardware-watchdog reset reporting.
 //!
 //! An embedded node that recovers from a hang via its hardware watchdog would
 //! otherwise do so silently — a reset loop is indistinguishable from a node

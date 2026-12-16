@@ -109,7 +109,7 @@ pub fn validate_manifest(manifest: &BoardManifest) -> Vec<ValidationError> {
         }
     }
 
-    // Static pin mutual-exclusion (E1/OUT-11): every GPIO pin is owned by at
+    // Static pin mutual exclusion: every GPIO pin is owned by at
     // most one device.
     let mut pin_owner: IndexMap<u8, String> = IndexMap::new();
     for device in &manifest.devices {

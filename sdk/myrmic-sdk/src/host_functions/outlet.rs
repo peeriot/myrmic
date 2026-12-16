@@ -43,6 +43,7 @@ mod c_functions {
         /// - `0` on success
         /// - `EINVAL` if the payload does not decode into the outlet's declared type
         /// - `ESTALE` if the handle is stale/never issued or the backing service is gone
+        /// - `EFAULT` if the payload range lies outside the cell's memory or its length is negative
         /// - negative on other errors (wrong slot kind, registry not initialised)
         pub(super) fn outlet_write_retained(handle: c_int, buf: *const u8, buf_len: c_int)
         -> c_int;

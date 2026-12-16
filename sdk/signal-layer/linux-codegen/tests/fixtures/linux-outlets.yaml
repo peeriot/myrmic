@@ -2,7 +2,7 @@
 # `input:` — served to WASM cells over the IPC outlet path, applied by a sink
 # task) and one feed-forward outlet (fan1_cmd, applied inline in the source
 # task). Exercises both outlet emission paths in a single golden.
-# Used by linux-codegen snapshot test (SR-7) and the CI generated-crate check.
+# Used by linux-codegen snapshot test and the CI generated-crate check.
 pipeline:
   id: linux-outlets
 

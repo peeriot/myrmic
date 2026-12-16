@@ -32,7 +32,7 @@ To learn about the application specification file, see [Cell and Application Con
 `--name SRN` (alias: `--srn`)
 
 Sets the SRN (name) the deployment is registered under; the cell's SRI is derived from it. A UUID is rejected - the SRI cannot be set directly. How it is applied depends on what is being deployed:
-- **Cell** - used as the cell's SRN. Defaults to the crate name when deploying from source. For a `.wasm` binary it defaults to the **file name including its extension**, so `./counter.wasm` registers as `counter.wasm` and later commands must use that exact name; pass `--name` to give the cell a clean SRN.
+- **Cell** - used as the cell's SRN. Defaults to the crate name when deploying from source. For a `.wasm` binary it defaults to the file name without its extension, so `./counter.wasm` registers as `counter`.
 - **`.nest` bundle** - ignored; names are read from the bundle metadata.
 - **Bridge** - overrides the bridge name from the given configuration file.
 - **Workspace** - used as a prefix for each crate (`<name><crate-name>`). Defaults to each crate's own name.
@@ -79,6 +79,8 @@ Restart policy for the root cells this deployment creates. One of:
 - `on-error` (also spelled `onerror`) - restart on an abnormal exit: a crash, a spawn failure, node loss, or a non-zero stop code. A clean self-stop is terminal.
 - `always` - restart on any exit. Only an operator terminate or a cascade teardown is terminal.
 
+A crash is a trap or panic in one of the cell's handlers, including a handler that runs out of fuel, or the cell's task ending unexpectedly in the runtime. A handler that returns an error is not a crash: the cell keeps running. The command whose handler crashed the cell stays in its mailbox and is delivered again to the restarted cell; a command that crashes it every time is bounded only by the crash-loop bounds. See [Trap or panic](../03_myrmic-sdk/11_error-model.md#trap-or-panic).
+
 The crash-loop bounds keep their defaults (at most 5 restarts per 60s, 1s apart). To tune them, declare [`restart`](../01_configuration/02_cell-and-application-configuration.md#restart) per instance in the app spec instead.
 
 Only roots are restarted - a cell spawned by another cell recovers through its parent's cell-lost handler, not this policy.
@@ -106,10 +108,10 @@ myrmic deploy ./my-cell --name my-cell-name
 myrmic deploy ./my-cell --tag my-tag-1 --tag my-tag-2
 ```
 
-3. Deploy a `.wasm` binary (give it a clean SRN with `--name`, or it registers as `my-cell.wasm`):
+3. Deploy a `.wasm` binary; it registers as `my-cell`:
 
 ```bash
-myrmic deploy ./my-cell.wasm --name my-cell
+myrmic deploy ./my-cell.wasm
 ```
 
 4. Deploy an application suite:

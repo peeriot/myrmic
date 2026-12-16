@@ -12,6 +12,8 @@ workspace = true
 [[bin]]
 name = "swarm"
 path = "src/main.rs"
+# its docs would land on the `swarm` library's (`target/doc/swarm/`)
+doc = false
 
 [features]
 default = []

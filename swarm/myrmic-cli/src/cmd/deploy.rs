@@ -4,7 +4,7 @@ use myrmic_build::PlatformFamily;
 use crate::args::Ctx;
 use crate::models::{self, DeployInput, http, mqtt};
 use crate::utils::{PathType, determine_wd};
-use crate::{deploy, determine_name};
+use crate::{deploy, determine_wasm_name};
 
 #[derive(clap::Parser)]
 pub struct Deploy {
@@ -13,7 +13,8 @@ pub struct Deploy {
     path: Option<std::path::PathBuf>,
 
     /// The SRN (name) to deploy the cell under; the cell's SRI is derived
-    /// from it. Defaults to the crate or wasm file name.
+    /// from it. Defaults to the crate name, or to the wasm file name without
+    /// its extension.
     #[clap(long, alias = "srn", value_name = "SRN")]
     name: Option<String>,
 
@@ -127,7 +128,7 @@ pub async fn handle(ctx: Ctx, cmd: Deploy) -> anyhow::Result<()> {
             deploy::deploy_nest(ctx, path.as_ref(), restart).await?;
         }
         (path, PathType::Wasm) => {
-            let name = determine_name(name.as_deref(), &path)?;
+            let name = determine_wasm_name(name.as_deref(), &path)?;
 
             let session = ctx.session().await?;
 

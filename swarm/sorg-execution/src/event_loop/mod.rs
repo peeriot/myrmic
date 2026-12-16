@@ -25,7 +25,9 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info};
 use zenoh::{Session, query::Query};
 
-use crate::{Result, wasm::WasmEnvironment};
+use crate::Result;
+use crate::wasm::WasmEnvironment;
+use crate::wasm::cell::state::Attempts;
 
 mod cells;
 mod events;
@@ -100,6 +102,9 @@ struct Runtime {
     wasm_environment: WasmEnvironment,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
+    max_delivery_attempts: u32,
+    /// Delivery attempts per cell, kept across incarnations and dropped on undeploy.
+    attempts: HashMap<Sri, Attempts>,
     cells: HashMap<Sri, CellHandle>,
     events: Client<Event>,
     timing: sorg_common::supervision::SupervisionTiming,
@@ -111,7 +116,7 @@ struct Runtime {
     /// out of step with its peers'.
     skew: sorg_common::supervision::ClockSkewWatch,
     /// Registry cleanup owed for cells this exec killed; drained each
-    /// verification pass, kept across db outages (spec §3 retry queue).
+    /// verification pass, kept across db outages (retry queue).
     cleanup: Vec<CleanupAction>,
     /// Whether the previous-incarnation sweep has completed cleanly.
     sweep_done: bool,
@@ -134,6 +139,7 @@ impl Runtime {
         let wasm_environment = WasmEnvironment::new(
             config.runner_fuel(),
             config.fuel_yield_interval(),
+            config.cell_memory(),
             None,
             live_tags,
         )?;
@@ -150,12 +156,16 @@ impl Runtime {
             wasm_environment,
             mailbox_poll_interval: config.mailbox_poll_interval(),
             mailbox_batch_size: config.mailbox_batch_size(),
+            max_delivery_attempts: config.max_delivery_attempts(),
+            attempts: HashMap::new(),
             cells: HashMap::new(),
             events,
             timing,
             meta: HashMap::new(),
             fencing: crate::supervision::fencing::FencingState::new(),
-            lease_tracker: sorg_common::supervision::LeaseTracker::new(),
+            lease_tracker: sorg_common::supervision::LeaseTracker::new(
+                sorg_common::supervision::FreezeWatch::start(),
+            ),
             skew: sorg_common::supervision::ClockSkewWatch::new(),
             cleanup: Vec::new(),
             sweep_done: false,

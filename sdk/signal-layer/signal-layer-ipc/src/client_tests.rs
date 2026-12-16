@@ -136,7 +136,7 @@ async fn resolve_unknown_name_returns_none() {
 // Regression: the cell host builds `TapClient::unavailable()` when no
 // signal-layer socket path can be resolved (neither `/run/peeriot` writable nor
 // `XDG_RUNTIME_DIR` set — e.g. a CI runner). A missing socket must map to "taps
-// unavailable" (D3), never a hard failure. Every operation returns Unavailable
+// unavailable", never a hard failure. Every operation returns Unavailable
 // without attempting a connection, so a cell host with no tap socket still runs.
 #[tokio::test]
 async fn unavailable_client_reports_unavailable_without_connecting() {
@@ -173,7 +173,7 @@ async fn list_len_and_entry() {
     assert!(client.list_entry(99).await.is_none());
 }
 
-// ── Test: drain_batch always Empty (D1) ──────────────────────────────────────
+// --- Test: drain_batch always Empty ---
 
 #[tokio::test]
 async fn drain_batch_always_empty() {
@@ -236,7 +236,7 @@ async fn stale_virtual_handle_returns_unavailable_after_reconnect() {
     );
 }
 
-/// SR-12: a stale handle must never return another tap's bytes after a restart.
+/// A stale handle must never return another tap's bytes after a restart.
 ///
 /// Scenario: resolve "temp" on `StoreA` (generation 1), restart with `StoreB`
 /// which has different tap layout, reconnect (generation becomes 2), then
@@ -361,16 +361,16 @@ fn backoff_sequence_fits_within_sla() {
     );
 }
 
-// ── Spec-derived SR-13 SLA bound test ────────────────────────────────────────
+// --- Reconnect SLA bound test ---
 //
-// SR-13: "once the socket is reachable again the host reconnects within 10 s".
+// Once the socket is reachable again the host reconnects within 10 s.
 //
-// The spec SLA is asserted at the unit level against TapClient by advancing
+// The SLA is asserted at the unit level against TapClient by advancing
 // paused time to 9 seconds (within the SLA) and confirming reconnect succeeds.
 // The test verifies that reconnect completes before the 10 s boundary, not just
 // that some fixed time is under 10 s.
 
-/// SR-13: When the server becomes reachable, the client reconnects within the
+/// When the server becomes reachable, the client reconnects within the
 /// 10 s SLA bound.  We advance mock time to 9 s (just inside the SLA) and
 /// assert the connection is established.
 ///
@@ -425,26 +425,26 @@ async fn reconnect_completes_before_sla_boundary() {
     );
 }
 
-/// SR-13: The `RECONNECT_SLA_SECS` constant must be exactly 10 (the spec-stated
-/// bound).  A change to the constant without updating this test is intentional —
-/// this test pins the spec contract.
+/// The `RECONNECT_SLA_SECS` constant must be exactly 10.  A change to the
+/// constant without updating this test is intentional - this test pins the
+/// reconnect bound.
 #[test]
 fn reconnect_sla_constant_is_ten_seconds() {
     assert_eq!(
         RECONNECT_SLA_SECS, 10,
-        "spec SR-13 states the reconnect SLA is 10 s; RECONNECT_SLA_SECS must equal 10"
+        "the reconnect SLA is 10 s; RECONNECT_SLA_SECS must equal 10"
     );
 }
 
-// ── Spec-derived SR-12: stale handle invariant is unconditional ───────────────
+// --- Stale handle invariant is unconditional ---
 //
 // The existing `stale_handle_never_aliases_different_tap` test accepts
 // `ClientRead::Empty` as a valid outcome, which means a stale handle could
-// appear to return Empty data from a new server.  The spec (SR-12) says a stale
-// handle must return Unavailable (D3: "dead virtual handles return unavailable").
+// appear to return Empty data from a new server.  A stale handle must return
+// Unavailable (dead virtual handles are unavailable).
 // This test asserts the unconditional invariant: stale handle → Unavailable.
 
-/// SR-12: After reconnect (generation bump), a handle from the previous
+/// After reconnect (generation bump), a handle from the previous
 /// generation must return Unavailable — not Empty, not Value.
 #[tokio::test]
 async fn stale_handle_returns_unavailable_unconditionally() {
@@ -471,7 +471,7 @@ async fn stale_handle_returns_unavailable_unconditionally() {
     assert_eq!(
         result,
         ClientRead::Unavailable,
-        "SR-12: stale handle (generation 1) after reconnect (generation 2) must return Unavailable, not Empty or Value"
+        "stale handle (generation 1) after reconnect (generation 2) must return Unavailable, not Empty or Value"
     );
 }
 
@@ -1170,7 +1170,7 @@ async fn repeated_reconnects_release_superseded_entries() {
 // ── Outlet operations ─────────────────────────────────────────────────────────
 
 /// Outlet store accepting one outlet `led_cmd` (server handle 9) whose only
-/// decodable payload is `[7]` (OUT-08 stand-in).
+/// decodable payload is `[7]` (stand-in for the typed-decode check).
 struct OutletStoreA;
 
 impl crate::types::OutletStore for OutletStoreA {

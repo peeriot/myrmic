@@ -25,7 +25,7 @@ impl Drop for SocketFile {
 
 /// [`run_signal_server`] without an outlet store: outlet requests answer
 /// `Unsupported`. The entry-point used by generated sensors-only pipelines;
-/// kept under its original name (SR-16).
+/// kept under its original name.
 pub async fn run_tap_server(path: PathBuf, store: Arc<dyn TapStore>) -> io::Result<()> {
     run_signal_server(path, store, None).await
 }
@@ -34,17 +34,17 @@ pub async fn run_tap_server(path: PathBuf, store: Arc<dyn TapStore>) -> io::Resu
 /// stale socket file first, and delegate to [`signal_layer_ipc::serve`] with
 /// the tap store and (when present) the outlet store.
 ///
-/// This is the entry-point used by generated Linux pipeline binaries (SR-16).
+/// This is the entry-point used by generated Linux pipeline binaries.
 ///
 /// The socket file is unlinked once the server is gone, including when the
 /// returned future is dropped, so cancelling the task is the orderly
 /// shutdown. A crash still leaves the file; the next start removes it before
 /// binding.
 ///
-/// Security properties (S2 + S3):
+/// Security properties:
 /// - Stale-socket removal is unconditional (ignores `NotFound`) to avoid the
-///   TOCTOU race in `if exists() { remove_file }` (S3).
-/// - After bind, `chmod(2)` sets the mode to 0o660 immediately (S2).  The
+///   TOCTOU race in `if exists() { remove_file }`.
+/// - After bind, `chmod(2)` sets the mode to 0o660 immediately.  The
 ///   bind→chmod window is minimised by the fact that `signal_layer_ipc::serve`
 ///   does not start accepting connections until after this function returns.
 ///   Note: `fchmod(2)` on a Unix-socket FD does not update the filesystem inode
@@ -54,7 +54,7 @@ pub async fn run_signal_server(
     store: Arc<dyn TapStore>,
     outlets: Option<Arc<dyn OutletStore>>,
 ) -> io::Result<()> {
-    // S3: remove unconditionally, ignoring NotFound — avoids the TOCTOU race
+    // Remove unconditionally, ignoring NotFound - avoids the TOCTOU race
     // between `path.exists()` and `remove_file(&path)`.
     match std::fs::remove_file(&path) {
         Ok(()) => {}
@@ -65,7 +65,7 @@ pub async fn run_signal_server(
     let listener = tokio::net::UnixListener::bind(&path)?;
     let socket_file = SocketFile { path };
 
-    // S2: set socket permissions to 0o660 immediately after bind.
+    // Set socket permissions to 0o660 immediately after bind.
     let path_cstr = std::ffi::CString::new(
         socket_file
             .path

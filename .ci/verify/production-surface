@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Verifies that the production firmware exposes no cell-callable watchdog
-# control surface (REQ-FEAT-2026-HWD-SEC-002, production-profile exclusion).
+# control surface.
 #
 # A guest cell resolves host functions by name: WAMR registers each import
 # module under a C string literal, so a module whose name is not in the binary

@@ -11,7 +11,7 @@ use config::Config;
 use zenoh::sample::Locality;
 use zenoh::{Result as ZResult, Session};
 
-mod config;
+pub mod config;
 
 pub struct Plugin;
 

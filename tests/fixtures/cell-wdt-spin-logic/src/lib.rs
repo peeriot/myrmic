@@ -1,6 +1,6 @@
 //! Non-yielding production cell (HIL tests only).
 //!
-//! Fixture for `REQ-FEAT-2026-HWD-SEC-002`: a production-profile cell running a
+//! Fixture for the production profile: a cell running a
 //! computation that never yields must not be able to stop the liveness
 //! supervisor feeding the watchdog.
 //!

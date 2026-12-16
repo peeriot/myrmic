@@ -1,7 +1,7 @@
 //! Watchdog self-test host function (`wdt-selftest` feature, never shipped).
 //!
 //! Lets a HIL test deliberately trigger a liveness stall so the on-die
-//! watchdog can be exercised end-to-end (SDS-FEAT-2026-HWD-001). A guest cell
+//! watchdog can be exercised end-to-end. A guest cell
 //! calls [`wdt_selftest_wedge`] with a mode; the firmware's prio-1 stats task
 //! polls [`wedge_mode`] and acts on it. The host function only records the
 //! request — it runs on the WAMR (prio-0) thread, which cannot starve the

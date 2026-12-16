@@ -1,4 +1,4 @@
-//! Tokio scaffold — Linux tokio equivalents for each runtime hook (D5 table).
+//! Tokio scaffold - Linux tokio equivalents for each runtime hook.
 //!
 //! `LinuxChipBackend` overrides each runtime hook with a one-line delegation
 //! into these functions.
@@ -43,7 +43,7 @@ pub fn emit_interval(ms: u64) -> TokenStream {
 // ── emit_now_millis ──────────────────────────────────────────────────────────
 
 /// `signal_layer_linux_rt::time::now_millis()` expression — the fenced time
-/// seam (SR-15, D6).
+/// seam.
 pub fn emit_now_millis() -> TokenStream {
     quote! { signal_layer_linux_rt::time::now_millis() }
 }
@@ -127,8 +127,8 @@ pub fn emit_bus_init(
 
 // ── emit_outlet_handoff ──────────────────────────────────────────────────────
 
-/// Linux v1: outlet-bearing pipelines are rejected (SR-19), so this is a
-/// no-op stub.
+/// Default tokio-scaffold outlet handoff: emits nothing. Chip backends that
+/// support outlets override `ChipBackend::emit_outlet_handoff`.
 pub fn emit_outlet_handoff() -> TokenStream {
     quote! {}
 }

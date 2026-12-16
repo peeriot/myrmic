@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::wasm::{
     cell::state::CellState,
-    host_functions::{as_slice, as_slice_mut},
+    host_functions::{as_slice, as_slice_mut, tri},
 };
 use cell_protocol::{BlobHash, Gen, Sri};
 use myrmic_common::cells::{
@@ -63,7 +63,7 @@ pub(crate) async fn spawn_cell(
     out_sri_ptr: u32,
 ) -> i32 {
     let request = {
-        let bytes = as_slice(&mut caller, buffer_ptr as usize, length as usize);
+        let bytes = tri!(as_slice(&mut caller, buffer_ptr as usize, length as usize));
         match postcard::from_bytes::<SpawnRequest>(bytes) {
             Ok(r) => r,
             Err(err) => {
@@ -72,6 +72,12 @@ pub(crate) async fn spawn_cell(
             }
         }
     };
+
+    // Refuse a bad out-pointer before the child is deployed, so the refusal
+    // leaves no orphan behind.
+    if let Err(code) = as_slice_mut(&mut caller, out_sri_ptr as usize, 16) {
+        return code;
+    }
 
     let session = caller.data().session().clone();
     // The spawn tree is the name tree: the child's SRI is derived from the
@@ -140,7 +146,7 @@ pub(crate) async fn spawn_cell(
     }
 
     // Hand the derived child SRI back to the caller (16 raw UUID bytes).
-    let out = as_slice_mut(&mut caller, out_sri_ptr as usize, 16);
+    let out = tri!(as_slice_mut(&mut caller, out_sri_ptr as usize, 16));
     out.copy_from_slice(&child.to_bytes());
 
     SUCCESS
@@ -280,7 +286,7 @@ pub(crate) async fn terminate_cell(
     length: u32,
 ) -> i32 {
     let sri = {
-        let bytes = as_slice(&mut caller, buffer_ptr as usize, length as usize);
+        let bytes = tri!(as_slice(&mut caller, buffer_ptr as usize, length as usize));
         let target = match std::str::from_utf8(bytes) {
             Ok(s) => s,
             Err(err) => {
@@ -375,7 +381,7 @@ fn with_generations(instances: &[cell_protocol::CellInstance], sris: Vec<Sri>) -
 
 /// Reaps a set of cells: orchestrator-mediated undeploy, then instance-row
 /// erase, each tolerant of already-gone state. Descendants the walk cannot
-/// reach die via fencing (spec §3).
+/// reach die via fencing.
 async fn reap_cells(session: &zenoh::Session, cells: Vec<(Sri, Gen)>) {
     for (sri, gen_id) in cells {
         if let Err(err) = undeploy_cell(session, sri, DEPLOY_TIMEOUT).await {
@@ -387,7 +393,7 @@ async fn reap_cells(session: &zenoh::Session, cells: Vec<(Sri, Gen)>) {
     }
 }
 
-/// `stop_self(code)`: kills the calling cell and its whole subtree (spec §6).
+/// `stop_self(code)`: kills the calling cell and its whole subtree.
 /// The parent is notified with the cell's stated reason; descendants die
 /// silently (their deaths cross no supervision boundary). The kills run on a
 /// host-side task that survives the calling cell, self last — the guest is

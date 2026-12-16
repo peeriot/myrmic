@@ -1,4 +1,4 @@
-;; tap-probe-cell — WAMR-ABI fixture for ABI conformance tests (SR-10b)
+;; tap-probe-cell - WAMR-ABI fixture for ABI conformance tests
 ;;
 ;; This WAT module imports the six tap host functions from the "tap" module
 ;; namespace with the WAMR-identical signatures (all params/returns are i32).

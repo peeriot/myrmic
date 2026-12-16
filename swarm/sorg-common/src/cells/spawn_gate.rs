@@ -1,4 +1,4 @@
-//! The supersede rule at the spawn duplicate gates (spec §4), plus the pure
+//! The supersede rule at the spawn duplicate gates, plus the pure
 //! tree walks used by cascade and terminate scoping.
 
 use std::collections::HashMap;
@@ -34,7 +34,7 @@ pub enum GateDecision {
     Supersede,
 }
 
-/// Spec §4. `caller_gen` is the spawning parent's incarnation; external
+/// The supersede rule. `caller_gen` is the spawning parent's incarnation; external
 /// deploys have none and never supersede a live instance.
 pub fn evaluate_spawn_gate(
     existing: Option<&ExistingInstance>,
@@ -69,7 +69,7 @@ pub fn evaluate_spawn_gate(
 }
 
 /// True when `target` is `ancestor` itself or lies below it in the spawn
-/// tree. Detached edges do NOT break authority (spec §8). Capped walk for
+/// tree. Detached edges do NOT break authority. Capped walk for
 /// cycle safety on corrupt registries.
 pub fn is_self_or_descendant(
     instances: &HashMap<Sri, CellInstance>,

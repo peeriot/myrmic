@@ -36,7 +36,7 @@ mod c_functions {
         /// - negative error code on failure (see `TerminateError::try_from`)
         pub(super) fn terminate_cell_host(buffer: *const u8, length: c_int) -> c_int;
 
-        /// Stops the calling cell and its whole subtree (spec §6). The
+        /// Stops the calling cell and its whole subtree. The
         /// parent receives `cell_lost { stopped(code) }`; `code` is passed
         /// only when `code_present` is nonzero.
         ///

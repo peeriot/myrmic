@@ -298,6 +298,19 @@ pub(super) fn kind_to_assign_expr(kind: &SegmentKind, value: TokenStream) -> Tok
     }
 }
 
+/// Builds the struct field initializer for a builder argument of the same name.
+/// `str` and `[u8]` use the shorthand: `name: name` would trip
+/// `clippy::redundant_field_names` in the user's crate, as the tokens carry the user's span.
+pub(super) fn kind_to_field_init(kind: &SegmentKind, name: &syn::Ident) -> TokenStream {
+    match kind {
+        SegmentKind::Str | SegmentKind::Bytes => quote::quote_spanned!(name.span()=> #name),
+        SegmentKind::Type { .. } => {
+            let assign_expr = kind_to_assign_expr(kind, quote::quote!(#name));
+            quote::quote_spanned!(name.span()=> #name: #assign_expr)
+        }
+    }
+}
+
 /// Computes the terminal builder type token for an alias key.
 /// Alias helper methods use this so accepted argument types match generated key lifetimes.
 pub(super) fn alias_terminal_ty(model: &KeyModel) -> TokenStream {

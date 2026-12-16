@@ -77,7 +77,9 @@ async fn exports_sample_span_to_otlp_collector() {
         return;
     };
 
-    let runtime = test_runtime::TestRuntime::spawn("info", Some(collector_addr), None, "60s").await;
+    let mut config = test_runtime::node_config();
+    config.telemetry.traces.otel_endpoint = Some(format!("http://{collector_addr}"));
+    let runtime = test_runtime::TestRuntime::spawn(config).await;
 
     let guard = runtime
         .spawned
@@ -90,7 +92,7 @@ async fn exports_sample_span_to_otlp_collector() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    guard.shutdown();
+    guard.shutdown().expect("failed to shut the telemetry down");
 
     let request = tokio::time::timeout(Duration::from_secs(5), requests.recv())
         .await
