@@ -288,7 +288,10 @@ pub fn start(board: Board, spawner: Spawner) {
     }
 
     // The WASM host runs unless the firmware claimed the cell slot itself.
-    let wasm_host = parts.wasm_host.filter(|_| !cell::slot_is_claimed());
+    let wasm_host = parts
+        .wasm_host
+        .filter(|_| !cell::slot_is_claimed())
+        .and_then(|(flash, mmu)| Some((sized_flash(flash)?, mmu)));
 
     if wasm_host.is_some() {
         // The request handler bridges the WAMR thread to the db, zenoh, GPIO
@@ -326,11 +329,7 @@ pub fn start(board: Board, spawner: Spawner) {
             wasm_runtime::start_runtime_thread(config.wasm_priority, config.wasm_stack);
         spawner.spawn(wasm::cell_task(cell_message_queue).unwrap());
 
-        let storage = WasmStorage::new(
-            mmu,
-            esp_common::esp_storage::FlashStorage::new(flash),
-            parts.partition_layout,
-        );
+        let storage = WasmStorage::new(mmu, flash, parts.partition_layout);
         spawner
             .spawn(wasm::runtime_handler(storage, WASM_TRANSFER.receiver(), module_queue).unwrap());
 
@@ -342,6 +341,21 @@ pub fn start(board: Board, spawner: Spawner) {
     } else {
         log::info!("[esp-firmware] no WASM host: nothing can be deployed here");
     }
+}
+
+/// The flash storage the WASM host keeps its cells in, or `None` if its size
+/// could not be detected: every access to a zero-sized storage fails.
+fn sized_flash(
+    flash: esp_hal::peripherals::FLASH<'static>,
+) -> Option<esp_common::esp_storage::FlashStorage<'static>> {
+    let storage = esp_common::esp_storage::FlashStorage::new(flash);
+    if storage.capacity() == 0 {
+        log::error!(
+            "[esp-firmware] flash size detection failed (capacity 0): WASM host not started"
+        );
+        return None;
+    }
+    Some(storage)
 }
 
 /// Task wrapper for the watchdog feeder. Tasks live here rather than in
