@@ -197,8 +197,9 @@ pub enum Command {
     Cells(cells::Cells),
     /// Manage local myrmic runtimes.
     ///
-    /// Subcommands list, start, and stop runtime instances.
-    /// With no subcommand, lists known runtimes.
+    /// Subcommands list, start, stop, and inspect runtime instances, and print
+    /// their logs. With no subcommand, lists known runtimes; given only a
+    /// runtime name, prints that runtime's info.
     #[clap(alias = "runtime", alias = "rt")]
     Runtimes(runtimes::Runtimes),
     /// Show the nodes on the myrmic network.
@@ -211,7 +212,8 @@ pub enum Command {
 
     /// Query telemetry data.
     ///
-    /// Subcommands logs, and traces.
+    /// Subcommands print logs, traces, and metrics, change the log filter, set
+    /// or clear the database retention, and stream live debug output.
     #[cfg(feature = "telemetry")]
     Telemetry(telemetry::Telemetry),
 
