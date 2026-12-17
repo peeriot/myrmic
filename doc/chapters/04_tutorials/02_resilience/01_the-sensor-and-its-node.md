@@ -91,21 +91,14 @@ One reading a second, the mock weather slowly drying the soil.
 
 ## Step 3 - Kill the Node, Bring It Back
 
-Now pull the plug on the Raspberry Pi. Find `node1`'s process id and kill it the way a power cut would, with no chance to shut down cleanly:
+Now pull the plug on the Raspberry Pi. Kill `node1` the way a power cut would, with no chance to shut down cleanly:
 
 ```bash
-myrmic runtimes list
+myrmic runtimes delete node1 --signal kill
 ```
 
 ```text
-INFO  3 local runtime(s)
-node1	running	pid=99396
-node2	running	pid=99413
-node3	running	pid=99430
-```
-
-```bash
-kill -9 99396
+INFO  sent SIGKILL to runtime "node1" (pid <pid>)
 ```
 
 Terminal 2 falls silent at once. The sensor ran on `node1` and `node1` is gone; there is nothing left to publish.

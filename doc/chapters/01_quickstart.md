@@ -21,9 +21,9 @@ Myrmic Runtime runs on Linux-based systems and a growing set of embedded targets
 
 ## Installation (Linux)
 
-To work with Myrmic, you only need to install the Myrmic CLI. The Myrmic SDK is a Rust dependency you add to your cell code. The Myrmic Runtime is managed by the CLI - no separate installation needed.
+To run Myrmic you only need the Myrmic CLI: it manages the runtime, and the SDK is a Rust dependency of your cells.
 
-See [Installation](./01_quickstart/01_installation.md) for the system packages you need, installing from a release package on x86_64 and arm64, building from source, and what Myrmic writes to your machine.
+[Installation](./01_quickstart/01_installation.md) explains what to install first, including Rust and a C compiler, which you need to build cells as this quickstart does, and how to install the CLI from a release package (x86_64, arm64) or from source.
 
 For embedded targets - building and flashing firmware for ESP32 boards - see [Installation (Embedded)](./01_quickstart/02_installation-embedded.md).
 

@@ -1,6 +1,6 @@
 # Installation
 
-This page installs the **Myrmic CLI** on Linux. The CLI is the only thing you install by hand:
+This page installs Myrmic on Linux: the **Myrmic CLI**, and on the computers where you build applications, Rust and a C compiler. Nothing else:
 
 - The **Myrmic Runtime** is managed by the CLI - `myrmic runtimes start` brings one up, there is nothing separate to install.
 - The **Myrmic SDK** is a Rust dependency of your cell crate - `myrmic new` puts it into the generated `Cargo.toml`.
@@ -11,9 +11,24 @@ On x86_64 and arm64 (64-bit, including a Raspberry Pi on a 64-bit OS) the releas
 
 On a fresh Debian or Ubuntu image, run `sudo apt update` once before the first `apt install` on this page. The commands on this page use `curl`. Most images ship it already - check with `curl -V`. If yours does not: `sudo apt install curl` on Debian and Ubuntu, `sudo dnf install curl` on RHEL, AlmaLinux and Fedora.
 
-### On more than one machine: synchronized clocks
+### On more than one machine: firewalls and clocks
 
-If you install Myrmic on several machines that will form one swarm, their clocks must agree within a second or two. Runtimes timestamp their messages, and clocks that drift apart by around a minute cause real trouble: a node can briefly lose its running cells, and data can be written with future dates. A single machine needs nothing here.
+If you install Myrmic on several machines that will form one swarm, check their firewalls and their clocks. A single machine needs nothing here.
+
+#### Firewalls
+
+Runtimes find each other by multicast over UDP and then connect over TCP, on port 7447 by default. With no firewall, or one that lets the local network through, this works as is. Behind a firewall, allow UDP from the local network and TCP port 7447. On Ubuntu, with ufw and a local network of `192.168.0.0/24`:
+
+```bash
+sudo ufw allow from 192.168.0.0/24 proto udp
+sudo ufw allow 7447/tcp
+```
+
+If you change the port with `myrmic runtimes start --listen tcp/[::]:<port>`, open that port instead, and use the same one on every machine. See [Where a runtime listens](../05_guides/09_operating-a-swarm.md#where-a-runtime-listens).
+
+#### Clocks
+
+The clocks of the machines must agree within a second or two. Runtimes timestamp their messages, and clocks that drift apart by around a minute cause real trouble: a node can briefly lose its running cells, and data can be written with future dates.
 
 With internet access this is usually already done for you: most Linux distributions synchronize the clock over NTP by default. Check with `timedatectl` - it should report `System clock synchronized: yes`.
 
@@ -41,8 +56,6 @@ Building the CLI itself from source needs the same two, plus the packages in the
 
   The pinned version is not a technical floor; it is the release tested for the current Myrmic release, and it moves forward with each release.
 
-  Building the CLI from source works the same way: the repository has its own `rust-toolchain.toml`, so the first `cargo` command in it downloads the pinned toolchain, with the `rustfmt`, `clippy` and `llvm-tools-preview` components and the standard libraries for x86_64, aarch64 and `wasm32v1-none`. Expect it to take about 1.8 GB of disk under `~/.rustup`.
-
   To install these ahead of that first build - on an offline machine, or just to keep the build output quiet - the steps are optional:
 
   ```sh
@@ -57,6 +70,16 @@ Building the CLI itself from source needs the same two, plus the packages in the
   | Debian, Ubuntu | `sudo apt install build-essential` |
   | RHEL, AlmaLinux, Fedora | `sudo dnf install gcc` |
 
+#### Without internet access
+
+A build machine needs the internet once: the first `myrmic build` installs the pinned toolchain and puts the cell's dependencies in cargo's cache. After that, cells build offline. If a new cell's build still tries to reach crates.io, tell cargo to use its cache:
+
+```bash
+CARGO_NET_OFFLINE=true myrmic build <cell>
+```
+
+With a CLI built from source, also create cells with `--sdk <path to your clone>`, or set `PEERIOT_MYRMIC_SDK` to it; otherwise each new cell fetches the SDK from GitHub.
+
 ### On the computers where you build Myrmic from source
 
 To build the CLI from source, install Rust and the C toolchain [above](#on-the-computers-where-you-build-applications), and also:
@@ -69,6 +92,8 @@ To build the CLI from source, install Rust and the C toolchain [above](#on-the-c
 `git` clones the repository, and the build shells out to it for the source revision it stamps into the binary. `cmake` is used by a C dependency of the CLI binary.
 
 Both package lists above are derived from Myrmic's dependency tree and from installs observed on a handful of images. They are not a minimal set - if your machine already has a working C compiler, `cmake` and `git`, however they got there, that works too.
+
+The repository has its own `rust-toolchain.toml`, so the first `cargo` command in it downloads the pinned toolchain, with the `rustfmt`, `clippy` and `llvm-tools-preview` components and the standard libraries for x86_64, aarch64 and `wasm32v1-none`. Expect it to take about 1.8 GB of disk under `~/.rustup`.
 
 ### Build resources
 
@@ -226,7 +251,7 @@ myrmic --version
 | `~/.local/share/myrmic/` | runtime identities in `runtimes/<name>.yaml`, and one directory per runtime holding its database (`<id>/db`) and its rotating logs (`<id>/logs/runtime.<date>.log`, rotated daily, 7 kept) |
 | `$XDG_RUNTIME_DIR/myrmic/` | the PID file of each running runtime |
 
-Those are the persistent locations at their defaults. A runtime can be given a database directory and a log directory of its own, and `myrmic runtimes start --tmp` keeps the database in memory instead. `$XDG_DATA_HOME` overrides the data directory when it is set. When `$XDG_RUNTIME_DIR` is not set - which is common for a process started by systemd - or names a directory that does not exist - which WSL2 and containers do - PID files go to `$TMPDIR/myrmic-<user>/`, which is `/tmp/myrmic-<user>/` unless `$TMPDIR` says otherwise. `<user>` is `$USER`, or `$LOGNAME` if that is unset - and if neither is set, the directory is just `myrmic`.
+Those are the persistent locations at their defaults. A runtime can be given a database directory and a log directory of its own, and `myrmic runtimes start --tmp` keeps the database in a temporary directory under `$TMPDIR` instead (`/tmp` unless `$TMPDIR` says otherwise), deleted when the runtime stops. That directory is on disk unless `/tmp` is a RAM disk; for a database in RAM, start the runtime with `TMPDIR=/dev/shm`. `$XDG_DATA_HOME` overrides the data directory when it is set. When `$XDG_RUNTIME_DIR` is not set - which is common for a process started by systemd - or names a directory that does not exist - which WSL2 and containers do - PID files go to `$TMPDIR/myrmic-<user>/`, which is `/tmp/myrmic-<user>/` unless `$TMPDIR` says otherwise. `<user>` is `$USER`, or `$LOGNAME` if that is unset - and if neither is set, the directory is just `myrmic`.
 
 Builds and deploys also unpack scratch directories under `$TMPDIR` (`myrmic-nest-<uuid>/`, `myrmic-spawn-<uuid>/`), and a runtime using the signal layer opens a socket at `/run/peeriot/signal-layer.sock` or `$XDG_RUNTIME_DIR/peeriot-signal-layer.sock`.
 
