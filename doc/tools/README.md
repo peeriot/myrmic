@@ -92,6 +92,31 @@ MYRMIC_CLI_JSON=target/docs-tools/myrmic-cli.json MYRMIC_CLI_REV=$(git rev-parse
 Their tests: `bash doc/tools/tests/stale-mentions-cases.sh` and
 `bash doc/tools/tests/check-doc-names-cases.sh`.
 
+## Working through documentation issues: `docs-epic.py`
+
+Runs the docs-in-step skill's issue mode on each open issue of an epic, one local branch per
+issue. Issue mode reads the issue and its comments, classifies it (a doc fix, waiting on code, a
+suspected bug, already fixed, and so on), checks every claim against the code, fixes the pages,
+and writes a report with its evidence and open questions.
+
+```bash
+python3 doc/tools/docs-epic.py list <owner>/<repo>#<epic>             # what would run; changes nothing
+python3 doc/tools/docs-epic.py run <owner>/<repo>#<epic> --dry-run    # write the inputs, run nothing
+python3 doc/tools/docs-epic.py run peeriot/myrmic#<issue>             # one issue
+python3 doc/tools/docs-epic.py summary target/docs-epic/<run>         # the table of a run
+```
+
+Only issues in this checkout's own repository run; add others with `--repo <name>`. It only
+reads from GitHub and never pushes. A change is committed on its local branch
+(`docs-issue/<repo>-<number>`) only when it touches `doc/` alone, contains no private reference
+(issue numbers, private repository names, internal ticket or requirement identifiers, the
+assignee's name), and passes `docs-check`. Issues assigned to someone run too and are flagged, so
+the branch can be offered to the assignee. Branches start from `HEAD` by default, which must
+contain issue mode. With `--myrmic-bin <CLI built at the base>`, issue mode may observe cheap claims
+with throwaway runtimes that listen on `127.0.0.1` only
+(`.claude/skills/docs-in-step/scripts/observe.sh`). Runs spend API credit; the summary shows the
+cost per issue. Rename a branch before you push it: its name carries the issue number.
+
 ## Measuring the doc pipeline: `docs-eval/`
 
 Replays past pull requests with their docs removed, lets the docs-in-step skill write them again,
