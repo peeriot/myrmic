@@ -78,7 +78,9 @@ fn lock_status(file: &File) -> std::io::Result<PidStatus> {
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(if libc::c_int::from(lock.l_type) == libc::F_UNLCK {
+    // `F_UNLCK` is a `c_int` on Linux but a `c_short` on macOS.
+    let unlocked = libc::c_int::from(libc::F_UNLCK);
+    Ok(if libc::c_int::from(lock.l_type) == unlocked {
         PidStatus::Stale
     } else if lock.l_pid > 0 {
         PidStatus::Running(lock.l_pid)
