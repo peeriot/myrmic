@@ -23,8 +23,8 @@ You review; you do not edit. Your output is a list of findings, each with a conc
   previous version of the page.
 - **The profile** in `references/baseline.md`: how long human-written sentences, option entries,
   list items, and pages are, by group of pages.
-- **The house style and lexicon** of the docs-in-step skill:
-  `.claude/skills/docs-in-step/references/style.md` and `lexicon.md`.
+- **The Writing style guide**, `doc/chapters/14_contribution/01_writing-style-guide.md`, for spelling, terms, and punctuation, and
+  the CLI page layout in `.claude/skills/docs-in-step/references/style.md` and `lexicon.md`.
 
 Do not re-check technical accuracy in depth; the writer checked the code. Do flag a claim a reader
 could not act on, or one that reads as a guess.

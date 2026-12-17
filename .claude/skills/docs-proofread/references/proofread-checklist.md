@@ -152,12 +152,14 @@ and link to the page that has the precision.
 
 ## 6. The page's own voice
 
-The new text should be indistinguishable from the human-written text around it. Check against the
-baseline version of the page (`references/baseline.md`) and the house style in
+The new text should read like the human-written text around it. Check against the baseline
+version of the page (`references/baseline.md`), the Writing style guide
+(`doc/chapters/14_contribution/01_writing-style-guide.md`), and the page layout in
 `.claude/skills/docs-in-step/references/style.md`:
 
 - Option entries: the same shape and length as the page's other entries.
-- The same terms, spelling, and capitalisation as the page (`lexicon.md`).
+- The guide's terms, spelling, and capitalisation (section 13 and section 5), even where older
+  text on the page differs. Do not flag the older text; it is converted in a change of its own.
 - The same sentence rhythm: CLI pages are short and plain (a median sentence of 8 words, nine in
   ten under 20); guides and tutorials run longer.
 - No new section headings, notes, or warnings for something one sentence covers.
@@ -172,6 +174,6 @@ or a Description paragraph that repeats the Options section.
 
 - Filler and hype: simply, easily, just (as "merely"), obviously, please, note that, in order to,
   basically, very, seamless, robust, leverage.
-- No em or en dashes in new text (the CLI pages use a spaced hyphen).
+- No em or en dashes or arrows in new text (the CLI pages use a spaced hyphen as a separator).
 - Each new sentence under the page group's 90th percentile, unless it lists values the reader
   needs.

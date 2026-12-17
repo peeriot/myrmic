@@ -21,6 +21,13 @@ Vale and typos are optional locally; the script says when it skipped them. Insta
 pinned in `.github/workflows/docs.yml`. Vale's rules are in `.vale/styles/Myrmic/`, the typos
 configuration in `_typos.toml`.
 
+Vale's rules check the parts of the [Writing style guide](../chapters/14_contribution/01_writing-style-guide.md)
+a script can check; its section 19 lists which rule checks what. Only `Myrmic.Inclusive` is an
+error. The others (spelling, dashes, arrows, hype, filler, working notes, lexicon forms) are
+warnings: they are printed for the author and the reviewer and do not fail the check. A passage
+that has to quote a word the rules flag, such as the guide's own lists, is wrapped in
+`<!-- vale off -->` and `<!-- vale on -->`.
+
 ## Draft documentation locally
 
 In an existing Codex or Claude Code session, ask the agent to read
