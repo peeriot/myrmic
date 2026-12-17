@@ -162,17 +162,9 @@ This loop repeats until the pull request is approved and merged.
 
 ## Documentation Contributions
 
-Documentation is a great entry point. Docs sources live under [`doc/chapters/`](doc/chapters/) and are published as the handbook at [book.myrmic.dev](https://book.myrmic.dev). When writing docs, follow the project style:
+Documentation is a great entry point. Docs sources live under [`doc/chapters/`](doc/chapters/) and are published as the handbook at [book.myrmic.dev](https://book.myrmic.dev). Write them, and everything else in this repository, to the [Writing style guide](doc/chapters/14_contribution/01_writing-style-guide.md).
 
-- Prefer clarity over completeness, and one clear way over many options.
-- Use direct, simple language, active voice, and present tense.
-- Address the reader as "you" and avoid hype or marketing language.
-- Use canonical terms consistently (see the [Glossary](doc/chapters/12_glossary.md)).
-- Use headings and short paragraphs; prefer lists for steps and avoid deeply nested lists.
-- Use `TBD` when something is unknown rather than guessing.
-- Make sure any code examples are formatted and actually work.
-
-A pull request that changes user-visible behavior updates the pages that describe it in the same pull request, or says why not with a `Docs: none (<reason>)` line in its description. Run `doc/tools/docs-check` before you submit; the [Contributing](doc/chapters/14_contribution.md#keeping-the-docs-in-step-with-the-code) chapter explains the checks and the docs agent.
+A pull request that changes user-visible behaviour updates the pages that describe it in the same pull request, or says why not with a `Docs: none (<reason>)` line in its description. Run `doc/tools/docs-check` before you submit; the [Contributing](doc/chapters/14_contribution.md#keeping-the-docs-in-step-with-the-code) chapter explains the checks and the docs agent.
 
 ## License of Contributions
 

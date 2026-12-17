@@ -20,7 +20,7 @@ Once you submit your contribution, the Myrmic maintainers will review the change
 
 If you have questions or need help, leave a comment on your PR.
 
-## Keeping the Docs in Step with the Code
+## Keeping the docs in step with the code
 A pull request that changes what a user can see or do also updates the pages that describe it, including removing what no longer exists.
 
 Each reference page lists the source files it documents in a `covers:` block at the top of the file. When your pull request changes one of those files, the **Docs** check fails until every page that covers it changes too. If a page needs no change, say why in the pull request description, one line per page:
@@ -32,34 +32,15 @@ Docs: no change doc/chapters/10_reference/02_myrmic-cli/04_runtimes/01_start.md 
 If the whole change has no user-visible effect, one line covers it:
 
 ```text
-Docs: none (internal refactor of the retry helper, no behavior change)
+Docs: none (internal refactor of the retry helper, no behaviour change)
 ```
 
 Before you submit, run `doc/tools/docs-check` on your branch. With Claude Code, ask it to use the `docs-in-step` skill: it finds the affected pages, drafts the changes, and has them proofread.
 
-When you mark a pull request ready for review and docs are missing, a docs agent comments once with proposed changes as a patch. Apply what you agree with; comment `/docs` to run it again. A reviewer still checks every doc change.
+A maintainer can also ask a docs agent to draft the missing changes by commenting `/docs` on the pull request. The agent posts its proposal once, as a comment with a patch, and never pushes to your branch. Apply what you agree with. A reviewer still checks every doc change. The agent does not run on its own unless the maintainers switch that on, and it does not run on pull requests from forks.
 
-## Style Guide
-This section summarizes the writing guidelines used across the Myrmic docs for contributors who are new to technical writing.
-
-- Clarity over completeness and one clear way instead of many options.
-- Write in direct, simple language, active voice, and present tense.
-- Address the reader as "you" and avoid hype or marketing language.
-- Use canonical terms consistently and avoid new synonyms.
-- Use headings and short paragraphs; prefer lists for steps.
-- Avoid nested lists; use separate headings instead.
-- Use `TBD` when something is unknown rather than guessing.
-- Any runnable steps require a technical review.
-
-## Voice
-Use a consistent voice across the docs.
-
-- Write clear, concise sentences and avoid tangents.
-- Prefer simple words over complex ones.
-- Use active voice and present tense.
-- Be explicit when a subject is unclear; repeat it instead of using vague "this".
-- Use second person (you/your) and gender-neutral language.
-- Avoid hype or marketing language.
+## Writing style
+Everything written for Myrmic follows the [Writing style guide](14_contribution/01_writing-style-guide.md): the book, CLI and API documentation, messages the software prints, commit messages, and pull requests. It covers voice, spelling (British English), terms, page structure, and what never appears in public text. The checks that `doc/tools/docs-check` runs are listed in its section 19.
 
 ## Getting Help
 - Ask in [Discord](https://discord.gg/zExh79pWgj) or open a [GitHub Discussion](https://github.com/peeriot/myrmic/discussions).
