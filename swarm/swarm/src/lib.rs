@@ -12,7 +12,7 @@ use cell_protocol::node_tags::LiveTags;
 use swarm_api::DropNotifier;
 
 use crate::config::PluginConfigs;
-pub use config::{SwarmConfig, apply_runtime_defaults};
+pub use config::{DEFAULT_PORT, SwarmConfig, apply_runtime_defaults};
 #[cfg(feature = "plugin-db")]
 pub use plugins::db::config::Config as DbConfig;
 #[cfg(feature = "plugin-orchestration")]
