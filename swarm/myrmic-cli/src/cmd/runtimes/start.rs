@@ -1,4 +1,5 @@
 use std::io::{Read as _, Write as _};
+use std::net::{Ipv6Addr, TcpListener};
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -46,8 +47,11 @@ pub struct Start {
     #[clap(long = "tag", short = 't')]
     pub tags: Vec<String>,
 
-    /// Endpoint to listen on, e.g. `tcp/0.0.0.0:7447`. Repeatable; merged with
+    /// Endpoint to listen on, e.g. `tcp/0.0.0.0:7448`. Repeatable; merged with
     /// `zenoh.listen.endpoints` from the configuration file.
+    ///
+    /// Without any, the runtime listens on TCP port 7447, or on a random port
+    /// if that one is in use.
     #[clap(long, value_name = "ENDPOINT")]
     pub listen: Vec<String>,
 
@@ -123,6 +127,18 @@ pub fn handle(ctx: Ctx, cmd: Start) -> anyhow::Result<()> {
     // Only the group: a runtime merges its endpoints into the file's instead of
     // switching scouting off.
     apply_swarm_locator(&mut config.zenoh, &[], ctx.multicast_group)?;
+    if !listen.is_empty() {
+        replace_default_listener(&mut config.zenoh, &[])?;
+    } else if port_in_use(swarm::DEFAULT_PORT)
+        && replace_default_listener(&mut config.zenoh, &["tcp/[::]:0"])?
+    {
+        crate::warn!(
+            ctx,
+            "port {} is in use, by another runtime on this machine perhaps; runtime {name:?} \
+             listens on a random port instead (choose one with --listen)",
+            swarm::DEFAULT_PORT
+        );
+    }
     apply_endpoints(&mut config.zenoh, &ctx.connect, &listen)?;
 
     {
@@ -558,6 +574,38 @@ fn read_config(path: Option<PathBuf>) -> anyhow::Result<SwarmConfig> {
     })
 }
 
+/// Whether something on this machine listens on the TCP `port` already. Any
+/// other reason why it can't be bound is left for zenoh to report.
+fn port_in_use(port: u16) -> bool {
+    TcpListener::bind((Ipv6Addr::UNSPECIFIED, port))
+        .is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+}
+
+/// Replaces the listen endpoint [`swarm::apply_runtime_defaults`] filled in with
+/// `endpoints`. Returns whether it did: endpoints the file chose stay.
+fn replace_default_listener(zenoh: &mut zenoh::Config, endpoints: &[&str]) -> anyhow::Result<bool> {
+    let read = |key: &str| -> anyhow::Result<serde_json::Value> {
+        let json = zenoh
+            .get_json(key)
+            .map_err(|err| anyhow::anyhow!("unable to read zenoh {key}: {err}"))?;
+        serde_json::from_str(&json).with_context(|| format!("unable to parse zenoh {key}"))
+    };
+
+    // The default sits in the router's own list; a plain list is the file's.
+    let mut current = read("listen/endpoints")?;
+    let default = serde_json::json!([format!("tcp/[::]:{}", swarm::DEFAULT_PORT)]);
+    if read("mode")? != "router" || current.get("router") != Some(&default) {
+        return Ok(false);
+    }
+
+    current["router"] = serde_json::json!(endpoints);
+    zenoh
+        .insert_json5("listen/endpoints", &current.to_string())
+        .map_err(|err| anyhow::anyhow!("unable to set zenoh listen/endpoints: {err}"))?;
+
+    Ok(true)
+}
+
 /// Merges the `--connect` and `--listen` endpoints into the zenoh config the
 /// way `--tag` merges tags: appended to the file's, a repeat is a no-op.
 fn apply_endpoints(
@@ -814,21 +862,60 @@ mod tests {
         );
     }
 
+    /// The flag names a port of its own, so the default one must not stay open
+    /// next to it - nor collide with it when both are the same.
     #[test]
-    fn a_listen_flag_joins_the_default_listeners_of_the_runtime_mode() {
+    fn a_listen_flag_replaces_the_default_listener() {
         let mut config = zenoh::Config::default();
         swarm::apply_runtime_defaults(&mut config).expect("defaults apply");
-        let before = endpoints(&config, "listen/endpoints");
+
+        assert!(replace_default_listener(&mut config, &[]).expect("replaces"));
         apply_endpoints(&mut config, &[], &strings(&["tcp/0.0.0.0:7447"])).expect("merges");
-        let after = endpoints(&config, "listen/endpoints");
-        // zenoh's default listen list is per mode; the flag joins the router list.
-        let mut expected = before["router"]
-            .as_array()
-            .expect("router defaults")
-            .clone();
-        expected.push(serde_json::json!("tcp/0.0.0.0:7447"));
-        assert_eq!(after["router"], serde_json::Value::Array(expected));
-        assert_eq!(after["peer"], before["peer"]);
+
+        assert_eq!(
+            endpoints(&config, "listen/endpoints")["router"],
+            serde_json::json!(["tcp/0.0.0.0:7447"])
+        );
+    }
+
+    #[test]
+    fn a_listener_from_the_file_is_not_replaced() {
+        for chosen in [
+            r#"["tcp/[::]:7447"]"#,
+            r#"{ router: ["tcp/[::]:7448"] }"#,
+            "{ router: [] }",
+        ] {
+            let mut config = zenoh::Config::default();
+            config
+                .insert_json5("listen/endpoints", chosen)
+                .expect("valid endpoints");
+            swarm::apply_runtime_defaults(&mut config).expect("defaults apply");
+            let before = endpoints(&config, "listen/endpoints");
+
+            assert!(!replace_default_listener(&mut config, &["tcp/[::]:0"]).expect("reads"));
+            assert_eq!(endpoints(&config, "listen/endpoints"), before, "{chosen}");
+        }
+    }
+
+    #[test]
+    fn a_peer_keeps_its_listeners() {
+        let mut config = zenoh::Config::default();
+        config
+            .insert_json5("mode", r#""peer""#)
+            .expect("valid mode");
+        swarm::apply_runtime_defaults(&mut config).expect("defaults apply");
+
+        assert!(!replace_default_listener(&mut config, &["tcp/[::]:0"]).expect("reads"));
+    }
+
+    #[test]
+    fn a_port_with_a_listener_is_in_use() {
+        for address in ["[::]:0", "0.0.0.0:0"] {
+            let listener = TcpListener::bind(address).expect("a free port");
+            let port = listener.local_addr().expect("bound").port();
+
+            assert!(port_in_use(port), "{address}");
+        }
     }
 
     #[test]

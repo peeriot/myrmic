@@ -38,7 +38,9 @@ An endpoint this runtime connects to, e.g. `tcp/10.0.0.5:7447`. Can be specified
 
 `--listen ENDPOINT`
 
-An endpoint this runtime listens on, e.g. `tcp/0.0.0.0:7447`. Can be specified multiple times. Merged with `zenoh.listen.endpoints` from the configuration file.
+An endpoint this runtime listens on, e.g. `tcp/0.0.0.0:7448`. Can be specified multiple times. Merged with `zenoh.listen.endpoints` from the configuration file.
+
+Without this option and without listen endpoints in the configuration file, the runtime listens on TCP port 7447. If that port is in use, for example by another runtime on the same machine, it warns and listens on a random port instead. A port you choose yourself has no such fallback: if it is in use, the runtime does not start.
 
 `--multicast-group ADDRESS:PORT`
 
