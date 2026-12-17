@@ -11,9 +11,19 @@ On x86_64 and arm64 (64-bit, including a Raspberry Pi on a 64-bit OS) the releas
 
 On a fresh Debian or Ubuntu image, run `sudo apt update` once before the first `apt install` on this page. The commands on this page use `curl`. Most images ship it already - check with `curl -V`. If yours does not: `sudo apt install curl` on Debian and Ubuntu, `sudo dnf install curl` on RHEL, AlmaLinux and Fedora.
 
-### To build cells
+### On more than one machine: synchronized clocks
 
-You need all of these whether you installed the CLI from a package or built it yourself.
+If you install Myrmic on several machines that will form one swarm, their clocks must agree within a second or two. Runtimes timestamp their messages, and clocks that drift apart by around a minute cause real trouble: a node can briefly lose its running cells, and data can be written with future dates. A single machine needs nothing here.
+
+With internet access this is usually already done for you: most Linux distributions synchronize the clock over NTP by default. Check with `timedatectl` - it should report `System clock synchronized: yes`.
+
+Without internet access - a local network, a hotspot, a site without uplink - nothing keeps the clocks in step, and devices without a battery-backed clock, such as a Raspberry Pi, start with whatever time they last saved. Set up one machine as a local time server and point the others at it before you start any runtime. See the [Clock synchronization](../05_guides/08_clock-synchronization.md) guide.
+
+### On the computers where you build applications
+
+A Myrmic application is made of cells: small programs compiled to WebAssembly that the runtimes run. To build them you need Rust and a C toolchain, whether you installed the CLI from a package or from source. If you only run applications that are already built, you can skip this section.
+
+Building the CLI itself from source needs the same two, plus the packages in the [next section](#on-the-computers-where-you-build-myrmic-from-source).
 
 - **Rust**, via [rustup](https://rustup.rs/):
 
@@ -31,6 +41,8 @@ You need all of these whether you installed the CLI from a package or built it y
 
   The pinned version is not a technical floor; it is the release tested for the current Myrmic release, and it moves forward with each release.
 
+  Building the CLI from source works the same way: the repository has its own `rust-toolchain.toml`, so the first `cargo` command in it downloads the pinned toolchain, with the `rustfmt`, `clippy` and `llvm-tools-preview` components and the standard libraries for x86_64, aarch64 and `wasm32v1-none`. Expect it to take about 1.8 GB of disk under `~/.rustup`.
+
   To install these ahead of that first build - on an offline machine, or just to keep the build output quiet - the steps are optional:
 
   ```sh
@@ -45,7 +57,9 @@ You need all of these whether you installed the CLI from a package or built it y
   | Debian, Ubuntu | `sudo apt install build-essential` |
   | RHEL, AlmaLinux, Fedora | `sudo dnf install gcc` |
 
-### Additionally, to build the CLI from source
+### On the computers where you build Myrmic from source
+
+To build the CLI from source, install Rust and the C toolchain [above](#on-the-computers-where-you-build-applications), and also:
 
 | Distribution family | Install |
 |---|---|
@@ -154,19 +168,21 @@ No package is published for 32-bit ARM (armhf, for example a 32-bit Raspberry Pi
 
 ## Install from source
 
-Install the C toolchain and the two extra packages from [Prerequisites](#prerequisites) first, then:
+Install Rust, the C toolchain and the two extra packages from [Prerequisites](#prerequisites) first, then:
 
 ```bash
 git clone https://github.com/peeriot/myrmic.git
 cd myrmic
-cargo build --release --bin myrmic
+cargo build --locked --release --bin myrmic
 ```
 
 The binary is at `target/release/myrmic`. Put it on your `PATH`, or install it directly:
 
 ```bash
-cargo install --path swarm/myrmic-cli/
+cargo install --locked --path swarm/myrmic-cli/
 ```
+
+`--locked` builds with exactly the dependency versions recorded in the repository's `Cargo.lock` - the ones this release was built and tested with. Without it, `cargo install` ignores `Cargo.lock` and picks the newest compatible version of every dependency, so the same release can build differently from one day to the next, or stop building when a dependency publishes a breaking change. Keep it on every command on this page.
 
 To export logs, traces and metrics to tools such as Grafana or Jaeger over OTLP, add `--features open-telemetry` to either command. See the [Observability tutorial](../04_tutorials/07_observability.md).
 
@@ -182,7 +198,7 @@ To run cells that talk to Bluetooth Low Energy peripherals, the CLI has to be bu
 Then install the CLI with the feature:
 
 ```bash
-cargo install --path swarm/myrmic-cli/ --features ble
+cargo install --locked --path swarm/myrmic-cli/ --features ble
 ```
 
 Without the feature, BLE support is compiled out of the runtime, so it does not advertise `ble` and cannot serve BLE cells. See [Work with BLE peripherals](../05_guides/12_ble.md) for how a cell uses BLE.
@@ -192,7 +208,7 @@ Without the feature, BLE support is compiled out of the runtime, so it does not 
 To run cells that control GPIO pins, the myrmic binary has to be built with its `gpio` feature. The release packages are built without it, so GPIO support on Linux requires building from source. Unlike BLE, it needs no extra system library - it talks to the kernel's GPIO character-device interface directly - but the user running the runtime needs read/write access to `/dev/gpiochip0` (root, or membership in the `gpio` group on distributions that ship one).
 
 ```bash
-cargo install --path swarm/myrmic-cli/ --features gpio
+cargo install --locked --path swarm/myrmic-cli/ --features gpio
 ```
 
 See [Work with GPIO pins](../05_guides/13_gpio.md#building-with-gpio-support) for how a cell uses GPIO.

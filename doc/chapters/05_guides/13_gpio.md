@@ -66,7 +66,7 @@ GPIO on Linux is opt-in, off by default. It talks to the kernel's GPIO character
 Install the `myrmic-cli` with its `gpio` feature, which builds the runtime with GPIO support:
 
 ```bash
-cargo install --path swarm/myrmic-cli --features gpio
+cargo install --locked --path swarm/myrmic-cli --features gpio
 ```
 
 Without the feature, GPIO support is compiled out of the runtime and the runtime does not advertise the `gpio` tag, so GPIO cells are not placed on it. If the feature is enabled but `/dev/gpiochip0` cannot be opened at startup (permissions, or the device is genuinely absent), the runtime does not fail to start - it just reports every pin unsupported, the same as if the feature were off.

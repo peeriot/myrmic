@@ -95,6 +95,18 @@ A runtime's clock only moves forward, so a forward jump lasts until the process 
 
 A node that can run cells also watches its peers' liveness leases and warns when its own clock looks out of step by more than a few seconds in either direction. Only such nodes report or are observed - routers, db-only, mqtt-only and gateway-only nodes do neither.
 
+To check that your machines agree, and to keep them in step on a network without internet access, see the [Clock synchronization](./08_clock-synchronization.md) guide.
+
+### Start runtimes after the clock is set
+
+Because a runtime's clock only moves forward, start it only once its machine's clock is right. With chrony:
+
+```bash
+chronyc waitsync 30 0.5 && myrmic runtimes start
+```
+
+This waits until the clock is within half a second, trying up to 30 times about ten seconds apart. For a runtime [running as a service](#running-as-a-service), enable `chrony-wait.service` and add `time-sync.target` to the unit's `After=` and `Wants=` lines.
+
 ## Disk and storage
 
 A runtime keeps its database, identity and logs under its data directory. See [what Myrmic writes to your machine](../01_quickstart/01_installation.md#what-myrmic-writes-to-your-machine) for the exact locations.
