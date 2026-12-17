@@ -17,6 +17,11 @@ Modes:
   docs_eval.py all [--cases a,b] [--modes discovery,editing] [--jobs 2] [--budget 40]
   docs_eval.py summary           print the table for what has been scored
 
+Models: $DOCS_EVAL_MODEL sets the writer's model (default: Claude Code's own default); compare
+models by running each into its own $DOCS_EVAL_OUT. The judge is pinned to one model,
+$DOCS_EVAL_JUDGE_MODEL (default claude-opus-5-5), so scores stay comparable across runs. Each score
+records the cost per model (model_usage), which shows what the writer and its subagents cost.
+
 Results go to $DOCS_EVAL_OUT (default <tmpdir>/docs-eval): <case>/<mode>/ for each run, and
 _answers/ for the human diffs, outside every workspace. Builds use $DOCS_EVAL_OUT/cargo-target.
 Needs: python3, git, tar, and Claude Code (`claude` on PATH, or $CLAUDE_BIN). Runs spend API credit.
@@ -38,6 +43,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = subprocess.run(["git", "-C", HERE, "rev-parse", "--show-toplevel"],
                      capture_output=True, text=True, check=True).stdout.strip()
 OUT = os.environ.get("DOCS_EVAL_OUT", os.path.join(tempfile.gettempdir(), "docs-eval"))
+WRITER_MODEL = os.environ.get("DOCS_EVAL_MODEL") or None
+JUDGE_MODEL = os.environ.get("DOCS_EVAL_JUDGE_MODEL", "claude-opus-5-5")
 BOOK = "doc/chapters/"
 IDENT = ["-c", "user.name=docs-eval", "-c", "user.email=docs-eval@localhost",
          "-c", "commit.gpgsign=false"]
@@ -201,10 +208,13 @@ def run(cid, mode):
            "--permission-mode", "default" if mode == "audit" else "acceptEdits",
            "--allowedTools", TOOLS[mode], "--max-turns", str(MAX_TURNS[mode]),
            "--output-format", "stream-json", "--verbose"]
+    if WRITER_MODEL:
+        cmd += ["--model", WRITER_MODEL]
     start = time.time()
     with open(os.path.join(d, "run.jsonl"), "w") as out, open(os.path.join(d, "run.err"), "w") as err:
         rc = subprocess.run(cmd, cwd=os.path.join(d, "ws"), env=env, stdout=out, stderr=err).returncode
-    info = {"exit": rc, "minutes": round((time.time() - start) / 60, 1), "prompt": prompt}
+    info = {"exit": rc, "minutes": round((time.time() - start) / 60, 1), "prompt": prompt,
+            "model": WRITER_MODEL or "default"}
     json.dump(info, open(os.path.join(d, "run.json"), "w"), indent=1)
     print(f"{cid}/{mode}: run finished, exit {rc}, {info['minutes']} min")
     return rc
@@ -214,7 +224,7 @@ def run(cid, mode):
 
 def parse_run(path):
     out = {"skill_loaded": False, "proofreader_called": False, "cost_usd": None, "turns": None,
-           "result": "", "terminal_reason": None, "successful_result": False}
+           "result": "", "terminal_reason": None, "successful_result": False, "model_usage": {}}
     if not os.path.exists(path):
         return out
     for line in open(path):
@@ -232,6 +242,8 @@ def parse_run(path):
                 if c["name"] in ("Agent", "Task") and inp.get("subagent_type") == "docs-proofreader":
                     out["proofreader_called"] = True
         if m.get("type") == "result":
+            out["model_usage"] = {name: round(u.get("costUSD") or 0, 4)
+                                  for name, u in (m.get("modelUsage") or {}).items()}
             out.update(cost_usd=m.get("total_cost_usd"), turns=m.get("num_turns"),
                        result=m.get("result", ""), terminal_reason=m.get("terminal_reason"),
                        successful_result=not m.get("is_error") and m.get("subtype") in (None, "success"))
@@ -255,7 +267,7 @@ def judge(section, fill):
     for key, value in fill.items():
         body = body.replace(f"<<<{key}>>>", value or "(empty)")
     r = subprocess.run([claude_bin(), "-p", "--output-format", "json", "--max-turns", "2",
-                        "--allowedTools", ""], input=body, capture_output=True, text=True,
+                        "--model", JUDGE_MODEL, "--allowedTools", ""], input=body, capture_output=True, text=True,
                        cwd=tempfile.gettempdir(), timeout=900)
     try:
         envelope = json.loads(r.stdout)
@@ -326,6 +338,7 @@ def score(cid, mode):
     s = {"case": cid, "kind": case["kind"], "mode": mode, "skill_loaded": log["skill_loaded"],
          "proofreader_called": log["proofreader_called"], "run_cost_usd": log["cost_usd"],
          "turns": log["turns"], "minutes": runinfo.get("minutes"), "exit": runinfo.get("exit"),
+         "model": runinfo.get("model", "default"), "model_usage": log["model_usage"],
          "terminal_reason": log["terminal_reason"]}
     if s["exit"] != 0 or not log["successful_result"] or log["terminal_reason"] not in (None, "completed"):
         reason = log["terminal_reason"] or "no successful result"

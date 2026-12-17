@@ -47,6 +47,9 @@ when a change affects what those readers do or expect.
 - **Keep private references out.** The book and its history are public. Never write issue or
   pull request numbers, private repository names, internal ticket or requirement identifiers, or
   people's names into a page or a commit message. They belong in a local report only.
+- **Let the agents pick their model.** Do not pass a `model` when you start the
+  `docs-proofreader` or `docs-searcher` agent: their files choose a smaller model for their work,
+  and a model on the call would override it.
 - **Regenerate only with tools already installed.** If a diagram or page needs a tool that is not
   on `PATH` (Graphviz, for example), change its source (`.dot`), do not start containers or
   download anything to render it, and say in the report which file needs re-rendering.
@@ -75,6 +78,9 @@ It prints one `path<TAB>page` row per match, and `path<TAB>(no page)` for a path
    default is `origin/master`; use the feature's starting revision for an isolated replay.
 2. **Look beyond the mapped pages.** Search the book and examples for changed keys, flags, types,
    messages, and behavior. Include `(no page)` paths and pages that repeat a fact from the reference.
+   For a fact that pages may state in their own words (a behaviour, a limit, a rule), ask the
+   `docs-searcher` agent: use the Agent tool with `subagent_type: docs-searcher`, naming the fact
+   and the terms you know. It returns every statement of it with `path:line`.
    Then run `python3 doc/tools/stale-mentions.py --base <base> --hints`: it lists pages that still
    mention a value, alias, or constant the change removed, and pages that quote the output of a
    changed command. Treat its list as places to look, not as findings.

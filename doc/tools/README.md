@@ -115,7 +115,29 @@ the branch can be offered to the assignee. Branches start from `HEAD` by default
 contain issue mode. With `--myrmic-bin <CLI built at the base>`, issue mode may observe cheap claims
 with throwaway runtimes that listen on `127.0.0.1` only
 (`.claude/skills/docs-in-step/scripts/observe.sh`). Runs spend API credit; the summary shows the
-cost per issue. Rename a branch before you push it: its name carries the issue number.
+cost per issue. A cheap first pass on Sonnet only classifies each issue; an issue it is
+confident needs no page change (already fixed, waiting on code, work in progress, ...) stops there. Rename a branch before you push it: its name carries the issue number.
+
+## Models
+
+The writing (docs-in-step's update, branch and issue modes) runs on the session's model: Claude
+Code keeps the session model when it loads a skill itself. The mechanical steps run in subagents
+whose files pick Sonnet:
+
+| Step | Runs in | Model |
+| --- | --- | --- |
+| Writing the change | the session | the session's model |
+| Proofreading | `docs-proofreader` agent | `sonnet` (agent file) |
+| Finding every statement of a fact | `docs-searcher` agent | `sonnet` (agent file) |
+| Issue triage in `docs-epic.py` | a first headless pass | `--triage-model`, default `sonnet` |
+| The `docs-eval` judge | a headless call | pinned: `$DOCS_EVAL_JUDGE_MODEL`, default `claude-opus-5-5` |
+| The docs agent in CI | `claude-code-action` | `DOCS_AGENT_MODEL` repository variable, default `opus` |
+
+`/docs-proofread` typed by hand also runs on Sonnet (the skill's `model:` applies when you invoke
+it). The agent files lose their choice if `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` is set: then every
+subagent runs on `CLAUDE_CODE_SUBAGENT_MODEL`. Headless runs fall back to Sonnet when the main
+model is overloaded (`--fallback-model`). Before moving another step to a smaller model, compare
+both with `docs-eval` (`DOCS_EVAL_MODEL`, and `model_usage` in each score).
 
 ## Measuring the doc pipeline: `docs-eval/`
 

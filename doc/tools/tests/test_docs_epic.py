@@ -75,6 +75,25 @@ class Decisions(unittest.TestCase):
         self.assertIn("docs-check", epic.commit_decision(["doc/a.md"], [], 1, "x")[1])
         self.assertIn("subject", epic.commit_decision(["doc/a.md"], [], 0, " ")[1])
 
+    def test_triage_stops_only_when_confident_and_no_page_changes(self):
+        self.assertTrue(epic.triage_decision({"class": "in-progress", "confident": True})[0])
+        self.assertTrue(epic.triage_decision({"class": "already-fixed", "confident": True})[0])
+        self.assertFalse(epic.triage_decision({"class": "in-progress", "confident": False})[0])
+        self.assertFalse(epic.triage_decision({"class": "code"})[0])
+        self.assertFalse(epic.triage_decision({"class": "docs", "confident": True})[0])
+        self.assertFalse(epic.triage_decision({"class": "docs-partial", "confident": True})[0])
+        self.assertFalse(epic.triage_decision(None)[0])
+
+    def test_claude_cmd_models(self):
+        os.environ["CLAUDE_BIN"] = "/bin/true"
+        cmd = epic.claude_cmd("p", "/d", "Read", 5, "opus", "sonnet", ["WebFetch"])
+        self.assertEqual(cmd[cmd.index("--model") + 1], "opus")
+        self.assertEqual(cmd[cmd.index("--fallback-model") + 1], "sonnet")
+        self.assertEqual(cmd[cmd.index("--disallowedTools") + 1], "WebFetch")
+        same = epic.claude_cmd("p", "/d", "Read", 5, "sonnet", "sonnet")
+        self.assertNotIn("--fallback-model", same)
+        self.assertNotIn("--model", epic.claude_cmd("p", "/d", "Read", 5, None, None))
+
     def test_page_overlaps(self):
         statuses = [{"issue": "a#1", "pages": ["p1", "p2"]}, {"issue": "a#2", "pages": ["p2"]},
                     {"issue": "a#3"}]

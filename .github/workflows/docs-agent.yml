@@ -158,7 +158,11 @@ jobs:
             Bring the Myrmic book up to date with the changes on this branch, including the
             proofreading step. Do not commit or push. When you finish, write the report from
             the skill's last step to docs-agent-report.md in the repository root.
+          # The writer's model; the proofreader and searcher agents pick their own (sonnet).
+          # Change it with the DOCS_AGENT_MODEL repository variable.
           claude_args: >-
+            --model ${{ vars.DOCS_AGENT_MODEL || 'opus' }}
+            --fallback-model sonnet
             --max-turns 80
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep,Skill,Agent"
 

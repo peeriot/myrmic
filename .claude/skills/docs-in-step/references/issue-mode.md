@@ -73,9 +73,9 @@ that it should be offered to the assignee.
 - Use update mode steps 5 to 10: integrate, don't append; reference pages first; remove what is
   gone; keep the index and `covers:` right; check names; proofread.
 - **Sweep the whole book for the same fact.** Issues about contradictions exist because one fact
-  is stated on several pages. Search for the subject in other words too (`grep -rn -i` for the
-  key terms, the setting, the error text) and make every page say it the same way, or link to the
-  one that owns it.
+  is stated on several pages. Ask the `docs-searcher` agent for every statement of the fact,
+  including ones in other words, then make every page say it the same way, or link to the one
+  that owns it. Check its list with your own `grep -rn -i` for the key terms.
 - **No placeholders.** Not `TBD`, not `TODO`, not "will be documented later". What you cannot
   confirm goes under `questions`.
 - **Stay in the issue's scope.** Problems you notice nearby go under `notes`, not into the change.
@@ -106,6 +106,14 @@ these into a page, a `covers:` comment, or the commit message:
 
 They may appear in `report.md` and `result.json`, which stay on the machine.
 
+## Triage only
+
+When asked for triage only, do steps 1 and 2 and stop: read the issue, check the code and pages
+enough to classify it, edit nothing, and write only `result.json` with `issue`, `class`,
+`summary`, and `confident`. Set `confident` to `true` only when the evidence settles the class (the
+open pull request that does the work, the commit that already fixed it, the code change it waits
+for). When in doubt, say `false`: the full run then decides.
+
 ## Stop rules
 
 - Stop after classifying when the class is not `docs` or `docs-partial`.
@@ -129,6 +137,7 @@ a line saying the change should be offered to the assignee.
 {
   "issue": "<owner>/<repo>#<number>",
   "class": "docs",
+  "confident": true,
   "summary": "One sentence on what changed or why nothing did.",
   "acceptance": [{"criterion": "...", "met": true, "how": "..."}],
   "pages_changed": ["doc/chapters/..."],

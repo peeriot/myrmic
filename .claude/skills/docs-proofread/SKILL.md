@@ -1,6 +1,7 @@
 ---
 name: docs-proofread
 description: Proofread changes to the Myrmic book (doc/chapters/) for verbosity, irrelevant or internal detail, changelog wording, clarity for readers new to Myrmic, and fit with the original human-written pages. Use when asked to proofread or review documentation changes, and as the review step at the end of the docs-in-step skill. Reports findings with concrete shorter rewrites, then asks for the adjustments to be made.
+model: sonnet
 ---
 
 # Docs proofread
