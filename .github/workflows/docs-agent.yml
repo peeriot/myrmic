@@ -148,7 +148,8 @@ jobs:
           persist-credentials: false
 
       - name: Run the docs-in-step skill
-        uses: anthropics/claude-code-action@v1
+        # Pinned to a commit: this step holds the API key. v1.0.298, the commit v1 pointed to on 2026-12-17.
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # A read-only token: the agent cannot push or comment.
@@ -206,14 +207,23 @@ jobs:
             echo "<!-- docs-agent head=$HEAD_SHA -->"
             echo "### Proposed doc changes for ${HEAD_SHA:0:7}"
             echo
-            cat docs-agent-report.md
+            # A comment holds at most 65,536 characters. The report gets up to 12,000 bytes and
+            # the patch up to 45,000; a longer patch is left to the run artifact.
+            head -c 12000 docs-agent-report.md
             echo
             if [ -s docs.patch ]; then
               echo "<details><summary>Patch ($(grep -c '^+[^+]' docs.patch) lines added)</summary>"
               echo
-              echo '```diff'
-              head -c 50000 docs.patch
-              echo '```'
+              if [ "$(wc -c < docs.patch)" -le 45000 ]; then
+                # A fence longer than any backtick run in the patch, so the patch cannot close it.
+                fence='````'
+                while grep -qF "$fence" docs.patch; do fence="$fence\`"; done
+                echo "${fence}diff"
+                cat docs.patch
+                echo "$fence"
+              else
+                echo "The patch is too long for a comment; download it with the command below."
+              fi
               echo "</details>"
               echo
               echo "Apply it with \`gh run download $RUN_ID -R $GITHUB_REPOSITORY -n docs-agent && git apply docs.patch\`,"
