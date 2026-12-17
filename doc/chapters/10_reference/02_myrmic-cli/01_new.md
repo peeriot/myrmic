@@ -33,6 +33,9 @@ Where the generated crate resolves the SDK crates from. Accepts a path to a loca
 dependencies — no network) or a version/revision (a git or registry dependency). Defaults to the
 revision the CLI was built from.
 
+The `PEERIOT_MYRMIC_SDK` environment variable sets the same value for every command; `--sdk` wins
+when both are given.
+
 `-n`, `--name <NAME>`
 
 Set the crate name inside `Cargo.toml`. Defaults to the directory name from `PATH`.

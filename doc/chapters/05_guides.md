@@ -8,6 +8,7 @@ Guides cover individual Myrmic features and concepts. Each guide focuses on one 
 - [Message Encoding](./05_guides/04_message-encoding.md)
 - [Scheduling Handlers](./05_guides/05_scheduling-handlers.md)
 - [State and Storage](./05_guides/06_state-and-storage.md)
+- [Clock Synchronization](./05_guides/08_clock-synchronization.md)
 - [Operating a Swarm](./05_guides/09_operating-a-swarm.md)
 - [Observability](./05_guides/10_observability.md)
 - [Signal Layer](./05_guides/11_signal-layer.md)

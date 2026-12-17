@@ -13,6 +13,8 @@ myrmic runtimes delete [OPTIONS] [NAME]...
 ## Description
 Stop one or more runtime instances by NAME and wait until their processes have exited.
 
+Only runtimes on this machine, started by the same user, can be stopped: the command finds them through their PID files and sends them an operating-system signal. There is no way to stop a runtime on another machine from here - run the command on that machine.
+
 If a runtime process is gone but its PID file remains, the stale file is removed and a warning is printed.
 
 ## Options

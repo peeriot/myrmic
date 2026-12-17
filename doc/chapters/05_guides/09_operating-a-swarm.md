@@ -69,6 +69,21 @@ To constrain where a cell runs, tag the nodes that may host it and require those
 
 To keep separate groups of machines from merging into one swarm, put them on separate network segments. Any runtime on the same segment joins, and this preview has no authentication between nodes, so the segment is the trust boundary. See the [Security](../11_security.md) page for the trust assumptions.
 
+## Where a runtime listens
+
+Runtimes find each other by multicast over UDP, on `224.0.0.224:7446`, and then connect over TCP to the endpoint each one listens on. Without `--listen`, and without `zenoh.listen.endpoints` in its configuration, a runtime listens on all interfaces on a random TCP port (`tcp/[::]:0`), chosen anew at each start. Discovery tells the other runtimes which port it picked, so on an open network nothing needs to be set.
+
+Give the runtime a fixed port when:
+
+- a firewall sits between the machines: open that TCP port, and allow UDP from the local network for discovery;
+- the CLI or another host reaches the runtime with `--connect`, which needs the port in advance.
+
+```bash
+myrmic runtimes start --listen tcp/[::]:7447
+```
+
+Use the same port on every machine. `--listen` can be given more than once, and is merged with `zenoh.listen.endpoints` from the configuration file. To set the port in the runtime's configuration file instead of with the flag, see [`zenoh` in Runtime configuration](../10_reference/01_configuration/01_runtime-configuration.md#zenoh-advanced). Keep the address unspecified (`[::]` or `0.0.0.0`) rather than a host name or a concrete address, so the runtime survives a change of IP address (see [Discovery, identity, and placement](#discovery-identity-and-placement)). See the [`myrmic runtimes start` reference](../10_reference/02_myrmic-cli/04_runtimes/01_start.md).
+
 ## Timing and liveness
 
 A node that goes silent is declared lost after roughly 60 to 70 seconds. A shorter pause, under about 45 seconds, is not treated as a loss, so a node that is briefly busy or paused stays in the swarm.
@@ -94,6 +109,18 @@ Runtimes stamp messages with a hybrid logical clock. A timestamp more than 500 m
 A runtime's clock only moves forward, so a forward jump lasts until the process restarts and re-seeds it, and correcting a large one can cost the node its running cells while the swarm briefly treats it as having gone away. After correcting a clock that had jumped forward, restart the runtime on that node; rows already written keep their future dates.
 
 A node that can run cells also watches its peers' liveness leases and warns when its own clock looks out of step by more than a few seconds in either direction. Only such nodes report or are observed - routers, db-only, mqtt-only and gateway-only nodes do neither.
+
+To check that your machines agree, and to keep them in step on a network without internet access, see the [Clock synchronization](./08_clock-synchronization.md) guide.
+
+### Start runtimes after the clock is set
+
+Because a runtime's clock only moves forward, start it only once its machine's clock is right. With chrony:
+
+```bash
+chronyc waitsync 30 0.5 && myrmic runtimes start
+```
+
+This waits until the clock is within half a second, trying up to 30 times about ten seconds apart. For a runtime [running as a service](#running-as-a-service), enable `chrony-wait.service` and add `time-sync.target` to the unit's `After=` and `Wants=` lines.
 
 ## Disk and storage
 
@@ -158,6 +185,8 @@ Three operational states in this preview need a manual restart to clear:
 - A full disk requires a runtime restart after space is freed (see [Disk and storage](#disk-and-storage)).
 - A forward clock jump requires a runtime restart after the clock is corrected (see [Clock synchronization](#clock-synchronization)).
 - An IP address change requires a restart on a node that listens on a named or concrete endpoint rather than an unspecified one, and on a node running mutual TLS with certificates issued for IP addresses, which also needs a re-issued certificate (see [Addresses that change](../11_security.md#addresses-that-change)). A node that listens on `0.0.0.0` or `[::]` rejoins without one; with gossip scouting off it rejoins but tells nobody, so its peers have to rediscover it. See [Discovery, identity, and placement](#discovery-identity-and-placement) for the full list.
+
+Runtimes find each other only by multicast. Where multicast does not pass - between subnets or VLANs, over most VPNs and cloud networks, on Wi-Fi with client isolation - they do not find each other, and nothing reports it. There, give each runtime a fixed port and point the others at it with `--connect`, a global flag that goes before `runtimes start`: `myrmic --connect tcp/192.0.2.10:7447 runtimes start --listen tcp/[::]:7447`. See [Where a runtime listens](#where-a-runtime-listens).
 
 ## See also
 

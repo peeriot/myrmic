@@ -13,7 +13,7 @@ The OTel exporter is opt-in at compile time. The released packages and the defau
 Install the packages listed under [Install from source](../../01_quickstart/01_installation.md#install-from-source) on the Installation page, then in Terminal 2, from the root of the cloned repository:
 
 ```bash
-cargo install --path swarm/myrmic-cli/ --features open-telemetry
+cargo install --locked --path swarm/myrmic-cli/ --features open-telemetry
 ```
 
 This builds the CLI and puts it at `~/.cargo/bin/myrmic`. The first `cargo` call also installs the Rust toolchain pinned in the repository's `rust-toolchain.toml` if you do not have it yet - that takes a minute and prints a few `warn:` lines from rustup, which are harmless. The build itself takes several minutes (see [Build resources](../../01_quickstart/01_installation.md#build-resources)); you can go on with Step 2 while it runs.
