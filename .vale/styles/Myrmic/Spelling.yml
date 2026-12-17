@@ -1,0 +1,65 @@
+# British spelling with -ise endings (Writing style guide, section 5). Vale skips code spans and
+# code blocks, so identifiers such as `initialize` keep their own spelling.
+extends: substitution
+message: "Use British spelling: '%s', not '%s'."
+level: warning
+ignorecase: true
+swap:
+  behavior: behaviour
+  behaviors: behaviours
+  behavioral: behavioural
+  color: colour
+  colors: colours
+  organize: organise
+  organized: organised
+  organizes: organises
+  organizing: organising
+  organization: organisation
+  organizations: organisations
+  initialize: initialise
+  initialized: initialised
+  initializes: initialises
+  initializing: initialising
+  initialization: initialisation
+  analyze: analyse
+  analyzed: analysed
+  analyzes: analyses
+  analyzing: analysing
+  canceled: cancelled
+  canceling: cancelling
+  modeling: modelling
+  modeled: modelled
+  labeled: labelled
+  labeling: labelling
+  catalog: catalogue
+  center: centre
+  centered: centred
+  defense: defence
+  recognize: recognise
+  recognized: recognised
+  prioritize: prioritise
+  prioritized: prioritised
+  serialize: serialise
+  serialized: serialised
+  serializes: serialises
+  serialization: serialisation
+  deserialize: deserialise
+  deserialized: deserialised
+  deserialization: deserialisation
+  normalize: normalise
+  normalized: normalised
+  optimize: optimise
+  optimized: optimised
+  minimize: minimise
+  maximize: maximise
+  synchronize: synchronise
+  synchronized: synchronised
+  synchronization: synchronisation
+  customize: customise
+  customized: customised
+  authorize: authorise
+  authorized: authorised
+  authorization: authorisation
+  summarize: summarise
+  finalize: finalise
+  finalized: finalised
