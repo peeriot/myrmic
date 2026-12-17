@@ -52,7 +52,7 @@ impl Runtime {
             arguments,
             self.mailbox_poll_interval,
             self.mailbox_batch_size,
-            self.max_delivery_attempts,
+            self.limits,
             self.attempts.entry(sri).or_default().clone(),
         )
         .await?;

@@ -118,6 +118,7 @@ cell-room-logic
 cell-runtime-tags-logic
 cell-seq-helper-logic
 cell-seq-main-logic
+cell-shared-counter-logic
 cell-spawn-child
 cell-spawner
 cell-thermometer

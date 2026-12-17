@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 
 use cell_mailbox::OutgoingMessage;
-use cell_protocol::Gen;
 use cell_protocol::Sri;
 use cell_protocol::scope_of_cell;
+use cell_protocol::{AttemptLimits, Gen};
 use db_client::application::{self, Application};
-use db_client::v1::models::{Deferrable, Operation, TxId};
+use db_client::v1::models::{Deferrable, Operation, TxId, tx_apply};
 use opentelemetry::trace::SpanContext;
 use sorg_common::{SpawnLineage, bail, custom_err};
 use tokio::sync::{mpsc, oneshot};
@@ -71,6 +71,10 @@ pub(crate) struct CellState {
     /// mattered; negatives are never cached, so a not-yet-placed target is
     /// re-checked on the next send.
     verified_targets: HashSet<Sri>,
+    /// Set when a send of the running message could not read its target's placement, which does
+    /// not pass through the application. Taken when the message finishes, see
+    /// [`take_placement_error`](Self::take_placement_error).
+    placement_error: Option<application::Error>,
     #[cfg(feature = "ble-linux")]
     ble: CellBle,
 }
@@ -92,7 +96,7 @@ impl CellState {
         event_handlers: HashSet<String>,
         mailbox_poll_interval: std::time::Duration,
         mailbox_batch_size: usize,
-        max_delivery_attempts: u32,
+        limits: AttemptLimits,
         attempts: Attempts,
     ) -> (Self, mpsc::Receiver<IncomingMessage>, oneshot::Receiver<()>) {
         let (msg_handler, msg_rcv, ready_rcv) = CellMessageHandler::new(
@@ -102,7 +106,7 @@ impl CellState {
             event_handlers,
             mailbox_poll_interval,
             mailbox_batch_size,
-            max_delivery_attempts,
+            limits,
             attempts,
         );
         #[cfg(feature = "ble-linux")]
@@ -120,10 +124,34 @@ impl CellState {
             current_span: tracing::Span::none(),
             current_span_context: None,
             verified_targets: HashSet::new(),
+            placement_error: None,
             #[cfg(feature = "ble-linux")]
             ble,
         };
         (state, msg_rcv, ready_rcv)
+    }
+
+    /// The state of a cell `sri` over a zenoh session of its own, with nothing else on it.
+    #[cfg(test)]
+    pub(crate) async fn for_test(sri: Sri) -> zenoh::Result<Self> {
+        let mut config = zenoh::Config::default();
+        config.insert_json5("timestamping/enabled", "{ peer: true }")?;
+        config.insert_json5("scouting/multicast/enabled", "false")?;
+        let session = zenoh::open(config).await?;
+
+        let (state, _msg_rcv, _ready_rcv) = Self::state_and_msg_rcv(
+            sri,
+            Gen::from_timestamp(&session.new_timestamp()),
+            SpawnLineage::default(),
+            session,
+            HashSet::new(),
+            std::time::Duration::from_secs(60),
+            1,
+            AttemptLimits::default(),
+            Attempts::default(),
+        );
+
+        Ok(state)
     }
 
     /// Begins processing an inbound message: opens its observability span,
@@ -222,6 +250,20 @@ impl CellState {
     /// the `verified_targets` field.
     pub(crate) fn target_verified(&self, sri: &Sri) -> bool {
         self.verified_targets.contains(sri)
+    }
+
+    /// Remembers that the placement of `sri` could not be read, so a handler that fails after
+    /// it is run again rather than counted as failed.
+    pub(crate) fn note_unreadable_placement(&mut self, sri: &Sri) {
+        self.placement_error = Some(application::Error::Refused(tx_apply::Error::new(
+            tx_apply::ErrorKind::Unavailable,
+            format!("unable to read the placement of {sri}"),
+        )));
+    }
+
+    /// Takes the noted error, so it does not reach the next message.
+    pub(crate) fn take_placement_error(&mut self) -> Option<application::Error> {
+        self.placement_error.take()
     }
 
     pub(crate) fn mark_target_verified(&mut self, sri: Sri) {

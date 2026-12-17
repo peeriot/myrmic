@@ -9,13 +9,15 @@ use std::time::Duration;
 
 use cell_mailbox::CommandStream;
 use cell_protocol::{
-    DeadLetter, DeadLetterType, DeliveryAttempts, HandlerResult, MailboxCommand, Sri,
+    AttemptLimits, DeadLetter, DeadLetterType, DeliveryAttempts, HandlerResult, MailboxCommand,
+    Sri, attempts_exhausted, temporary_failed_reason,
 };
 use db_client::v1::models::Id;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
+use tokio::time::sleep;
 
-use crate::wasm::cell::cell_task::{Outcome, metrics};
+use crate::wasm::cell::cell_task::{Outcome, metrics, temporary_retry_delay};
 use crate::wasm::cell::{CellCommand, CellMessage, CommandOrigin, IncomingMessage};
 
 /// The delivery attempts of one cell's commands. Owned by the exec event loop, so the counts
@@ -26,15 +28,16 @@ pub(crate) type Attempts = Arc<Mutex<DeliveryAttempts>>;
 /// on `message_tx`. Serialized: it waits for each command to be fully handled
 /// before offering the next, so the stream never re-reads a message that is
 /// still in flight. A command whose handler keeps failing, or that has no
-/// handler, is moved to the cell's dead letters. The returned receiver fires
-/// once the command subscription is live.
+/// handler, is moved to the cell's dead letters. One that could not commit for a reason a retry
+/// can fix is retried after a growing pause, before the commands behind it. The returned
+/// receiver fires once the command subscription is live.
 pub(crate) fn spawn_command_producer(
     db: &db_client::v1::Client,
     sri: Sri,
     message_tx: mpsc::Sender<IncomingMessage>,
     poll_interval: Duration,
     batch_size: usize,
-    max_delivery_attempts: u32,
+    limits: AttemptLimits,
     attempts: Attempts,
 ) -> (DropHandle, oneshot::Receiver<()>) {
     let db = db.clone();
@@ -42,7 +45,7 @@ pub(crate) fn spawn_command_producer(
 
     let task = tokio::spawn(async move {
         let mut stream = CommandStream::open(db, sri, poll_interval, batch_size).await;
-        let max = max_delivery_attempts;
+        let max = limits.delivery;
 
         // Subscription is live — the cell can now be reported as ready.
         let _ = ready_tx.send(());
@@ -110,6 +113,20 @@ pub(crate) fn spawn_command_producer(
                 Ok(Outcome::Succeeded) => HandlerResult::Succeeded,
                 Ok(Outcome::NoHandler) => HandlerResult::NoHandler,
                 Ok(Outcome::Failed(err) | Outcome::Trapped(err)) => HandlerResult::Failed(err),
+                Ok(Outcome::Temporary(err)) => {
+                    back_off_and_retry(
+                        &mut stream,
+                        &attempts,
+                        &sri,
+                        msg_id,
+                        kept,
+                        err,
+                        limits.temporary,
+                    )
+                    .await;
+
+                    continue;
+                }
                 // The cell went away mid-turn: the count stays, the next
                 // incarnation continues from it. Nothing more goes to it.
                 Err(_) => return,
@@ -124,8 +141,40 @@ pub(crate) fn spawn_command_producer(
     (DropHandle::from(task), ready_rx)
 }
 
-/// Moves the command to the cell's dead letters. The count is forgotten only once that
-/// committed: on failure the command stays in the mailbox and is retried.
+/// Counts a temporary failure of the command and waits out the pause for it, then rewinds
+/// the stream so the command is read again from the head, before the ones behind it, and only
+/// if it is still there. At its bound `max` the command is moved to the dead letters instead.
+async fn back_off_and_retry(
+    stream: &mut CommandStream,
+    attempts: &Attempts,
+    sri: &Sri,
+    msg_id: Id,
+    command: MailboxCommand,
+    err: &str,
+    max: u32,
+) {
+    let failures = with_attempts(attempts, |a| a.temporary(&msg_id));
+
+    if attempts_exhausted(failures, max) {
+        let reason = temporary_failed_reason(failures, max, err);
+        if move_to_dead_letters(stream, attempts, sri, msg_id, command, reason).await {
+            return;
+        }
+    } else {
+        tracing::warn!(
+            "cell {sri} cmd {} {}; retrying",
+            command.cmd.as_ref(),
+            temporary_failed_reason(failures, max, err)
+        );
+    }
+
+    sleep(temporary_retry_delay(sri, failures)).await;
+    stream.rewind();
+}
+
+/// Moves the command to the cell's dead letters, and says whether that worked. The count is
+/// forgotten only once that committed: on failure the command stays in the mailbox and is
+/// retried.
 async fn move_to_dead_letters(
     stream: &mut CommandStream,
     attempts: &Attempts,
@@ -133,7 +182,7 @@ async fn move_to_dead_letters(
     msg_id: Id,
     command: MailboxCommand,
     reason: String,
-) {
+) -> bool {
     let name = command.cmd.as_ref().to_owned();
     let letter = DeadLetter {
         reason,
@@ -148,9 +197,13 @@ async fn move_to_dead_letters(
                 letter.reason
             );
             metrics::record_command_dead_lettered(sri, &name);
+
+            true
         }
         Err(err) => {
             tracing::error!("cell {sri} unable to move cmd {name} to dead letters: {err}");
+
+            false
         }
     }
 }

@@ -20,5 +20,9 @@ tokio = { workspace = true, features = ["sync", "time", "macros"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+zenoh = { workspace = true, features = ["default"] }
+
 [lints]
 workspace = true

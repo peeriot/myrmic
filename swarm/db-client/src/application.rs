@@ -20,7 +20,7 @@ use crate::v1::Client;
 #[cfg(feature = "nano")]
 use alloc::{format, string::String, vec::Vec};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Error {
     /// The mesh could not be reached. The transaction's fate is unknown, so the
     /// application is abandoned to the server's idle timeout.
@@ -31,6 +31,19 @@ pub enum Error {
 }
 
 impl Error {
+    /// What kind of refusal this is. A mesh that could not be reached is `Unavailable`.
+    pub fn kind(&self) -> tx_apply::ErrorKind {
+        match self {
+            Self::Unreachable(_) => tx_apply::ErrorKind::Unavailable,
+            Self::Refused(err) => err.kind,
+        }
+    }
+
+    /// Whether running the same work again can succeed.
+    pub fn is_temporary(&self) -> bool {
+        self.kind() != tx_apply::ErrorKind::Other
+    }
+
     pub fn message(&self) -> &str {
         match self {
             Self::Unreachable(message) => message,
@@ -42,11 +55,21 @@ impl Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Unreachable(message) => write!(f, "unable to reach the db: {message}"),
-            Self::Refused(err) => match err.index {
-                Some(index) => write!(f, "op {index} failed: {}", err.message),
-                None => write!(f, "{}", err.message),
-            },
+            Self::Unreachable(message) => {
+                write!(f, "Unavailable: unable to reach the db: {message}")
+            }
+            Self::Refused(err) => {
+                match err.kind {
+                    tx_apply::ErrorKind::Other => {}
+                    tx_apply::ErrorKind::Conflict => f.write_str("Conflict: ")?,
+                    tx_apply::ErrorKind::Unavailable => f.write_str("Unavailable: ")?,
+                }
+
+                match err.index {
+                    Some(index) => write!(f, "op {index} failed: {}", err.message),
+                    None => write!(f, "{}", err.message),
+                }
+            }
         }
     }
 }
@@ -64,11 +87,10 @@ pub struct Application {
     /// Deferred operations, in program order, waiting for something to flush
     /// them.
     pending: Vec<TxOp>,
-    /// Set once a flush has failed. The transaction is gone either way — rolled
-    /// back server-side, or of unknown fate behind a transport error — so
-    /// everything after it fails immediately rather than building on a
-    /// transaction that no longer exists.
-    poisoned: bool,
+    /// The error a flush failed with. The transaction is gone then - rolled back,
+    /// or of unknown fate behind a transport error - so everything after it fails
+    /// at once, naming that error.
+    poisoned: Option<Error>,
 }
 
 impl Application {
@@ -85,7 +107,7 @@ impl Application {
             retention_period: None,
             tx: None,
             pending: Vec::new(),
-            poisoned: false,
+            poisoned: None,
         }
     }
 
@@ -122,7 +144,12 @@ impl Application {
 
     /// Whether a flush has already failed, taking the transaction with it.
     pub fn is_poisoned(&self) -> bool {
-        self.poisoned
+        self.poisoned.is_some()
+    }
+
+    /// Why the application died, once a flush has failed.
+    pub fn failure(&self) -> Option<Error> {
+        self.poisoned.as_ref().map(Self::poison)
     }
 
     /// The transaction, opening one — and applying anything deferred — if
@@ -141,10 +168,10 @@ impl Application {
         let response = self.flush(None, tx_apply::Finish::KeepOpen).await?;
 
         response.tx.ok_or_else(|| {
-            Error::Refused(tx_apply::Error {
-                message: String::from("application left no transaction open"),
-                index: None,
-            })
+            Error::Refused(tx_apply::Error::new(
+                tx_apply::ErrorKind::Other,
+                String::from("application left no transaction open"),
+            ))
         })
     }
 
@@ -170,8 +197,8 @@ impl Application {
     /// that erase ops before they reach an application — a host bridge carrying
     /// them across a channel, say — and classified them on the way in.
     pub fn defer_op(&mut self, op: TxOp) -> Result<()> {
-        if self.poisoned {
-            return Err(Self::poison());
+        if let Some(cause) = &self.poisoned {
+            return Err(Self::poison(cause));
         }
 
         self.pending.push(op);
@@ -185,10 +212,10 @@ impl Application {
         let last = self.apply_op(op.into()).await?;
 
         T::Response::try_from(last).map_err(|_| {
-            Error::Refused(tx_apply::Error {
-                message: format!("application returned the wrong response for {}", T::NAME),
-                index: None,
-            })
+            Error::Refused(tx_apply::Error::new(
+                tx_apply::ErrorKind::Other,
+                format!("application returned the wrong response for {}", T::NAME),
+            ))
         })
     }
 
@@ -201,10 +228,10 @@ impl Application {
         let response = self.flush(Some(op), tx_apply::Finish::KeepOpen).await?;
 
         response.last.ok_or_else(|| {
-            Error::Refused(tx_apply::Error {
-                message: format!("application returned no response for {name}"),
-                index: None,
-            })
+            Error::Refused(tx_apply::Error::new(
+                tx_apply::ErrorKind::Other,
+                format!("application returned no response for {name}"),
+            ))
         })
     }
 
@@ -222,18 +249,18 @@ impl Application {
         let response = self.flush(Some(op), tx_apply::Finish::Commit).await?;
 
         response.last.ok_or_else(|| {
-            Error::Refused(tx_apply::Error {
-                message: format!("application returned no response for {name}"),
-                index: None,
-            })
+            Error::Refused(tx_apply::Error::new(
+                tx_apply::ErrorKind::Other,
+                format!("application returned no response for {name}"),
+            ))
         })
     }
 
     /// Applies whatever is left and commits. One round trip — or none at all,
     /// when nothing was ever deferred and no transaction was opened.
     pub async fn commit(mut self) -> Result<()> {
-        if self.poisoned {
-            return Err(Self::poison());
+        if let Some(cause) = &self.poisoned {
+            return Err(Self::poison(cause));
         }
 
         if self.is_empty() {
@@ -250,7 +277,7 @@ impl Application {
     /// the buffered operations simply never happened.
     pub async fn rollback(mut self) -> Result<()> {
         // A poisoned application has already been rolled back where it counts.
-        if self.poisoned {
+        if self.poisoned.is_some() {
             self.pending.clear();
             self.tx = None;
             return Ok(());
@@ -268,10 +295,10 @@ impl Application {
             .await
             .map_err(|err| Error::Unreachable(format!("{err}")))?
             .map_err(|err| {
-                Error::Refused(tx_apply::Error {
-                    message: err.message,
-                    index: None,
-                })
+                Error::Refused(tx_apply::Error::new(
+                    tx_apply::ErrorKind::Other,
+                    err.message,
+                ))
             })?;
 
         Ok(())
@@ -292,8 +319,8 @@ impl Application {
         tail: Option<TxOp>,
         finish: tx_apply::Finish,
     ) -> Result<tx_apply::Response> {
-        if self.poisoned {
-            return Err(Self::poison());
+        if let Some(cause) = &self.poisoned {
+            return Err(Self::poison(cause));
         }
 
         let mut ops = core::mem::take(&mut self.pending);
@@ -308,7 +335,11 @@ impl Application {
             },
         };
 
-        self.poisoned = true;
+        self.poisoned = Some(Error::Refused(tx_apply::Error::new(
+            tx_apply::ErrorKind::Unavailable,
+            String::from("a flush was dropped before the db answered"),
+        )));
+
         self.tx = None;
 
         let sent = self
@@ -324,20 +355,33 @@ impl Application {
             Ok(Ok(response)) => response,
             // Either way the transaction is not ours to use any more: a refusal
             // rolled it back, and a transport error leaves its fate unknown.
-            Ok(Err(err)) => return Err(Error::Refused(err)),
-            Err(err) => return Err(Error::Unreachable(format!("{err}"))),
+            Ok(Err(err)) => {
+                let err = Error::Refused(err);
+                self.poisoned = Some(err.clone());
+
+                return Err(err);
+            }
+            Err(err) => {
+                let err = Error::Unreachable(format!("{err}"));
+                self.poisoned = Some(err.clone());
+
+                return Err(err);
+            }
         };
 
-        self.poisoned = false;
+        self.poisoned = None;
         self.tx = response.tx;
 
         Ok(response)
     }
 
-    fn poison() -> Error {
-        Error::Refused(tx_apply::Error {
-            message: String::from("the transaction was already rolled back by a failed operation"),
-            index: None,
-        })
+    fn poison(cause: &Error) -> Error {
+        Error::Refused(tx_apply::Error::new(
+            cause.kind(),
+            format!(
+                "the transaction was already rolled back by a failed operation: {}",
+                cause.message()
+            ),
+        ))
     }
 }

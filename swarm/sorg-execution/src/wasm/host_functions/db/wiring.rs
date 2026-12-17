@@ -1,11 +1,9 @@
 //! Drives the guest-facing db host functions through wasmtime, so a name check
 //! dropped from one of them fails here and not only in the helpers' own tests.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::time::Duration;
 
-use cell_protocol::{DEFAULT_MAX_DELIVERY_ATTEMPTS, Gen, Sri};
+use cell_protocol::Sri;
 use myrmic_common::db::{
     BlobHash, BlobId, BlobLinkRequest, BlobMoveRequest, BlobStoreRequest, BlobUnlinkRequest,
     Cursor, DeleteRequest, FindRequest, GetRequest, Measurement, PathResolveRequest,
@@ -13,10 +11,9 @@ use myrmic_common::db::{
     TbCountRequest, TbDeleteRequest, TbGetRequest, TbInsertRequest, TbListRequest, UpdateRequest,
 };
 use myrmic_common::types::error::{EINVAL, SUCCESS};
-use sorg_common::SpawnLineage;
 use wasmtime::{Engine, Extern, Instance, Linker, Module, Store, Val};
 
-use crate::wasm::cell::state::{Attempts, CellState};
+use crate::wasm::cell::state::CellState;
 
 use super::super::link_db_functions;
 use super::{MAX_KEY_PART_LEN, MAX_SEGMENT_LEN};
@@ -167,26 +164,9 @@ impl Guest {
     /// wrapper for each db import: a host function reads the guest's memory
     /// through its caller, so it has to be called from inside the guest.
     async fn new() -> Self {
-        let mut config = zenoh::Config::default();
-        config
-            .insert_json5("timestamping/enabled", "{ peer: true }")
-            .expect("timestamping config");
-        config
-            .insert_json5("scouting/multicast/enabled", "false")
-            .expect("scouting config");
-        let session = zenoh::open(config).await.expect("unable to open session");
-
-        let (state, _msg_rcv, _ready_rcv) = CellState::state_and_msg_rcv(
-            Sri::of_path("wiring").expect("srn"),
-            Gen::from_timestamp(&session.new_timestamp()),
-            SpawnLineage::default(),
-            session,
-            HashSet::new(),
-            Duration::from_secs(60),
-            1,
-            DEFAULT_MAX_DELIVERY_ATTEMPTS,
-            Attempts::default(),
-        );
+        let state = CellState::for_test(Sri::of_path("wiring").expect("srn"))
+            .await
+            .expect("unable to build a cell state");
 
         let engine = Engine::default();
         let mut linker = Linker::new(&engine);

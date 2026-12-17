@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use cell_protocol::node_tags::LiveTags;
-use cell_protocol::{Gen, Sri};
+use cell_protocol::{AttemptLimits, Gen, Sri};
 use std::borrow::ToOwned;
 
 use sorg_common::{
@@ -102,7 +102,7 @@ struct Runtime {
     wasm_environment: WasmEnvironment,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
-    max_delivery_attempts: u32,
+    limits: AttemptLimits,
     /// Delivery attempts per cell, kept across incarnations and dropped on undeploy.
     attempts: HashMap<Sri, Attempts>,
     cells: HashMap<Sri, CellHandle>,
@@ -156,7 +156,7 @@ impl Runtime {
             wasm_environment,
             mailbox_poll_interval: config.mailbox_poll_interval(),
             mailbox_batch_size: config.mailbox_batch_size(),
-            max_delivery_attempts: config.max_delivery_attempts(),
+            limits: config.attempt_limits(),
             attempts: HashMap::new(),
             cells: HashMap::new(),
             events,
