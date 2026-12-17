@@ -163,6 +163,19 @@ impl Ctx {
 
         let (connect, multicast_group) = self.discovery()?;
         apply_swarm_locator(&mut zenoh_config, &connect, multicast_group)?;
+        if connect.is_empty() {
+            // Zenoh tries the runtimes that answered the scouting one after another. One that is
+            // too busy to finish the handshake must not use up the whole scouting time, or the
+            // healthy ones behind it never get their turn.
+            for (key, ms) in [
+                ("transport/unicast/open_timeout", HANDSHAKE_TIMEOUT_MS),
+                ("scouting/timeout", SCOUTING_TIMEOUT_MS),
+            ] {
+                zenoh_config
+                    .insert_json5(key, &ms.to_string())
+                    .map_err(|err| anyhow::anyhow!("unable to set zenoh {key}: {err}"))?;
+            }
+        }
 
         let session = zenoh::open(zenoh_config)
             .await
@@ -293,6 +306,12 @@ fn hostname() -> Option<String> {
     let host = std::str::from_utf8(&buf[..len]).ok()?;
     (!host.is_empty()).then(|| host.to_owned())
 }
+
+/// How long one address of a scouted runtime may take for the handshake. A healthy runtime on the
+/// local network takes a few milliseconds.
+const HANDSHAKE_TIMEOUT_MS: u64 = 1_000;
+/// How long to look for a runtime to connect to: enough for several handshakes that time out.
+const SCOUTING_TIMEOUT_MS: u64 = 5_000;
 
 const SCOUT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// Floor for the per-ping reply window, so a very small `--timeout` still leaves
