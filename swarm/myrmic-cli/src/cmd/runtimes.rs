@@ -32,7 +32,7 @@ pub struct Runtimes {
 pub enum Cmd {
     /// List runtimes discovered started via `runtime start`
     ///
-    /// Displays status (running, stale, or unreadable)
+    /// Displays status (running, stale, or invalid)
     List(list::List),
     /// Start a runtime instance.
     ///
