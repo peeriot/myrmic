@@ -1,9 +1,14 @@
-//! Central inbound message dispatcher.
+//! Central message dispatcher.
 //!
-//! Instead of broadcasting every received [`NetworkMessage`] to every consumer and having each one
+//! Instead of broadcasting every [`NetworkMessage`] to every consumer and having each one
 //! re-filter (which wakes every task on every message and couples all consumers through one shared
 //! queue), a single dispatcher owns a routing table and delivers each message only to the
 //! consumer(s) that want it, through private per-consumer channels.
+//!
+//! Messages reach the dispatcher from two [`Origin`]s: received from the network
+//! ([`Origin::Remote`]), or sent by the session's own publishers, gets and queryables
+//! ([`Origin::Local`]). Subscribers and queryables only receive the messages whose origin their
+//! [`Locality`] admits.
 //!
 //! Each active consumer ([`Subscriber`](crate::ops::subscribe::Subscriber),
 //! [`Queryable`](crate::ops::queryable::Queryable), or in-flight
@@ -27,6 +32,8 @@ use zenoh_protocol::network::{
 use zenoh_protocol::zenoh::reply::ReplyBody;
 use zenoh_protocol::zenoh::{Err as ZErr, PushBody, Put, Reply, RequestBody, ResponseBody};
 
+use crate::ops::{Locality, Origin};
+
 /// Default number of consumer slots in a [`SubscriberPool`].
 ///
 /// Shared by subscribers, queryables and in-flight gets.
@@ -35,7 +42,7 @@ pub const DEFAULT_SLOTS: usize = 20;
 /// Default depth of each consumer's private channel.
 pub const DEFAULT_SLOT_DEPTH: usize = 4;
 
-/// Whether a push received on `incoming` belongs to a subscription declared on `declared`.
+/// Whether a message on `incoming` belongs to a subscriber or queryable declared on `declared`.
 ///
 /// Falls back to exact equality when either side is not a valid keyexpr.
 pub(crate) fn key_matches(declared: &str, incoming: &str) -> bool {
@@ -50,21 +57,26 @@ pub(crate) fn key_matches(declared: &str, incoming: &str) -> bool {
 /// A consumer's registration in the dispatcher's routing table.
 ///
 /// `redeclare` holds a clone of the `Declare` message the consumer sent when it declared itself, so
-/// the dispatcher can re-send it verbatim after a reconnect.
+/// the dispatcher can re-send it verbatim after a reconnect. It is `None` for a consumer that only
+/// accepts messages of its own session, which is never declared to the network.
 pub enum Route {
     /// A subscriber matching pushes whose keyexpr intersects `key`.
     Subscriber {
         /// The declared keyexpr.
         key: String,
+        /// Where the pushes this subscriber accepts may come from.
+        origin: Locality,
         /// The `DeclareSubscriber` message to re-send after a reconnect.
-        redeclare: NetworkMessage,
+        redeclare: Option<NetworkMessage>,
     },
     /// A queryable matching requests whose keyexpr intersects `key`.
     Queryable {
         /// The declared keyexpr.
         key: String,
+        /// Where the requests this queryable accepts may come from.
+        origin: Locality,
         /// The `DeclareQueryable` message to re-send after a reconnect.
-        redeclare: NetworkMessage,
+        redeclare: Option<NetworkMessage>,
     },
     /// An in-flight get matching responses by request id. Never re-declared.
     Get {
@@ -92,6 +104,8 @@ pub enum Routed {
         body: Option<ZBuf>,
         /// Optional request attachment.
         attachment: Option<ZBuf>,
+        /// Where the request comes from, which is where its responses must go.
+        origin: Origin,
     },
     /// A successful reply chunk for a get.
     Reply(ZBuf),
@@ -115,9 +129,13 @@ pub trait Dispatch {
     /// Obtain the receiver for the private channel of slot `idx`.
     fn receiver(&self, idx: usize) -> DynamicReceiver<'_, Routed>;
 
-    /// Route a received message to the matching slot(s), dropping (with a warning) on a full
-    /// channel so that a slow consumer only loses its own messages.
-    fn deliver(&self, msg: &NetworkMessage);
+    /// Route a message coming from `origin` to the matching slot(s), dropping (with a warning) on a
+    /// full channel so that a slow consumer only loses its own messages.
+    ///
+    /// Subscribers and queryables only receive messages whose `origin` their allowed origin admits.
+    /// Returns the number of slots the message was routed to, not counting the ones that dropped
+    /// it.
+    fn deliver(&self, msg: &NetworkMessage, origin: Origin) -> usize;
 
     /// Append a re-declare message for every registered subscriber/queryable to `out`.
     fn collect_redeclares(&self, out: &mut Vec<NetworkMessage>);
@@ -133,7 +151,9 @@ pub trait Dispatch {
 ///
 /// `SLOTS` is the number of concurrent consumers (subscribers + queryables + in-flight gets);
 /// `SLOT_DEPTH` is how many messages each consumer's private channel buffers before the dispatcher
-/// starts dropping for that consumer.
+/// starts dropping for that consumer. The local queryables a get reaches answer it without waiting
+/// for it to run, with a reply and a final each, so `SLOT_DEPTH` must be at least twice their
+/// number for the get to collect all of them.
 pub struct SubscriberPool<
     M: RawMutex = NoopRawMutex,
     const SLOTS: usize = DEFAULT_SLOTS,
@@ -157,14 +177,19 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize>
 
     /// Try to send `routed` to slot `idx`, warning (and dropping) if the channel is full.
     ///
+    /// Returns whether the message was sent.
+    ///
     /// NOTE: this (and `deliver`) run while the `routes` lock is held, and they allocate
     /// (`String`/`ZBuf` clones) and log. That is fine for the default single-executor
     /// `NoopRawMutex`, but instantiating [`SubscriberPool`] with an interrupt-masking mutex (e.g.
     /// `CriticalSectionRawMutex`) would allocate and log with interrupts disabled — avoid that.
-    fn try_route(&self, idx: usize, routed: Routed) {
-        if self.channels[idx].try_send(routed).is_err() {
+    fn try_route(&self, idx: usize, routed: Routed) -> bool {
+        let sent = self.channels[idx].try_send(routed).is_ok();
+        if !sent {
             warn!("Dropping message for consumer slot {}: channel full", idx);
         }
+
+        sent
     }
 }
 
@@ -204,7 +229,7 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
         self.channels[idx].dyn_receiver()
     }
 
-    fn deliver(&self, msg: &NetworkMessage) {
+    fn deliver(&self, msg: &NetworkMessage, origin: Origin) -> usize {
         match &msg.body {
             NetworkBody::Push(Push {
                 wire_expr,
@@ -213,20 +238,29 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
             }) => {
                 let key = wire_expr.suffix.as_ref();
                 self.routes.lock(|routes| {
+                    let mut routed = 0;
                     for (idx, slot) in routes.borrow().iter().enumerate() {
-                        if let Some(Route::Subscriber { key: declared, .. }) = slot
+                        if let Some(Route::Subscriber {
+                            key: declared,
+                            origin: allowed,
+                            ..
+                        }) = slot
+                            && allowed.admits(origin)
                             && key_matches(declared, key)
-                        {
-                            self.try_route(
+                            && self.try_route(
                                 idx,
                                 Routed::Push {
                                     key: String::from(key),
                                     payload: payload.clone(),
                                 },
-                            );
+                            )
+                        {
+                            routed += 1;
                         }
                     }
-                });
+
+                    routed
+                })
             }
             NetworkBody::Request(Request {
                 id,
@@ -237,11 +271,16 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
             }) => {
                 let key = wire_expr.as_str();
                 self.routes.lock(|routes| {
+                    let mut routed = 0;
                     for (idx, slot) in routes.borrow().iter().enumerate() {
-                        if let Some(Route::Queryable { key: declared, .. }) = slot
+                        if let Some(Route::Queryable {
+                            key: declared,
+                            origin: allowed,
+                            ..
+                        }) = slot
+                            && allowed.admits(origin)
                             && key_matches(declared, key)
-                        {
-                            self.try_route(
+                            && self.try_route(
                                 idx,
                                 Routed::Query {
                                     request_id: *id,
@@ -251,11 +290,16 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
                                         .ext_attachment
                                         .as_ref()
                                         .map(|a| a.buffer.clone()),
+                                    origin,
                                 },
-                            );
+                            )
+                        {
+                            routed += 1;
                         }
                     }
-                });
+
+                    routed
+                })
             }
             NetworkBody::Response(Response { rid, payload, .. }) => {
                 let routed = match payload {
@@ -264,14 +308,15 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
                         ..
                     }) => Routed::Reply(payload.clone()),
                     ResponseBody::Err(ZErr { payload, .. }) => Routed::ReplyErr(payload.clone()),
-                    _ => return,
+                    _ => return 0,
                 };
-                self.route_response(*rid, routed);
+
+                self.route_response(*rid, routed)
             }
             NetworkBody::ResponseFinal(ResponseFinal { rid, .. }) => {
-                self.route_response(*rid, Routed::Final);
+                self.route_response(*rid, Routed::Final)
             }
-            _ => {}
+            _ => 0,
         }
     }
 
@@ -280,7 +325,7 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
             for slot in routes.borrow().iter().flatten() {
                 match slot {
                     Route::Subscriber { redeclare, .. } | Route::Queryable { redeclare, .. } => {
-                        out.push(redeclare.clone());
+                        out.extend(redeclare.iter().cloned());
                     }
                     Route::Get { .. } => {}
                 }
@@ -298,7 +343,7 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize> Dispatch
                 | Route::Queryable {
                     redeclare: declared,
                     ..
-                } => declared == redeclare,
+                } => declared.as_ref() == Some(redeclare),
                 Route::Get { .. } => false,
             })
         })
@@ -309,20 +354,16 @@ impl<M: RawMutex, const SLOTS: usize, const SLOT_DEPTH: usize>
     SubscriberPool<M, SLOTS, SLOT_DEPTH>
 {
     /// Route a get response to the unique slot matching `request_id`.
-    fn route_response(&self, request_id: RequestId, routed: Routed) {
-        // Only one slot can match a given request id, so build `routed` once and hand it over.
-        let mut routed = Some(routed);
+    ///
+    /// Returns the number of slots the response was routed to (0 or 1).
+    fn route_response(&self, request_id: RequestId, routed: Routed) -> usize {
+        // Only one slot can match a given request id, so `routed` is handed to the first match.
         self.routes.lock(|routes| {
-            for (idx, slot) in routes.borrow().iter().enumerate() {
-                if let Some(Route::Get { request_id: rid }) = slot
-                    && *rid == request_id
-                {
-                    if let Some(routed) = routed.take() {
-                        self.try_route(idx, routed);
-                    }
-                    break;
-                }
-            }
-        });
+            let idx = routes.borrow().iter().position(
+                |slot| matches!(slot, Some(Route::Get { request_id: rid }) if *rid == request_id),
+            );
+
+            idx.map_or(0, |idx| usize::from(self.try_route(idx, routed)))
+        })
     }
 }

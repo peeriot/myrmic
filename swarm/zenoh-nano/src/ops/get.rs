@@ -23,6 +23,7 @@ use zenoh_protocol::zenoh::{ConsolidationMode, Query, RequestBody, ext::ValueTyp
 
 use crate::dispatch::{Dispatch, Route, Routed};
 use crate::network::OutgoingMessage;
+use crate::ops::{Locality, Origin};
 use crate::session::{Session, SessionError};
 
 pub use zenoh_protocol::core::Encoding;
@@ -56,6 +57,10 @@ struct GetSlot<'a> {
     dispatch: &'a dyn Dispatch,
     slot: usize,
     receiver: DynamicReceiver<'a, Routed>,
+    /// Finals still to come before the get is complete: one from the network if the query went
+    /// there, plus one per local queryable that took the query. The network count assumes the
+    /// session's peer is a Zenoh router, which answers each query with exactly one final.
+    pending_finals: usize,
 }
 
 impl Drop for GetSlot<'_> {
@@ -69,6 +74,18 @@ impl Drop for GetSlot<'_> {
 /// Construct with [`Get::new`], optionally configure via builder methods, then:
 /// - `.await` to receive the first reply, or
 /// - `.stream().await` to receive all replies as a stream.
+///
+/// The query reaches the remote queryables and the queryables of the same session that its allowed
+/// destination includes, [`Locality::Any`] by default. The get completes once every queryable it
+/// reached has sent its final.
+///
+/// A queryable of the same session puts its reply and final straight into the get's dispatcher
+/// slot, without waiting for the get to take the earlier responses. The queryables the query
+/// reached usually answer before the get runs again, so the slot channel, which holds `SLOT_DEPTH`
+/// responses (see [`SubscriberPool`](crate::dispatch::SubscriberPool)), takes the answers of at
+/// most `SLOT_DEPTH / 2` local queryables. The responses beyond it are dropped and the get waits
+/// until its timeout. Size `SLOT_DEPTH` to at least twice the number of local queryables a get
+/// reaches.
 pub struct Get<'a, M: RawMutex, S: AsRef<str>> {
     session: Session<'a, M>,
     query: S,
@@ -76,6 +93,7 @@ pub struct Get<'a, M: RawMutex, S: AsRef<str>> {
     payload: ZBuf,
     attachment: Option<ZBuf>,
     timeout: StdDuration,
+    destination: Locality,
 }
 
 impl<'a, M: RawMutex, S: AsRef<str>> Get<'a, M, S> {
@@ -88,6 +106,7 @@ impl<'a, M: RawMutex, S: AsRef<str>> Get<'a, M, S> {
             payload: ZBuf::empty(),
             attachment: None,
             timeout: DEFAULT_GET_TIMEOUT,
+            destination: Locality::Any,
         }
     }
 
@@ -115,10 +134,16 @@ impl<'a, M: RawMutex, S: AsRef<str>> Get<'a, M, S> {
         self
     }
 
+    /// Restrict the queryables the query reaches (default [`Locality::Any`]).
+    pub fn allowed_destination(mut self, destination: Locality) -> Self {
+        self.destination = destination;
+        self
+    }
+
     /// Perform the query and return all replies as a stream.
     ///
-    /// The stream ends when a matching `ResponseFinal` is received or when waiting for the next
-    /// response exceeds the timeout.
+    /// The stream ends when every queryable the query reached has sent its `ResponseFinal`, or when
+    /// waiting for the next response exceeds the timeout.
     pub async fn stream(self) -> Result<impl Stream<Item = GetResult> + 'a, SessionError>
     where
         S: 'a,
@@ -130,6 +155,7 @@ impl<'a, M: RawMutex, S: AsRef<str>> Get<'a, M, S> {
             payload,
             attachment,
             timeout,
+            destination,
         } = self;
 
         let (_request_id, slot) = send_get(
@@ -139,6 +165,7 @@ impl<'a, M: RawMutex, S: AsRef<str>> Get<'a, M, S> {
             payload,
             attachment,
             timeout,
+            destination,
         )
         .await?;
 
@@ -149,19 +176,25 @@ impl<'a, M: RawMutex, S: AsRef<str>> Get<'a, M, S> {
         };
 
         Ok(stream::unfold(state, |mut state| async move {
-            if state.done {
-                return None;
-            }
             let embassy_timeout = to_embassy_duration(state.timeout);
-            match with_timeout(embassy_timeout, next_get_response(&state.slot)).await {
-                Ok(GetResponse::Reply(payload)) => Some((GetResult::Ok(payload), state)),
-                Ok(GetResponse::Err(payload)) => Some((GetResult::Err(payload), state)),
-                Ok(GetResponse::Final) => None,
-                // Yield the timeout before ending, so a caller can tell "nobody
-                // answered in time" from "answered with nothing".
-                Err(_) => {
-                    state.done = true;
-                    Some((GetResult::Timeout, state))
+            loop {
+                if state.done || state.slot.pending_finals == 0 {
+                    return None;
+                }
+
+                match with_timeout(embassy_timeout, next_get_response(&mut state.slot)).await {
+                    Ok(GetResponse::Reply(payload)) => {
+                        return Some((GetResult::Ok(payload), state));
+                    }
+                    Ok(GetResponse::Err(payload)) => return Some((GetResult::Err(payload), state)),
+                    // `next_get_response` has counted it; keep going until the last one.
+                    Ok(GetResponse::Final) => {}
+                    // Yield the timeout before ending, so a caller can tell "nobody
+                    // answered in time" from "answered with nothing".
+                    Err(_) => {
+                        state.done = true;
+                        return Some((GetResult::Timeout, state));
+                    }
                 }
             }
         }))
@@ -181,62 +214,53 @@ impl<'a, M: RawMutex, S: AsRef<str> + 'a> IntoFuture for Get<'a, M, S> {
                 payload,
                 attachment,
                 timeout,
+                destination,
             } = self;
             let query_str = query.as_ref();
 
-            let (request_id, slot) =
-                send_get(session, query_str, encoding, payload, attachment, timeout).await?;
+            let (request_id, mut slot) = send_get(
+                session,
+                query_str,
+                encoding,
+                payload,
+                attachment,
+                timeout,
+                destination,
+            )
+            .await?;
 
             // Bound every wait locally. The dispatcher is lossy (a burst that overflows this get's
-            // slot channel can drop responses, including the terminating `Final`), so relying on the
-            // router-side `ext_timeout` alone could hang the caller forever if the `Final` is
+            // slot channel can drop responses, including a terminating `Final`), so relying on the
+            // router-side `ext_timeout` alone could hang the caller forever if a `Final` is
             // dropped. Mirror the `stream()` path and time out locally instead.
             let embassy_timeout = to_embassy_duration(timeout);
 
-            let result = match with_timeout(embassy_timeout, next_get_response(&slot)).await {
-                Ok(GetResponse::Reply(reply_payload)) => {
-                    trace!("Response for {} (rid={})", query_str, request_id);
-                    GetResult::Ok(reply_payload)
-                }
-                Ok(GetResponse::Err(err_payload)) => {
-                    trace!("Error response for {} (rid={})", query_str, request_id);
-                    GetResult::Err(err_payload)
-                }
-                Ok(GetResponse::Final) => {
-                    trace!(
-                        "Response for {} (rid={}) got final response without a reply",
-                        query_str, request_id
-                    );
-                    return Ok(GetResult::NoReply);
-                }
-                Err(_) => {
-                    trace!(
-                        "Query {} (rid={}) timed out with no response",
-                        query_str, request_id
-                    );
-                    return Ok(GetResult::Timeout);
-                }
-            };
-
-            // We already have the reply; wait for the `Final` terminator but don't block forever if
-            // it was dropped - return what we have once the timeout elapses.
-            loop {
-                match with_timeout(embassy_timeout, next_get_response(&slot)).await {
-                    Ok(GetResponse::Final) => {
-                        trace!("Query {} got the response", request_id);
-                        return Ok(result);
+            // The single-shot API keeps the first reply, and waits for the finals of every
+            // queryable the query reached, but does not block forever if one was dropped: it
+            // returns what it has once the timeout elapses.
+            let mut result = None;
+            while slot.pending_finals > 0 {
+                match with_timeout(embassy_timeout, next_get_response(&mut slot)).await {
+                    Ok(GetResponse::Reply(reply_payload)) => {
+                        trace!("Response for {} (rid={})", query_str, request_id);
+                        result.get_or_insert(GetResult::Ok(reply_payload));
                     }
-                    // A further reply (multi-reply query); the single-shot API keeps the first.
-                    Ok(_) => {}
+                    Ok(GetResponse::Err(err_payload)) => {
+                        trace!("Error response for {} (rid={})", query_str, request_id);
+                        result.get_or_insert(GetResult::Err(err_payload));
+                    }
+                    Ok(GetResponse::Final) => {
+                        trace!("Final response for {} (rid={})", query_str, request_id);
+                    }
                     Err(_) => {
-                        trace!(
-                            "Query {} timed out waiting for final; returning reply",
-                            request_id
-                        );
-                        return Ok(result);
+                        trace!("Query {} (rid={}) timed out", query_str, request_id);
+
+                        return Ok(result.unwrap_or(GetResult::Timeout));
                     }
                 }
             }
+
+            Ok(result.unwrap_or(GetResult::NoReply))
         })
     }
 }
@@ -256,11 +280,16 @@ async fn send_get<'a, M: RawMutex>(
     payload: ZBuf,
     attachment: Option<ZBuf>,
     timeout: StdDuration,
+    destination: Locality,
 ) -> Result<(RequestId, GetSlot<'a>), SessionError> {
     let request_id = session.get_new_rid();
 
-    // Grab the publisher before claiming a slot so an early failure doesn't leak a slot.
-    let request_publisher = session.publisher()?;
+    // Grab the publisher before claiming a slot so an early failure doesn't leak a slot. A get
+    // that never reaches the network needs no outgoing slot.
+    let request_publisher = destination
+        .includes_remote()
+        .then(|| session.publisher())
+        .transpose()?;
     let dispatch = session.dispatch();
     let (slot, receiver) = session.register(Route::Get { request_id })?;
 
@@ -272,30 +301,41 @@ async fn send_get<'a, M: RawMutex>(
 
     let wire_expression = WireExpr::empty().with_suffix(query);
     debug!("Querying: {}", query);
-    request_publisher
-        .publish(OutgoingMessage {
-            body: NetworkBody::Request(Request {
-                id: request_id,
-                wire_expr: wire_expression.to_owned(),
-                ext_qos: NQoSType::REQUEST,
-                ext_tstamp: None,
-                ext_nodeid: NodeIdType::default(),
-                ext_ts_stack: None,
-                ext_target: QueryTarget::default(),
-                ext_budget: None,
-                ext_timeout: Some(timeout),
-                payload: RequestBody::Query(Query {
-                    consolidation: ConsolidationMode::Monotonic,
-                    parameters: String::default(),
-                    ext_sinfo: None,
-                    ext_body: body,
-                    ext_attachment: attachment.map(|buffer| query::ext::AttachmentType { buffer }),
-                    ext_unknown: Vec::new(),
-                }),
+    let msg = OutgoingMessage {
+        body: NetworkBody::Request(Request {
+            id: request_id,
+            wire_expr: wire_expression.to_owned(),
+            ext_qos: NQoSType::REQUEST,
+            ext_tstamp: None,
+            ext_nodeid: NodeIdType::default(),
+            ext_ts_stack: None,
+            ext_target: QueryTarget::default(),
+            ext_budget: None,
+            ext_timeout: Some(timeout),
+            payload: RequestBody::Query(Query {
+                consolidation: ConsolidationMode::Monotonic,
+                parameters: String::default(),
+                ext_sinfo: None,
+                ext_body: body,
+                ext_attachment: attachment.map(|buffer| query::ext::AttachmentType { buffer }),
+                ext_unknown: Vec::new(),
             }),
-            reliability: Reliability::default(),
-        })
-        .await;
+        }),
+        reliability: Reliability::default(),
+    };
+
+    // Count one final for a query sent to the network. This assumes the session's peer is a Zenoh
+    // router (how zenoh-nano is deployed), which answers each query with exactly one final. A peer
+    // linked directly sends one final per matching queryable, or none, so the get may then end
+    // early or only on its timeout.
+    let mut pending_finals = 0;
+    if let Some(request_publisher) = request_publisher {
+        request_publisher.publish(msg.clone()).await;
+        pending_finals += 1;
+    }
+    if destination.includes_local() {
+        pending_finals += dispatch.deliver(&msg, Origin::Local);
+    }
 
     Ok((
         request_id,
@@ -303,18 +343,23 @@ async fn send_get<'a, M: RawMutex>(
             dispatch,
             slot,
             receiver,
+            pending_finals,
         },
     ))
 }
 
-/// Awaits the next response for a get. The dispatcher has already filtered by request id, so this
-/// simply maps the routed payload; unexpected variants are ignored defensively.
-async fn next_get_response(slot: &GetSlot<'_>) -> GetResponse {
+/// Awaits the next response for a get, counting a final off `pending_finals`. The dispatcher has
+/// already filtered by request id, so this simply maps the routed payload; unexpected variants are
+/// ignored defensively.
+async fn next_get_response(slot: &mut GetSlot<'_>) -> GetResponse {
     loop {
         match slot.receiver.receive().await {
             Routed::Reply(payload) => break GetResponse::Reply(payload),
             Routed::ReplyErr(payload) => break GetResponse::Err(payload),
-            Routed::Final => break GetResponse::Final,
+            Routed::Final => {
+                slot.pending_finals = slot.pending_finals.saturating_sub(1);
+                break GetResponse::Final;
+            }
             // The dispatcher only ever routes responses to a get slot. Any other variant is an
             // internal routing bug: panic in debug/test builds, log and skip in release.
             _ => {

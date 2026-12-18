@@ -21,12 +21,14 @@ use zenoh_protocol::network::{
 
 use crate::dispatch::{Dispatch, Route, Routed};
 use crate::network::OutgoingMessage;
+use crate::ops::Locality;
 use crate::session::{Session, SessionError};
 
 /// Zenoh Subscriber
 ///
 /// Receives matching messages from its own dispatcher channel; the central dispatcher does the
-/// keyexpr matching once and only delivers pushes that intersect this subscriber's key.
+/// keyexpr matching once and only delivers pushes that intersect this subscriber's key and come
+/// from an origin the subscriber allows, [`Locality::Any`] by default.
 ///
 /// Dropping it frees its dispatcher slot and undeclares it to the router if the queue of outgoing
 /// messages has room, which it does not wait for. When it has none, the router still routes
@@ -45,10 +47,13 @@ pub struct Subscriber<'a, S> {
     slot: usize,
     /// Whether the dispatcher slot is still claimed
     registered: bool,
-    /// Whether the undeclaration is in the queue of outgoing messages
+    /// Whether there is nothing to undeclare to the router: the undeclaration is in the queue of
+    /// outgoing messages, or the subscriber was never declared to it
     undeclared: bool,
     receiver: DynamicReceiver<'a, Routed>,
     key: S,
+    /// Which publications the subscriber receives
+    origin: Locality,
 }
 
 impl<'a, S: AsRef<str>> Subscriber<'a, S> {
@@ -57,22 +62,41 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
         self.key.as_ref().into()
     }
 
-    /// Declares the subscriber to the Network
+    /// The publications the subscriber receives
+    pub fn allowed_origin(&self) -> Locality {
+        self.origin
+    }
+
+    /// Declares the subscriber to the Network, receiving publications from [`Locality::Any`]
     pub async fn declare<M: RawMutex>(
         session: Session<'a, M>,
         key: S,
     ) -> Result<Self, SessionError> {
-        let sid = session.get_new_sid();
+        Self::declare_with_allowed_origin(session, key, Locality::Any).await
+    }
 
+    /// Declares the subscriber, receiving only the publications whose origin `origin` includes
+    ///
+    /// A subscriber restricted to [`Locality::SessionLocal`] is not declared to the Network.
+    pub async fn declare_with_allowed_origin<M: RawMutex>(
+        session: Session<'a, M>,
+        key: S,
+        origin: Locality,
+    ) -> Result<Self, SessionError> {
         debug!("Subscriber declare {}", key.as_ref());
 
-        let msg = build_declare_msg(sid, key.as_ref());
+        let sid = session.get_new_sid();
+        let msg = origin
+            .includes_remote()
+            .then(|| build_declare_msg(sid, key.as_ref()));
 
-        // Grab the publisher before claiming a slot so an early failure doesn't leak a slot.
-        let publisher = session.publisher()?;
+        // Grab the publisher before claiming a slot so an early failure doesn't leak a slot. A
+        // subscriber that is not declared to the network needs no outgoing slot.
+        let publisher = msg.is_some().then(|| session.publisher()).transpose()?;
         let dispatch = session.dispatch();
         let (slot, receiver) = session.register(Route::Subscriber {
             key: String::from(key.as_ref()),
+            origin,
             redeclare: msg.clone(),
         })?;
 
@@ -85,13 +109,16 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
             sid,
             slot,
             registered: true,
-            undeclared: false,
+            undeclared: msg.is_none(),
             receiver,
             key,
+            origin,
         };
         // Send the initial declare to the router. Re-declaration after a reconnect is handled
         // centrally by the dispatcher via the `redeclare` message stored above.
-        publisher.publish(msg).await;
+        if let (Some(publisher), Some(msg)) = (publisher, msg) {
+            publisher.publish(msg).await;
+        }
 
         Ok(subscriber)
     }
@@ -121,13 +148,17 @@ impl<'a, S: AsRef<str>> Subscriber<'a, S> {
         );
         debug!("Subscriber undeclare {} on {}", self.sid, self.key.as_ref());
 
-        let publisher = session.publisher()?;
+        let publisher = (!self.undeclared)
+            .then(|| session.publisher())
+            .transpose()?;
         // Freed first, so that a transport session opening meanwhile does not leave the subscriber
         // declared
         self.dispatch.unregister(self.slot);
         self.registered = false;
-        publisher.publish(build_undeclare_msg(self.sid)).await;
-        self.undeclared = true;
+        if let Some(publisher) = publisher {
+            publisher.publish(build_undeclare_msg(self.sid)).await;
+            self.undeclared = true;
+        }
 
         Ok(())
     }

@@ -28,6 +28,7 @@ use crate::link::{LinkReceive, LinkSend};
 use crate::network::{
     IncomingMessage, Network, NetworkError, NetworkReceive, NetworkSend, OutgoingMessage,
 };
+use crate::ops::Origin;
 use crate::ops::publish::MAX_PUBLISHERS;
 use crate::ops::queryable;
 use crate::ops::subscribe;
@@ -230,6 +231,11 @@ impl<'a, M: RawMutex> Session<'a, M> {
             // Not ideal but this should be set very early in the session
             Timer::after(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Return our ZID if the session runner has already started, without waiting for it.
+    pub(crate) fn try_zid(&self) -> Option<ZenohIdProto> {
+        self.resources.zid.lock(core::cell::Cell::get)
     }
 
     /// Return the peer ZID
@@ -467,7 +473,7 @@ impl<'a, M: RawMutex> SessionRunner<'a, M> {
                     {
                         clock.observe(ts);
                     }
-                    self.dispatch.deliver(&msg);
+                    self.dispatch.deliver(&msg, Origin::Remote);
                 }
                 // `Close` is not routed to consumers; a genuine peer close will
                 // surface as a transport error on the next receive and end the session.
