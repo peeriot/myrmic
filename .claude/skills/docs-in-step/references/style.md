@@ -1,26 +1,27 @@
-# House style of the CLI reference
+# CLI reference page conventions
 
-This describes how the CLI reference pages (`doc/chapters/10_reference/02_myrmic-cli/`) are written
-today. New text on these pages matches it, so an edit does not stand out from the page around it.
+The prose rules for every page are in the **Writing style guide**,
+`doc/chapters/14_contribution/01_writing-style-guide.md`: spelling (British, -ise), terms and their
+capitals (section 13), punctuation, numbers, code formatting, and links. Read it before you write.
+New and changed text follows it.
 
-Where the pages disagree with each other, one convention is chosen below and the outliers are named.
-Do not fix the outliers as a side effect of another change; fix them in a change of their own.
-
-The *Peeriot writing style guide* (a draft, not yet adopted) sets different rules on several
-points. Until it is adopted, these pages keep their own conventions. The differences are listed at
-the end of this file so they can be decided in one place.
+This file adds what the guide leaves to the page template: how the CLI reference pages
+(`doc/chapters/10_reference/02_myrmic-cli/`) are laid out, so a new option or example has the same
+shape as the ones around it. Where the pages disagree with each other, one convention is chosen
+below and the outliers are named. Do not fix the outliers, or restyle sentences the change does not
+otherwise touch, as a side effect of another change; that happens in a conversion change of its own
+(see the end of this file).
 
 ## Voice
 
-- **Name lines and example lead-ins are imperative**: "Send a command to a deployed cell",
-  "Deploy a cell under a specific name:".
+- **Name lines and example lead-ins are imperative**: "Send a Command to a deployed Cell",
+  "Deploy a Cell under a specific name:".
 - **Option descriptions are third-person present, or a noun phrase**: "Sets the runtime instance
   name. Defaults to `default`.", "TCP port to bind the gateway on. Defaults to `8080`."
 - **Description sections** open by restating the Name line as a sentence, then explain in plain
   present tense. "You" is used sparingly, where the reader has to act: "Use this if you started
-  your runtime with a custom `--pid-path`."
+  the Node with a custom `--pid-path`."
 - **State the default at the end of the option**, as its own sentence: "Defaults to `2.5s`."
-- No hype, no "simply", "easy", "just" (as a minimiser), "obviously", "please".
 
 Do:
 
@@ -34,16 +35,14 @@ Don't:
 >
 > Simply pass this flag if you just want a quick one-off listing!
 
-## Spelling and punctuation
+## Separators
 
-- **American spelling**: behavior, initialize, organize, color. (The style guide prefers British;
-  see Divergences.) Code and quoted output keep their own spelling either way.
+Spelling and punctuation follow the guide (section 5). One template convention is specific to these
+pages:
+
 - **Separator**: the Name line and argument lists use a spaced hyphen ` - `. Do not introduce em
   dashes; three pages have them (`14_tags.md`, `01_new.md`, and `06_cells/01_status.md`, where
   `—` is a literal value the CLI prints, which is correct there).
-- **Serial comma**: used ("`running`, `stale`, or `unreadable`").
-- **Abbreviations** such as "e.g." appear in option text ("e.g. `500ms`, `2.5s`, `1m`"). Keep them
-  where they are; in new text prefer "for example".
 
 ## Code and commands
 
@@ -63,7 +62,7 @@ Each option is a code-span line, a blank line, then the description paragraph:
 ```markdown
 `--interval DURATION`
 
-Time between refreshes while live, e.g. `500ms`, `2.5s`, `1m`. Defaults to `2.5s`.
+Time between refreshes while live, for example `500ms`, `2.5s`, or `1m`. Defaults to `2.5s`.
 ```
 
 - A flag with a short form joins both with ` / `. Pages differ on the order: 8 entries write the
@@ -98,19 +97,19 @@ Positional arguments are listed in the Description as a bulleted list, upper cas
 then a spaced hyphen, then "required." or "optional.", then what it does:
 
 ```markdown
-- `SRI/SRN` - required. Identifies the target cell, either by its SRI (UUID) or by its SRN name.
+- `SRI/SRN` - required. Identifies the target Cell, either by its SRI (UUID) or by its SRN.
 - `PAYLOAD` - optional. Specifies data to pass to the command.
 ```
 
 A page with a single optional argument may say it in a sentence instead: "If no `SRI/SRN` is
-provided, all deployed cells are listed." Follow what the page already does.
+provided, all deployed Cells are listed." Follow what the page already does.
 
 ## Examples
 
 A numbered list. Each item is a lead-in sentence ending in a colon, then a `bash` block:
 
 ````markdown
-1. Inspect a specific cell:
+1. Inspect a specific Cell:
 
 ```bash
 myrmic cells status my-cell
@@ -149,25 +148,26 @@ A blockquote with a bold label, used rarely:
 `> **Note:**` for something the reader must not miss that is not a risk. No `:::note` admonitions:
 they do not survive in the plain-text copy.
 
-## Divergences from the Peeriot writing style guide
+## Older text on these pages
 
-The draft guide and these pages disagree on the points below. Until the guide is adopted and the
-pages are converted in a change of their own, **these pages keep their own convention**.
+Most CLI pages were written before the guide was adopted, so you will meet older forms next to the
+text you write. Write the guide's form in new and changed text; leave the older form in sentences the
+change does not otherwise touch. A page converted as a whole is a change of its own, made by a
+person, after which the proofreading baseline moves (`docs-proofread/references/baseline.md`).
 
-| Topic | CLI pages today | Peeriot writing style guide |
+| Topic | Older text on CLI pages | New text (the guide) |
 | --- | --- | --- |
 | Spelling | American (behavior, initialize) | British, -ise (behaviour, initialise) |
-| Defined terms | lower case: cell, node, swarm, application | Capitalised in the defined sense: Cell, Node, Swarm, Application. The book's own Glossary already capitalises |
-| Runtime | "runtime" for a running Myrmic process, throughout | "Node" in prose; "runtime" only in three restricted uses |
-| Application | "application suite", "app spec" appear | "Application", "application specification", "bundle" |
-| Dashes | spaced hyphen ` - ` as a separator; a few em dashes | no em or en dashes; comma, colon, or brackets |
+| Defined terms | lower case: cell, node, swarm, application | Capitalised in the defined sense: Cell, Node, Swarm, Application |
+| Runtime | "runtime" for a running Myrmic process, throughout | "Node" in prose; "runtime" in the `myrmic runtimes` command names and as "Wasm runtime" |
+| Application | "application suite", "app spec" | "Application", "application specification", "bundle" |
+| Wasm | "wasm" in prose | "WebAssembly" on first use on a page, "Wasm" after |
+| Dashes | a few em dashes | no em or en dashes; comma, colon, or brackets |
 | Abbreviations | "e.g." in option text | "for example" |
-| Frontmatter | none on command pages; `sidebar_label` on the index | `title` and `description` on every page |
-| Global flags | repeated on each page (`-v`, `-h`, and on some pages `--connect`, `--multicast-group`) | "One home per fact": state once, link elsewhere |
 | Heading case | mixed ("Payload Encoding", "See Also") | sentence case |
-| Contractions | occasional ("can't", "it's") | none in product docs |
+| Contractions | occasional ("can't", "it's") | none |
 
-Rules both agree on, which apply now: active voice, present tense, no hype, no "simply"/"easy",
-code format for commands and values, `bash` blocks without a prompt, descriptive link text, relative
-links, plain markdown, no internal labels or working notes (`TODO`, `TBD`, `FIXME`), and only
-confirmed claims.
+Two points of the guide wait for that conversion, because applying them to one entry would break the
+page's layout: frontmatter with `title` and `description` on every command page, and stating the
+global flags (`-v`, `-h`, `--connect`, `--multicast-group`) once instead of on every page. Until a
+page is converted, keep its layout.

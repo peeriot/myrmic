@@ -32,8 +32,11 @@ when a change affects what those readers do or expect.
   qualify or correct it leaves the page saying the same thing twice; over many changes pages fill
   up with corrections. Statements about anything else stay word for word, with the page's
   structure, order, and conventions. A reviewer should be able to see why each statement changed.
-- **Match the page.** New text follows the conventions of the page it goes into: spelling, term
-  capitalisation, option format. See `references/style.md`. Do not "fix" the rest of the page.
+- **Write to the style guide, in the page's layout.** New and changed text follows the Writing
+  style guide (`doc/chapters/14_contribution/01_writing-style-guide.md`): British spelling, lexicon terms with their capitals, and its punctuation.
+  It keeps the page's layout: section order, option format, the fixed `-v`/`-h` text
+  (`references/style.md`). Do not restyle statements the change does not otherwise touch; a page
+  is converted to the guide as a whole in a change of its own.
 - **Say only what the code confirms.** Every default, limit, alias, and behaviour you write is
   checked against the source (`references/accuracy-checklist.md`). If you cannot confirm it, leave
   it out and say so in the PR description. Never write a guess or a placeholder.
@@ -206,9 +209,11 @@ Use this when given a documentation issue, by hand or through `doc/tools/docs-ep
 
 ## Reference files
 
-- `references/style.md`: how the book writes, with real examples, and where it differs from the
-  Peeriot writing style guide.
-- `references/lexicon.md`: the book's terms and how they are written.
+- The Writing style guide, `doc/chapters/14_contribution/01_writing-style-guide.md`: the prose rules and the lexicon (section 13) for every page.
+- `references/style.md`: the layout of CLI reference pages, with real examples, and the older forms
+  you will meet on them.
+- `references/lexicon.md`: what the CLI pages add to the guide's lexicon: older forms, command
+  names, and the status words the CLI prints.
 - `references/page-types.md`: templates for a command page and the index, with model pages.
 - `references/accuracy-checklist.md`: what to check against the code, with real errors as
   examples.

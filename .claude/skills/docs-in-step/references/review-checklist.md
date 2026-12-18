@@ -33,12 +33,12 @@ that changes code under a path some book page lists in `covers:` gets these chec
 - Is each fact stated once in its section? A new sentence that repeats or qualifies an existing
   one should have been merged into it, and a rewritten statement must keep every fact that is
   still true.
-- Does new text match the page's conventions (`style.md`): spelling, term case, option format,
-  the fixed `-v`/`-h` text?
+- Does new text follow the Writing style guide (spelling, lexicon terms and their capitals,
+  punctuation) and the page's layout (`style.md`): option format, the fixed `-v`/`-h` text?
 
 ## Words and mechanics
 
-- Terms as in `lexicon.md`, with the page's capitalisation.
+- Terms as in the guide's lexicon (section 13), capitalised in their defined sense.
 - No hype or minimisers ("simply", "easy", "just" meaning "merely").
 - Commands, flags, and values in code format; `bash` blocks without `$`; descriptive link text;
   relative links.

@@ -31,6 +31,6 @@ Book pages under `doc/chapters/` list the source files they document in a `cover
 - Anything the change removes or renames is gone from every page, including examples, tutorials, and the CLI index.
 - Each doc change follows from the code change; wording changed for style alone belongs in another pull request.
 - New defaults, limits, aliases, and behaviour match the code, and the code names a page adds exist.
-- The new text is as plain and short as the human-written text around it.
+- The new text is as plain and short as the human-written text around it, and follows the [Writing style guide](../doc/chapters/14_contribution/01_writing-style-guide.md): British spelling and lexicon terms in new text, even where older text on the page differs.
 
 Escalate when a user-visible change has no doc change and no credible `Docs: none` reason, or when a page states behaviour the code does not have. Wording and length alone are not a reason to escalate; note them in the summary. Say in the summary which pages changed and whether they match the code.

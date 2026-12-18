@@ -104,7 +104,8 @@ section "Names (report)"
 cli_json="target/docs-tools/myrmic-cli.json"
 json_args=()
 [ -f "$cli_json" ] && json_args=(--cli-json "$cli_json")
-python3 doc/tools/check-doc-names.py --base "$base" "${json_args[@]}"
+# ${a[@]+"${a[@]}"} keeps an empty array working under set -u on bash 3.2 (macOS).
+python3 doc/tools/check-doc-names.py --base "$base" ${json_args[@]+"${json_args[@]}"}
 
 if ! $ci; then
     section "CLI completeness (report)"

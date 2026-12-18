@@ -1,0 +1,12 @@
+# Arrows in prose (Writing style guide, section 5): a flow of two steps is a sentence; a longer one
+# is a diagram. Vale skips code, where arrows such as `->` belong.
+extends: existence
+message: "Replace the arrow ('%s') with words, or draw the flow as a diagram."
+level: warning
+nonword: true
+tokens:
+  - "→"
+  - "←"
+  - "⇒"
+  - "⟶"
+  - '(?<![-<])--?>(?!>)'

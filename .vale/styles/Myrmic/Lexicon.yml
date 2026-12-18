@@ -1,10 +1,16 @@
-# Only forms that both the book and the draft Peeriot writing style guide reject.
-# Points where the two disagree (spelling, capitalised terms, "runtime", "e.g.") are not here.
+# The lexicon's "do not use" forms that a script can check without reading the sentence
+# (Writing style guide, section 13). Terms whose right form depends on meaning, such as
+# "node" or "runtime", are left to review.
 extends: substitution
 message: "Use '%s' instead of '%s'."
 level: warning
 ignorecase: false
 swap:
-  WASM: wasm
+  WASM: Wasm
+  wasm: Wasm
   Web[ -]?[Aa]ssembly|Webassembly: WebAssembly
   PeerIo[Tt]: Peeriot
+  EdgeVance: Edgevance
+  '[Aa]pp spec': application specification
+  '[Aa]pplication spec\b': application specification
+  '[Aa]pplication suites?': Application
