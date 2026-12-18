@@ -23,6 +23,8 @@ INFO  runtime "node1" pid file: /run/user/1000/myrmic/node1.pid
 INFO  Starting runtime "node1"(112a7f3f15aa4f7ead00258a4c8c609a)
 ```
 
+The first runtime listens on port 7447. Each further one on the same machine warns that the port is in use and takes a random one, which is fine here.
+
 Give them a few seconds to find each other, then look at the swarm:
 
 ```bash

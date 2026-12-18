@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use cell_protocol::{Gen, MailboxEvent, Sri};
+use cell_protocol::{AttemptLimits, Gen, MailboxEvent, Sri};
 use myrmic_common::cells::{CreateTimerRequest, Event};
 use opentelemetry::KeyValue;
 use sorg_common::{bail, custom_err};
@@ -161,7 +161,7 @@ impl CellMessageHandler {
         event_handlers: HashSet<String>,
         mailbox_poll_interval: Duration,
         mailbox_batch_size: usize,
-        max_delivery_attempts: u32,
+        limits: AttemptLimits,
         attempts: Attempts,
     ) -> (Self, mpsc::Receiver<IncomingMessage>, oneshot::Receiver<()>) {
         let (message_tx, message_rx) = mpsc::channel(QUEUE_CAPACITY);
@@ -175,7 +175,7 @@ impl CellMessageHandler {
             message_tx.clone(),
             mailbox_poll_interval,
             mailbox_batch_size,
-            max_delivery_attempts,
+            limits,
             attempts,
         );
 

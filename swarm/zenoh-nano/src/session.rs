@@ -10,7 +10,7 @@ use embassy_sync::blocking_mutex;
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, RawMutex};
 use embassy_sync::channel::DynamicReceiver;
 use embassy_sync::mutex::Mutex;
-use embassy_sync::pubsub::{DynPublisher, DynSubscriber, PubSubChannel};
+use embassy_sync::pubsub::{DynImmediatePublisher, DynPublisher, DynSubscriber, PubSubChannel};
 use embassy_time::{Duration, TimeoutError, Timer, with_timeout};
 
 use portable_atomic::{AtomicU16, AtomicU32, Ordering};
@@ -29,6 +29,8 @@ use crate::network::{
     IncomingMessage, Network, NetworkError, NetworkReceive, NetworkSend, OutgoingMessage,
 };
 use crate::ops::publish::MAX_PUBLISHERS;
+use crate::ops::queryable;
+use crate::ops::subscribe;
 use crate::transport::SessionConfig;
 
 /// Pool of `PubSub` Publishers
@@ -186,6 +188,12 @@ impl<'a, M: RawMutex> Session<'a, M> {
             .outgoing
             .dyn_publisher()
             .map_err(|_| SessionError::NoPublishCapacity)
+    }
+
+    /// Obtain a publisher of outgoing messages that never waits for room in their queue, and does
+    /// not use up one of the queue's publisher slots
+    pub(crate) fn immediate_publisher(&self) -> DynImmediatePublisher<'a, OutgoingMessage> {
+        self.resources.outgoing.dyn_immediate_publisher()
     }
 
     /// Claim a dispatcher slot for `route`, returning its index and private-channel receiver.
@@ -412,7 +420,16 @@ impl<'a, M: RawMutex> SessionRunner<'a, M> {
         // draining that channel until `outgoing` is being polled.
         let incoming = async {
             for msg in redeclares {
-                redeclare_publisher.publish(msg).await;
+                redeclare_publisher.publish(msg.clone()).await;
+                // A consumer undeclared since the re-declares were collected may have queued its
+                // undeclaration before the re-declare, which leaves it declared, so undeclare it
+                // again. This runs in the same poll as the publish, so a consumer undeclared
+                // later queues its undeclaration after the re-declare.
+                if !self.dispatch.is_declared(&msg)
+                    && let Some(undeclare) = undeclare_msg(&msg)
+                {
+                    redeclare_publisher.publish(undeclare).await;
+                }
             }
             self.incoming(&mut network.receive, &network.config).await
         };
@@ -506,5 +523,22 @@ impl<'a, M: RawMutex> SessionRunner<'a, M> {
                 }
             }
         }
+    }
+}
+
+/// Build the undeclaration matching `redeclare`, the re-declare of a subscriber or a queryable.
+fn undeclare_msg(redeclare: &OutgoingMessage) -> Option<OutgoingMessage> {
+    let NetworkBody::Declare(declare) = &redeclare.body else {
+        return None;
+    };
+
+    match &declare.body {
+        DeclareBody::DeclareSubscriber(subscriber) => {
+            Some(subscribe::build_undeclare_msg(subscriber.id))
+        }
+        DeclareBody::DeclareQueryable(queryable) => {
+            Some(queryable::build_undeclare_msg(queryable.id))
+        }
+        _ => None,
     }
 }

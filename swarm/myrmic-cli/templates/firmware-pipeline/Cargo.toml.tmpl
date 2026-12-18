@@ -16,6 +16,35 @@ firmware = "esp32"
 [profile.release]
 lto = "thin"
 
+# Size-oriented overrides for the crates that carry most of the firmware's code.
+[profile.release.package."{{name}}"]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.esp-watchdog]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.cell-db-service]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release.package.esp-network]
+opt-level = "s"
+codegen-units = 1
+
+[profile.dev.package."{{name}}"]
+codegen-units = 1
+
+[profile.dev.package.esp-watchdog]
+codegen-units = 1
+
+[profile.dev.package.cell-db-service]
+codegen-units = 1
+
+[profile.dev.package.esp-network]
+codegen-units = 1
+
 [features]
 default = ["{{chip}}", "pipeline"]
 

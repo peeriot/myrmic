@@ -393,6 +393,21 @@ impl CommandStream {
         }
     }
 
+    /// Puts back every command read but not handed out.
+    ///
+    /// The next read then starts at the head of the mailbox again, and at once. For a command
+    /// that is to be retried before the ones behind it, after its [`Settlement::Retry`] was
+    /// reported.
+    pub fn rewind(&mut self) {
+        let now = Instant::now();
+        for command in self.queued.drain(..) {
+            self.dispatched
+                .settle(&command.receipt.msg_id, Settlement::Retry, now);
+        }
+
+        self.last_batch.clear();
+    }
+
     /// Applies every outcome reported since the last read, and forgets the
     /// consumed ids old enough that no view can still be carrying them.
     ///
@@ -859,6 +874,8 @@ impl CommandMetrics {
 
 #[cfg(test)]
 mod tests {
+    use cell_protocol::CellAttachment;
+
     use super::*;
 
     fn id(n: u8) -> models::Id {
@@ -976,5 +993,47 @@ mod tests {
         dispatched.settle(&id(1), Settlement::Consumed, now);
 
         assert_eq!(dispatched.consumed.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rewinding_puts_back_what_was_not_handed_out() -> zenoh::Result<()> {
+        let mut config = zenoh::Config::default();
+        config.insert_json5("scouting/multicast/enabled", "false")?;
+        let session = zenoh::open(config).await?;
+        let mut stream = CommandStream::open(
+            Client::new(&session),
+            Sri::from_target("cell_a")?,
+            Duration::from_secs(60),
+            10,
+        )
+        .await;
+        let payload = postcard::to_allocvec(&MailboxCommand {
+            cmd: "increment".try_into()?,
+            payload: None,
+            attachment: CellAttachment::default(),
+        })?;
+        let rows = (1..=3).map(|n| (id(n), payload.clone())).collect();
+        let mut batch = HashSet::new();
+
+        stream.queue_window(rows, Instant::now(), &mut batch).await;
+        stream.last_batch = batch;
+        let handed_out = stream.next().await;
+        stream.rewind();
+
+        let now = Instant::now();
+        assert_eq!(
+            handed_out.map(|command| command.receipt.msg_id),
+            Some(id(1))
+        );
+        assert!(stream.queued.is_empty());
+        assert!(stream.last_batch.is_empty(), "the next read must not park");
+        assert!(
+            stream.dispatched.suppresses(&id(1), now),
+            "still handed out"
+        );
+        assert!(!stream.dispatched.suppresses(&id(2), now));
+        assert!(!stream.dispatched.suppresses(&id(3), now));
+
+        Ok(())
     }
 }

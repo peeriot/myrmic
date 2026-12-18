@@ -34,6 +34,19 @@ const DEAD_LETTER_SRI: &str = "dead_letter_cell";
 const EVENT_DEAD_LETTER_DONE: &str = "dl_done";
 const DEAD_LETTER_WAIT: Duration = Duration::from_secs(10);
 
+// --- Temporary failure constants ---
+const SHARED_COUNTER: Fixture = Fixture {
+    dir: "../../tests/fixtures/cell-shared-counter-logic",
+    name: SHARED_COUNTER_CELL_NAME,
+};
+const SHARED_COUNTER_CELL_NAME: &str = "shared_counter";
+const EVENT_INCREMENTED: &str = "incremented";
+const INCREMENT_WAIT_MS: u32 = 20;
+/// How long the first pair of increments holds the counter before writing it back.
+const FIRST_INCREMENT_WAIT_MS: u32 = 1000;
+const INCREMENTS_PER_CELL: u32 = 25;
+const INCREMENTS_DONE_WITHIN: Duration = Duration::from_secs(60);
+
 // --- Scenario 2 constants ---
 const SEQ_MAIN: Fixture = Fixture {
     dir: "../../tests/fixtures/cell-seq-main-logic",
@@ -57,7 +70,14 @@ const BUSY_MS: u32 = 500;
 /// Start a swarm of one in-process node that runs cells and polls their mailboxes every 50 ms,
 /// and register the classes of `fixtures`.
 async fn start(fixtures: &[Fixture]) -> anyhow::Result<(Swarm, swarm::Rt<in_process::RunningRt>)> {
-    let mut execution = sorg_common::ExecConfig::default();
+    start_with(fixtures, sorg_common::ExecConfig::default()).await
+}
+
+/// [`start`] with the execution settings `execution`.
+async fn start_with(
+    fixtures: &[Fixture],
+    mut execution: sorg_common::ExecConfig,
+) -> anyhow::Result<(Swarm, swarm::Rt<in_process::RunningRt>)> {
     execution.set_mailbox_poll_interval(Duration::from_millis(50));
     let (swarm, node) = start_in_process_node(|rt| {
         rt.orchestration(Default::default())
@@ -304,6 +324,256 @@ pub async fn events_that_keep_failing_end_in_the_dead_letters() -> anyhow::Resul
         letter.reason
     );
     Ok(())
+}
+
+/// Two cells that increment one counter at the same time conflict on commit. A conflict is no
+/// handler error, so no increment is lost to the dead letters, and each cell's commands still
+/// run in the order they were sent.
+#[test_framework::test(worker_threads = 1)]
+pub async fn concurrent_increments_lose_nothing() -> anyhow::Result<()> {
+    // Arrange
+    enable_test_logging("warn");
+    let (swarm, _node, mut event_queue) =
+        start_shared_counters(sorg_common::ExecConfig::default()).await?;
+    let sorg = swarm.get_sorg();
+
+    // Act - the first pair holds the counter long enough to overlap, whatever the scheduling
+    for index in 0..INCREMENTS_PER_CELL {
+        let wait_ms = if index == 0 {
+            FIRST_INCREMENT_WAIT_MS
+        } else {
+            INCREMENT_WAIT_MS
+        };
+
+        let payload = postcard::to_allocvec(&(index, wait_ms))?;
+        sorg.send(SRI_A, "increment", Some(&payload)).await?;
+        sorg.send(SRI_B, "increment", Some(&payload)).await?;
+    }
+
+    let total = 2 * INCREMENTS_PER_CELL;
+    let mut seen = Vec::new();
+    tokio::time::timeout(INCREMENTS_DONE_WITHIN, async {
+        while seen.len() < total as usize {
+            let event = String::from_utf8(event_queue.receive().await?)?;
+            seen.push(Increment::parse(&event)?);
+        }
+
+        anyhow::Ok(())
+    })
+    .await
+    .with_context(|| format!("only {} of {total} increments were published", seen.len()))??;
+
+    let mut values = seen
+        .iter()
+        .map(|increment| increment.value)
+        .collect::<Vec<_>>();
+
+    values.sort_unstable();
+    assert_eq!(values, (1..=total).collect::<Vec<_>>());
+
+    let mut runs = 0;
+    for name in [SRI_A, SRI_B] {
+        let sri = Sri::from_target(name)?;
+        let own = seen
+            .iter()
+            .filter(|increment| increment.cell == sri.to_string())
+            .collect::<Vec<_>>();
+
+        let indices = own
+            .iter()
+            .map(|increment| increment.index)
+            .collect::<Vec<_>>();
+
+        assert_eq!(indices, (0..INCREMENTS_PER_CELL).collect::<Vec<_>>());
+        runs += own
+            .iter()
+            .map(|increment| increment.runs)
+            .max()
+            .unwrap_or(0);
+
+        assert!(read_table(&swarm, &sri, DEADLETTER_TABLE).await?.is_empty());
+    }
+
+    // A refused commit leaves a run behind that published nothing, so there were conflicts.
+    assert!(
+        runs > total,
+        "{runs} runs for {total} increments: nothing conflicted"
+    );
+    Ok(())
+}
+
+/// A command that keeps conflicting is dead-lettered once the bound for temporary failures is
+/// used up, naming the conflict, and the cell goes on with the commands behind it.
+#[test_framework::test(worker_threads = 1)]
+pub async fn a_command_that_keeps_conflicting_ends_in_the_dead_letters() -> anyhow::Result<()> {
+    // Arrange
+    enable_test_logging("warn");
+    let mut execution = sorg_common::ExecConfig::default();
+    execution.set_max_temporary_attempts(1);
+    let (swarm, _node, mut event_queue) = start_shared_counters(execution).await?;
+    let sorg = swarm.get_sorg();
+
+    // Act - both read the counter before either has written it
+    let payload = postcard::to_allocvec(&(0u32, FIRST_INCREMENT_WAIT_MS))?;
+    sorg.send(SRI_A, "increment", Some(&payload)).await?;
+    sorg.send(SRI_B, "increment", Some(&payload)).await?;
+    receive_event(&mut event_queue, "the winning increment").await?;
+
+    let (loser, letter) = first_dead_letter(&swarm).await?;
+
+    // Assert
+    assert!(
+        letter
+            .reason
+            .starts_with("temporary failure 1/1: Conflict: "),
+        "{}",
+        letter.reason
+    );
+
+    let other = if loser == SRI_A { SRI_B } else { SRI_A };
+    let other_rows = read_table(&swarm, &Sri::from_target(other)?, DEADLETTER_TABLE).await?;
+    assert!(other_rows.is_empty());
+
+    let payload = postcard::to_allocvec(&(1u32, 0u32))?;
+    sorg.send(loser, "increment", Some(&payload)).await?;
+    let event = receive_event(&mut event_queue, "the increment behind the letter").await?;
+    let increment = Increment::parse(&event)?;
+    assert_eq!(increment.cell, Sri::from_target(loser)?.to_string());
+    assert_eq!((increment.index, increment.value), (1, 2));
+    Ok(())
+}
+
+/// An event handler whose commit conflicts is run again without using up the delivery attempts:
+/// with a single one allowed, the cell that lost the conflict still ends up with its increment.
+#[test_framework::test(worker_threads = 1)]
+pub async fn a_conflicting_event_is_retried_without_using_up_delivery_attempts()
+-> anyhow::Result<()> {
+    // Arrange
+    enable_test_logging("warn");
+    let mut execution = sorg_common::ExecConfig::default();
+    execution.set_max_delivery_attempts(1);
+    let (swarm, _node, mut event_queue) = start_shared_counters(execution).await?;
+    let sorg = swarm.get_sorg();
+
+    // Act - both cells read the counter before either has written it
+    let payload = postcard::to_allocvec(&(0u32, FIRST_INCREMENT_WAIT_MS))?;
+    sorg.publish_cell_event("bump", Some(payload)).await?;
+    let first = receive_event(&mut event_queue, "the first increment").await?;
+    let second = receive_event(&mut event_queue, "the second increment").await?;
+
+    // Assert
+    let first = Increment::parse(&first)?;
+    let second = Increment::parse(&second)?;
+    let mut values = [first.value, second.value];
+    values.sort_unstable();
+    assert_eq!(values, [1, 2]);
+    assert!(first.runs + second.runs > 2, "nothing conflicted");
+
+    for name in [SRI_A, SRI_B] {
+        let sri = Sri::from_target(name)?;
+        assert!(read_table(&swarm, &sri, DEADLETTER_TABLE).await?.is_empty());
+    }
+    Ok(())
+}
+
+/// An event that keeps conflicting is dead-lettered once the bound for temporary failures is used
+/// up, naming the conflict.
+#[test_framework::test(worker_threads = 1)]
+pub async fn an_event_that_keeps_conflicting_ends_in_the_dead_letters() -> anyhow::Result<()> {
+    // Arrange
+    enable_test_logging("warn");
+    let mut execution = sorg_common::ExecConfig::default();
+    execution.set_max_temporary_attempts(1);
+    let (swarm, _node, mut event_queue) = start_shared_counters(execution).await?;
+    let sorg = swarm.get_sorg();
+
+    // Act - both cells read the counter before either has written it
+    let payload = postcard::to_allocvec(&(0u32, FIRST_INCREMENT_WAIT_MS))?;
+    sorg.publish_cell_event("bump", Some(payload)).await?;
+    receive_event(&mut event_queue, "the winning increment").await?;
+
+    let (_, letter) = first_dead_letter(&swarm).await?;
+
+    // Assert
+    let DeadLetterType::Event(event) = &letter.ty else {
+        anyhow::bail!("expected an event letter, got {:?}", letter.ty);
+    };
+
+    assert_eq!(event.event.as_ref(), "bump");
+    assert!(
+        letter
+            .reason
+            .starts_with("temporary failure 1/1: Conflict: "),
+        "{}",
+        letter.reason
+    );
+    Ok(())
+}
+
+/// An `incremented` event of the shared counter cell.
+struct Increment {
+    cell: String,
+    index: u32,
+    value: u32,
+    /// How often the cell ran the handler by then, refused runs included.
+    runs: u32,
+}
+
+impl Increment {
+    /// Reads an `incremented` payload, `"{sri}:{index}:{new value}:{runs}"`.
+    fn parse(event: &str) -> anyhow::Result<Self> {
+        let mut parts = event.split(':');
+        let (Some(cell), Some(index), Some(value), Some(runs), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            anyhow::bail!("malformed increment event: {event}");
+        };
+
+        Ok(Self {
+            cell: cell.to_owned(),
+            index: index.parse()?,
+            value: value.parse()?,
+            runs: runs.parse()?,
+        })
+    }
+}
+
+/// [`start_with`] for the shared counter: deploys [`SRI_A`] and [`SRI_B`] and subscribes to what
+/// they publish.
+async fn start_shared_counters(
+    execution: sorg_common::ExecConfig,
+) -> anyhow::Result<(Swarm, swarm::Rt<in_process::RunningRt>, EventQueue)> {
+    let (swarm, node) = start_with(&[SHARED_COUNTER], execution).await?;
+    let sorg = swarm.get_sorg();
+    let event_queue = sorg.subscribe(EVENT_INCREMENTED).await?;
+    let class = format!("{SHARED_COUNTER_CELL_NAME}.wasm");
+    sorg.deploy_by_name(&class, SRI_A).await?;
+    sorg.deploy_by_name(&class, SRI_B).await?;
+
+    Ok((swarm, node, event_queue))
+}
+
+/// Polls the dead letters of [`SRI_A`] and [`SRI_B`] until one of them has a letter, failing
+/// after [`DEAD_LETTER_WAIT`].
+async fn first_dead_letter(swarm: &Swarm) -> anyhow::Result<(&'static str, DeadLetter)> {
+    tokio::time::timeout(DEAD_LETTER_WAIT, async {
+        loop {
+            for name in [SRI_A, SRI_B] {
+                let rows = read_table(swarm, &Sri::from_target(name)?, DEADLETTER_TABLE).await?;
+                if let Some((_, value)) = rows.first() {
+                    return Ok((name, DeadLetter::decode(value)?));
+                }
+            }
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("nothing was dead-lettered in time")?
 }
 
 /// Polls `table` until it holds at least `count` rows, failing after [`DEAD_LETTER_WAIT`].

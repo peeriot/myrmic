@@ -74,10 +74,12 @@ Left in place:
 - everything it logged
 - everything it wrote to an outlet, a pin, or a Bluetooth peripheral
 
+For a command, a monitor notification or an event on an OS Node, a failure of the handler's transaction that a retry can fix is not a handler error: a conflict with a concurrent transaction when the changes are committed, or data that cannot be reached right now. The same holds when a read fails that way and the handler passes the error on, or returns an error of its own, and when a send to another cell cannot look up that cell's placement and the handler then fails. The runtime then runs the invocation again after a pause, which starts at 100 ms and doubles up to 5 s, up to `max_temporary_attempts` in all (default `100`, `0` means unlimited), and it does not count against `max_delivery_attempts`. The cell's other messages wait meanwhile. At the bound the invocation is moved to the dead letters with a reason like `temporary failure 100/100: Conflict: ...`. A write that the db refuses as invalid is a handler error, not a temporary one. A board counts every failure against the fixed `3`. A scheduled invocation is lost whatever the reason, and a failed initialization fails the deployment.
+
 Afterwards, what happens to the invocation depends on what it was:
 
 - **a command** - delivered again, up to `max_delivery_attempts` in all (see [Runtime configuration](../01_configuration/01_runtime-configuration.md#execution)), then moved to the cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md); a command handler has to be idempotent
-- **an event** - delivered again while the cell keeps running, up to `max_delivery_attempts` in all, then moved to the dead letters
+- **an event** - delivered again while the cell keeps running, up to `max_delivery_attempts` in all, then moved to the dead letters. If its commit failed after the db had applied it, because the reply was lost, the event runs a second time: make event handlers idempotent too
 - **a scheduled invocation** - lost, and the schedule keeps running
 - **a monitor notification** - delivered again, like a command
 - **initialization** - the deployment fails with that error message, and the cell does not start

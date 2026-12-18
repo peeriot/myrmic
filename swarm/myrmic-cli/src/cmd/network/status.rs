@@ -114,9 +114,23 @@ struct NodeDetails {
     id: RuntimeId,
     exec: Option<ExecRuntimeInfo>,
     participant: Option<ParticipantInfo>,
+    /// Whether the node answered the status query itself, rather than being
+    /// known only from another node's links or the registry.
+    answered: bool,
 }
 
 impl NodeDetails {
+    /// Whether this is a runtime that should have answered the status query but
+    /// didn't. Boards never answer it, and a node the registry doesn't know may
+    /// be one that can't.
+    fn is_silent(&self) -> bool {
+        !self.answered
+            && self
+                .exec
+                .as_ref()
+                .is_some_and(|exec| !exec.runtime_kind().is_embedded())
+    }
+
     /// The registry name, else the participant's self-description together with
     /// where it runs — `m db monitor @ jezza@spin`. A participant means little
     /// without its origin: half the network may be running `m db monitor`.
@@ -160,7 +174,8 @@ impl NodeDetails {
 /// plus every id they link to — joined against the exec registry. Peers and
 /// routers are treated alike; both are just another node on the far end of a
 /// link. A registry entry with no matching node is kept, so a runtime that
-/// registered but is not on the network still shows up.
+/// registered but is not on the network still shows up - as silent, see
+/// [`NodeDetails::is_silent`].
 fn join_nodes(statuses: &[NodeStatus], runtimes: Vec<ExecRuntimeInfo>) -> Vec<NodeDetails> {
     let mut nodes: Vec<NodeDetails> = vec![];
 
@@ -170,14 +185,17 @@ fn join_nodes(statuses: &[NodeStatus], runtimes: Vec<ExecRuntimeInfo>) -> Vec<No
         // than assume; only its own status ever sets a participant.
         let own = RuntimeId::from(status.id);
         match nodes.iter_mut().find(|n| n.id == own) {
-            Some(node) if status.participant.is_some() => {
-                node.participant.clone_from(&status.participant);
+            Some(node) => {
+                node.answered = true;
+                if status.participant.is_some() {
+                    node.participant.clone_from(&status.participant);
+                }
             }
-            Some(_) => {}
             None => nodes.push(NodeDetails {
                 id: own,
                 exec: None,
                 participant: status.participant.clone(),
+                answered: true,
             }),
         }
 
@@ -188,6 +206,7 @@ fn join_nodes(statuses: &[NodeStatus], runtimes: Vec<ExecRuntimeInfo>) -> Vec<No
                     id,
                     exec: None,
                     participant: None,
+                    answered: false,
                 });
             }
         }
@@ -201,6 +220,7 @@ fn join_nodes(statuses: &[NodeStatus], runtimes: Vec<ExecRuntimeInfo>) -> Vec<No
                 id,
                 exec: Some(exec),
                 participant: None,
+                answered: false,
             }),
         }
     }
@@ -291,6 +311,21 @@ fn render(
                 let _ = writeln!(out, "{line}");
             }
         }
+    }
+
+    let silent: Vec<String> = rows
+        .iter()
+        .zip(nodes)
+        .filter(|(_, node)| node.is_silent())
+        .map(|(row, _)| format!("{} ({})", row.name, row.id))
+        .collect();
+    if !silent.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nNo answer from {} runtime(s), which may be overloaded, unreachable or stopped: {}",
+            silent.len(),
+            silent.join(", "),
+        );
     }
 
     out
@@ -496,6 +531,42 @@ Discovered 2 node(s)
 
         assert_eq!(nodes.len(), 2);
         assert!(show(&nodes, false).contains("offline"));
+    }
+
+    /// A registered runtime that gave no status of its own is named below the
+    /// table, whether another node still links to it or not. A board never
+    /// answers, so its silence says nothing.
+    #[test]
+    fn names_the_runtimes_that_did_not_answer() {
+        let a = id("aabb112233445566");
+        let b = id("bbcc112233445566");
+        let c = id("ccdd112233445566");
+        let d = id("ddee112233445566");
+
+        let nodes = join_nodes(
+            &[status(a, &[b], &[])],
+            vec![
+                exec(a, "default", &["linux"]),
+                exec(b, "stalled", &["linux"]),
+                exec(c, "stopped", &["linux"]),
+                exec(d, "esp-kitchen", &["esp32c6"]),
+            ],
+        );
+
+        assert_eq!(
+            show(&nodes, false),
+            "\
+Discovered 4 node(s)
+
+  #  name         kind     id          tags
+  0  default      linux    [a]abb1122  linux
+  1  esp-kitchen  esp32c6  [d]dee1122  esp32c6
+  2  stalled      linux    [b]bcc1122  linux
+  3  stopped      linux    [c]cdd1122  linux
+
+No answer from 2 runtime(s), which may be overloaded, unreachable or stopped: stalled ([b]bcc1122), stopped ([c]cdd1122)
+"
+        );
     }
 
     /// Ids that share more than [`ID_CHARS`] characters widen the column until

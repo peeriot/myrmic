@@ -1,24 +1,29 @@
 use std::time::Duration;
 
-use cell_mailbox::{Mailbox, Settlement};
+use cell_mailbox::Mailbox;
 use cell_protocol::{
-    DeadLetter, DeadLetterType, MailboxEvent, Sri, attempt_failed_reason, attempts_exhausted,
+    AttemptLimits, DeadLetter, DeadLetterType, MailboxEvent, Sri, attempt_failed_reason,
+    attempts_exhausted, temporary_failed_reason,
 };
 use myrmic_common::cells::Event;
-use sorg_common::supervision::jittered;
 use tokio::time::sleep;
 use wasmtime::{Instance, Store};
 
 use crate::Result;
-use crate::wasm::cell::cell_task::{Outcome, finish_message, log_crash, metrics};
+use crate::wasm::cell::cell_task::{
+    Outcome, finish_message, jittered_retry_delay, log_crash, metrics, temporary_retry_delay,
+};
 use crate::wasm::cell::state::CellState;
 use crate::wasm::cell::{CellEvent, sri_parts};
 
-/// Delivers an event, running its handler again after each failure, `retry_delay` apart, until
-/// it succeeds or `max` attempts are used (`0` = unlimited, so an always-failing event blocks
-/// the cell's other messages), then moves it to the cell's dead letters. The retry state lives
-/// in this call, so a restart of the cell starts counting again. A trap ends the incarnation,
-/// which would lose the event, so a trapped event goes to the dead letters at once.
+/// Delivers an event, running its handler again after each failure until it succeeds or a bound
+/// of `limits` is used up (`0` = unlimited, so an always-failing event blocks the cell's other
+/// messages), then moves it to the cell's dead letters. A failure counts against
+/// `limits.delivery`, with `retry_delay` between attempts; a temporary one (see
+/// [`Outcome::Temporary`]) counts against `limits.temporary` instead, with a growing pause. The
+/// retry state lives in this call, so a restart of the cell starts counting again. A trap ends
+/// the incarnation, which would lose the event, so a trapped event goes to the dead letters at
+/// once.
 ///
 /// Returns the span close time (only the first attempt closes one) and the time spent waiting
 /// between attempts, so the caller can leave that out of the turn's dispatch time. The wait is
@@ -33,42 +38,61 @@ pub(crate) async fn deliver_event(
     sri: &Sri,
     event: CellEvent,
     runner_fuel: u64,
-    max: u32,
+    limits: AttemptLimits,
     retry_delay: Duration,
 ) -> Result<EventTurn> {
     let name = event.event.as_ref().to_owned();
     let mut first_close = None;
-    let mut attempt = 0_u32;
+    let mut attempt = 0u32;
+    let mut temporary = 0u32;
     let mut slept = Duration::ZERO;
 
     loop {
         attempt = attempt.saturating_add(1);
         store.set_fuel(runner_fuel)?;
         let outcome = handle_event(instance, store, sri, event.clone()).await;
-        let finished = finish_message(store, &outcome).await;
+        let finished = finish_message(store, outcome).await;
         let span_close = *first_close.get_or_insert(finished.span_close);
-        if matches!(outcome, Outcome::Succeeded) && finished.settlement == Settlement::Consumed {
-            metrics::record_event_processed(sri, &name);
+        let (err, trapped, is_temporary) = match finished.outcome {
+            Outcome::Succeeded => {
+                metrics::record_event_processed(sri, &name);
 
-            return Ok(EventTurn {
-                span_close,
-                slept,
-                trapped: false,
-            });
-        }
-
-        let trapped = matches!(outcome, Outcome::Trapped(_));
-        let err = match outcome {
-            Outcome::Failed(err) | Outcome::Trapped(err) => err,
-            Outcome::Succeeded | Outcome::NoHandler => {
-                "handler transaction did not commit".to_owned()
+                return Ok(EventTurn {
+                    span_close,
+                    slept,
+                    trapped: false,
+                });
             }
+            Outcome::Failed(err) => (err, false, false),
+            Outcome::Trapped(err) => (err, true, false),
+            Outcome::Temporary(err) => (err, false, true),
+            Outcome::NoHandler => (
+                "the cell has no handler for the event".to_owned(),
+                false,
+                false,
+            ),
         };
+
         metrics::record_event_failed(sri, &name);
 
-        if trapped || attempts_exhausted(attempt, max) {
+        let (failures, max) = if is_temporary {
+            attempt = attempt.saturating_sub(1);
+            temporary = temporary.saturating_add(1);
+
+            (temporary, limits.temporary)
+        } else {
+            (attempt, limits.delivery)
+        };
+
+        let reason = if is_temporary {
+            temporary_failed_reason(failures, max, &err)
+        } else {
+            attempt_failed_reason(failures, max, &err)
+        };
+
+        if trapped || attempts_exhausted(failures, max) {
             let letter = DeadLetter {
-                reason: attempt_failed_reason(attempt, max, &err),
+                reason,
                 ty: DeadLetterType::Event(MailboxEvent {
                     event: event.event,
                     payload: event.payload,
@@ -97,13 +121,14 @@ pub(crate) async fn deliver_event(
             });
         }
 
-        tracing::warn!(
-            "cell '{sri}' event '{name}' attempt {attempt}/{max} failed: {err}; retrying"
-        );
-        let wait = jittered(
-            retry_delay,
-            sri.as_uuid().as_u64_pair().0 ^ u64::from(attempt),
-        );
+        tracing::warn!("cell '{sri}' event '{name}' {reason}; retrying");
+
+        let wait = if is_temporary {
+            temporary_retry_delay(sri, failures)
+        } else {
+            jittered_retry_delay(sri, retry_delay, attempt)
+        };
+
         sleep(wait).await;
         slept += wait;
     }
