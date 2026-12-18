@@ -1,6 +1,7 @@
 use crate::tri;
 use crate::wasm::cell::state::CellState;
 use crate::wasm::host_functions::decode;
+use cell_protocol::CellCommandError;
 use myrmic_common::cells::CommandRequest;
 use myrmic_common::types::error::{GENERIC_ERROR, SUCCESS};
 use sorg_common::{OutgoingMessage, ensure_placement_exists};
@@ -12,18 +13,29 @@ pub(crate) async fn send_command(
     buffer_ptr: u32,
     length: u32,
 ) -> i32 {
-    let req = tri!(decode(
+    let req: CommandRequest = tri!(decode(
         &mut caller,
         buffer_ptr,
         length,
         "send command request"
     ));
 
+    // The `__sys` command space is host-emitted only; a cell must not be
+    // able to spoof system notifications like cell_lost.
+    if req
+        .command
+        .as_ref()
+        .starts_with(myrmic_common::cells::SYS_COMMAND_PREFIX)
+    {
+        error!("reserved system command name");
+        return GENERIC_ERROR;
+    }
+
     match send_command_impl(&mut caller, req).await {
         Ok(()) => SUCCESS,
         Err(err) => {
             error!("{err}");
-            GENERIC_ERROR
+            err.into()
         }
     }
 }
@@ -31,16 +43,7 @@ pub(crate) async fn send_command(
 pub(super) async fn send_command_impl(
     caller: &mut Caller<'_, CellState>,
     request: CommandRequest,
-) -> Result<(), &'static str> {
-    // The `__sys` command space is host-emitted only; a cell must not be
-    // able to spoof system notifications like cell_lost.
-    if request
-        .command
-        .as_ref()
-        .starts_with(myrmic_common::cells::SYS_COMMAND_PREFIX)
-    {
-        return Err("reserved system command name");
-    }
+) -> Result<(), CellCommandError> {
     let sri = request.sri;
     let self_sri = *caller.data().sri();
     let session = caller.data().session().clone();
@@ -62,21 +65,74 @@ pub(super) async fn send_command_impl(
     // check was most of a sending cell's per-command wall clock at load — see
     // `CellState::verified_targets` for the measurements and the semantics.
     if sri != self_sri && !caller.data().target_verified(&sri) {
-        ensure_placement_exists(&session, &sri).await?;
+        if let Err(err) = ensure_placement_exists(&session, &sri).await {
+            if matches!(err, CellCommandError::Internal) {
+                caller.data_mut().note_unreadable_placement(&sri);
+            }
+
+            return Err(err);
+        }
+
         caller.data_mut().mark_target_verified(sri);
     }
 
     tracing::debug!("sending command to {}", sri);
 
-    let mut msg = OutgoingMessage::command(&sri, &request.command, request.payload)
-        .map_err(|_| "failed to build outgoing message")?;
+    let mut msg =
+        OutgoingMessage::command(&sri, &request.command, request.payload).map_err(|e| {
+            error!("failed to build outgoing message to {sri}: {e}");
+            CellCommandError::Internal
+        })?;
     caller.data().decorate_outgoing(&mut msg);
 
     msg.defer_into(caller.data_mut().application())
         .map_err(|e| {
             error!("cell-to-cell ff command to {sri} failed: {e}");
-            "failed to send command"
+            CellCommandError::Internal
         })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use cell_protocol::Sri;
+    use myrmic_common::cells::Command;
+    use wasmtime::{Engine, Func, Store, Val};
+
+    use super::*;
+
+    /// Nothing answers the placement read here, as no db node is on the session.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_send_that_cannot_read_the_placement_is_noted() -> zenoh::Result<()> {
+        let target = Sri::from_target("cell_b")?;
+        let state = CellState::for_test(Sri::from_target("cell_a")?).await?;
+        let mut store = Store::new(&Engine::default(), state);
+        let command = Command::try_from("increment")?;
+        let send = Func::wrap_async(
+            &mut store,
+            move |mut caller: Caller<'_, CellState>, (): ()| {
+                let request = CommandRequest {
+                    sri: target,
+                    command: command.clone(),
+                    payload: None,
+                };
+
+                Box::new(async move {
+                    let sent = send_command_impl(&mut caller, request).await;
+
+                    i32::from(matches!(sent, Err(CellCommandError::Internal)))
+                })
+            },
+        );
+
+        let mut unreadable = [Val::I32(0)];
+        send.call_async(&mut store, &[], &mut unreadable).await?;
+
+        let noted = store.data_mut().take_placement_error();
+        assert_eq!(unreadable[0].unwrap_i32(), 1);
+        assert!(noted.is_some_and(|err| err.is_temporary()));
+
+        Ok(())
+    }
 }

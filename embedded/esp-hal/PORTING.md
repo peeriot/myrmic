@@ -288,7 +288,8 @@ Firmware:
 - [ ] `wasm-runtime/imports/gpio.rs` — pin array length + `pins_from_peripherals!` arm
 - [ ] `wasm-storage/partitions.rs` — partition constants (+ PSRAM vaddr-offset math if applicable)
 - [ ] `esp-watchdog/src/watchdog.rs` — `record_storage` backend for the hang record (`rtc_fast` persistent RAM, or
-  LP_AON scratch registers where the chip has none)
+  LP_AON scratch registers where the chip has none). The record's encodings live in `esp-watchdog-record`
+  (`rtc`, `aon`); a chip whose retained storage fits neither needs a new one there, with host tests
 - [ ] `main.rs` `setup_heap!` — heap size, dram2 reclaim, PSRAM init
 - [ ] CI `check_*` job + dispatch input
 

@@ -3,7 +3,7 @@ use core::ffi::c_int;
 use cell_protocol::generations::generations_of;
 use cell_protocol::{CellAttachment, MailboxCommand, Sri, placement_scope};
 use db_client::v1::models::key_prefix;
-use myrmic_common::cells::CommandRequest;
+use myrmic_common::cells::{CommandRequest, ERR_CELL_CMD_CELL_NOT_PRESENT, ERR_CELL_CMD_INTERNAL};
 use myrmic_common::types::error::{GENERIC_ERROR, SUCCESS};
 use wasm_runtime_macros::host_function;
 
@@ -46,9 +46,9 @@ pub(crate) fn send_command_impl(command_request: CommandRequest) -> c_int {
         match placement_exists(&dest_sri) {
             Ok(false) => {
                 log::error!("Destination cell {} has no placement", command_request.sri);
-                return GENERIC_ERROR;
+                return ERR_CELL_CMD_CELL_NOT_PRESENT;
             }
-            Err(e) => return e,
+            Err(_) => return ERR_CELL_CMD_INTERNAL,
             _ => (),
         }
     }
@@ -72,7 +72,7 @@ pub(crate) fn send_command_impl(command_request: CommandRequest) -> c_int {
         SUCCESS
     } else {
         log::error!("failed to send fire and forget command");
-        GENERIC_ERROR
+        ERR_CELL_CMD_INTERNAL
     }
 }
 

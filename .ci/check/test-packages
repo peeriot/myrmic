@@ -80,6 +80,7 @@ esp-firmware-build
 esp-firmware-macros
 esp-heap
 esp-mmu-consts
+esp-watchdog-record
 linux-gpio-shim
 linux-spi-shim
 myrmic-tags
@@ -118,6 +119,7 @@ cell-room-logic
 cell-runtime-tags-logic
 cell-seq-helper-logic
 cell-seq-main-logic
+cell-shared-counter-logic
 cell-spawn-child
 cell-spawner
 cell-thermometer

@@ -1330,16 +1330,15 @@ async fn a_failed_op_rolls_back_the_whole_chain() {
 
     assert_eq!(err.index, Some(1), "the error names the op that failed");
 
-    // The transaction is gone, so a later application against it finds nothing
-    // to apply to — the same silence a missing transaction has always answered
-    // with, which the caller sees as an unanswered query.
+    // The transaction is gone, so a later application against it is refused.
     let orphaned = client
         .send(models::tx_apply::Request {
             target: models::tx_apply::Target::Existing(tx),
             ops: vec![append(b"4", b"d")],
             finish: models::tx_apply::Finish::Commit,
         })
-        .await;
+        .await
+        .expect("send failed");
     assert!(
         orphaned.is_err(),
         "the transaction was rolled back and unregistered"
@@ -1722,6 +1721,12 @@ async fn a_scope_zenoh_refuses_is_refused_before_anything_registers() {
                 .is_err(),
             "offload of {schema:?} must be refused",
         );
+
+        let unheld = context
+            .place_routed_write(&scope)
+            .expect_err("a write to the scope must be refused");
+        assert_eq!(unheld.kind, models::tx_apply::ErrorKind::Other);
+
         assert!(
             context.start_replication(subject).await.is_err(),
             "replication of {schema:?} must be refused",
@@ -1890,6 +1895,73 @@ async fn an_empty_batch_to_a_bad_scope_is_refused() {
         "{}",
         err.message
     );
+}
+
+/// Two applications that read a key and then write it cannot both commit: the
+/// second is refused, and the refusal names the conflict so the caller can tell
+/// it from an error that would come back every time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_commit_is_refused_as_a_conflict() {
+    let (session, _drop_tx) = start_node().await;
+    let client = Client::new(&session);
+
+    let mut first = Application::routed(client.clone(), scope());
+    let mut second = Application::routed(client, scope());
+
+    for application in [&mut first, &mut second] {
+        application
+            .apply(models::key_get::Op {
+                scope: scope(),
+                key: String::from("count"),
+            })
+            .await
+            .expect("the read failed");
+
+        application
+            .defer(models::key_put::Op {
+                scope: scope(),
+                key: String::from("count"),
+                value: b"1".to_vec(),
+            })
+            .expect("defer failed");
+    }
+
+    first.commit().await.expect("the first commit must win");
+
+    let err = second
+        .commit()
+        .await
+        .expect_err("the second commit must lose");
+
+    assert_eq!(err.kind(), models::tx_apply::ErrorKind::Conflict);
+    assert!(err.to_string().starts_with("Conflict: "), "{err}");
+}
+
+/// A transaction the node does not hold - it expired, or never was - is refused with a reason,
+/// not left unanswered, whether the application keeps it open or closes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_application_on_an_unknown_transaction_is_refused() {
+    let (session, _drop_tx) = start_node().await;
+    let client = Client::new(&session);
+    let unknown = (1, 2, node_id(&session));
+
+    for finish in [
+        models::tx_apply::Finish::KeepOpen,
+        models::tx_apply::Finish::Commit,
+    ] {
+        let err = client
+            .send(models::tx_apply::Request {
+                target: models::tx_apply::Target::Existing(unknown),
+                ops: vec![append(b"1", b"a")],
+                finish,
+            })
+            .await
+            .expect("the node must answer")
+            .expect_err("an unknown transaction must be refused");
+
+        assert_eq!(err.kind, models::tx_apply::ErrorKind::Other);
+        assert_eq!(err.message, "the transaction expired or is unknown");
+    }
 }
 
 /// A store context on `session` over a default store, for driving

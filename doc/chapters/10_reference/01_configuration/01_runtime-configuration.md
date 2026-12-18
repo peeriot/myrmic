@@ -12,7 +12,7 @@ A small file looks like this:
 # runtime.yaml
 zenoh:
   listen:
-    endpoints: ["tcp/[::]:7447"]   # a fixed port instead of a random one
+    endpoints: ["tcp/[::]:7447"]   # pinned: no fallback to a random port
 execution:
   tags: [greenhouse]               # cells that require this tag can run here
 telemetry:
@@ -80,7 +80,7 @@ Myrmic uses Zenoh as its transport layer, and hands this section to it: how a ru
 zenoh:
   mode: router                     # see "Router mode" below before changing it
   listen:
-    endpoints: ["tcp/[::]:0"]      # all interfaces, a random port at each start
+    endpoints: ["tcp/[::]:7447"]   # all interfaces, port 7447
   connect:
     endpoints: []                  # runtimes to connect to directly
   scouting:
@@ -93,7 +93,7 @@ zenoh:
 | Key | Default | Meaning |
 |---|---|---|
 | `zenoh.mode` | `router` | The Zenoh mode. See below. |
-| `zenoh.listen.endpoints` | `["tcp/[::]:0"]` | Where the runtime accepts connections. Port `0` is a random port, chosen anew at each start. Give a fixed one behind a firewall, or when other hosts connect to this runtime. `--listen` adds to this list. |
+| `zenoh.listen.endpoints` | `["tcp/[::]:7447"]` | Where the runtime accepts connections. If port 7447 is in use, `myrmic runtimes start` warns and falls back to a random port. A port set here or with `--listen` has no such fallback. `--listen` adds to this list and replaces the default. |
 | `zenoh.connect.endpoints` | `[]` | Runtimes to connect to directly, such as `"tcp/192.0.2.10:7447"`, in addition to those found by multicast. `--connect` adds to this list. |
 | `zenoh.scouting.multicast.enabled` | `true` | Whether the runtime finds others by multicast. |
 | `zenoh.scouting.multicast.address` | `"224.0.0.224:7446"` | The multicast group. Runtimes on different groups do not find each other. `--multicast-group` replaces it. |
@@ -102,7 +102,7 @@ zenoh:
 
 For every other key, see Zenoh's [default configuration](https://github.com/eclipse-zenoh/zenoh/blob/main/DEFAULT_CONFIG.json5). Myrmic runs a fork of Zenoh, so that file does not list the Myrmic-only keys; they are in the table above.
 
-A runtime defaults to Zenoh `mode: router`, so data reaches runtimes that are not directly connected, for example two runtimes that each only connect to a third one. Only values still at the Zenoh default are filled in: `zenoh.listen.endpoints` for routers becomes `["tcp/[::]:0"]` (an ephemeral port) and `zenoh.scouting.multicast.autoconnect` for routers becomes `["router", "peer", "client"]`. A plain (not per-mode) list applies as written, so use `listen.endpoints: ["tcp/[::]:7447"]` (or `z.listen.port(7447)` in jsonnet) to pin a port; it applies in every mode, `peer` included. A per-mode router value that equals Zenoh's own default (such as `router: ["tcp/[::]:7447"]`) cannot be told apart from an unset one and is replaced too; every other explicit per-mode value is kept. Setting `mode: peer` or `mode: client` opts out of these defaults, but a peer does not relay traffic, so multi-hop routing across a topology that is not fully connected no longer works.
+A runtime defaults to Zenoh `mode: router`, so data reaches runtimes that are not directly connected, for example two runtimes that each only connect to a third one. Only values still at the Zenoh default are filled in: `zenoh.listen.endpoints` for routers becomes `["tcp/[::]:7447"]` and `zenoh.scouting.multicast.autoconnect` for routers becomes `["router", "peer", "client"]`. A plain (not per-mode) list applies as written, so use `listen.endpoints: ["tcp/[::]:7448"]` (or `z.listen.port(7448)` in jsonnet) to pin a port; it applies in every mode, `peer` included. A per-mode router value that equals Zenoh's own default cannot be told apart from an unset one and is replaced too; every other explicit per-mode value is kept. If port 7447 is in use, `myrmic runtimes start` falls back to a random port and warns, unless the port is pinned with a plain list. Setting `mode: peer` or `mode: client` opts out of these defaults, but a peer does not relay traffic, so multi-hop routing across a topology that is not fully connected no longer works.
 
 `zenoh.listen.endpoints` can be a plain list, used whatever the mode, or one list per mode, of which only the entry for the runtime's own mode is used:
 
@@ -123,7 +123,7 @@ zenoh:
       peer: ["tcp/[::]:7449"]     # used only with mode: peer
 ```
 
-With `router: ["tcp/[::]:7447"]` instead, the router would get a random port: that value is Zenoh's own default for a router, so it is replaced as described above. A plain list is the simpler choice in any mode.
+With `router: ["tcp/[::]:7447"]` instead, the value is Zenoh's own default for a router and is treated as unset, as described above: the runtime still listens on 7447, but falls back to a random port when 7447 is in use. A plain list is the simpler choice in any mode.
 
 Applications and tools (the CLI, the gateway, your own programs) attach to a swarm as Zenoh clients, not as peers: a peer that connects to several runtimes gets each request delivered once per runtime, so a request such as a deploy can reach its target twice. A client holds one session to one runtime and fails over to another. Switch all runtimes of a swarm to router mode together.
 
@@ -141,6 +141,7 @@ execution:
   fuel_yield_interval: 1000
   init_timeout_secs: 10.0
   max_delivery_attempts: 3
+  max_temporary_attempts: 100   # unlimited when max_delivery_attempts is 0
   # runner_fuel_max and cell_memory_max default to runner_fuel and cell_memory
 ```
 
@@ -155,7 +156,8 @@ execution:
 | `execution.cell_memory_max` | `cell_memory` | The largest memory limit this runtime allows. Reserved for per-Cell limits, which do not exist yet: every Cell currently runs with `cell_memory`. A `cell_memory` above `cell_memory_max` is a configuration error and the runtime does not start. |
 | `execution.fuel_yield_interval` | `1000` | Number of fuel units a Cell consumes before yielding to the async scheduler, letting other tasks run. See [External Links](#external-links) for the underlying wasmtime fuel mechanism. |
 | `execution.init_timeout_secs` | `10.0` | How long to wait for a Cell to initialize, in seconds. If exceeded, initialization fails and the entire deployment is rolled back. |
-| `execution.max_delivery_attempts` | `3` | How often a failing message is handed to its Handler before it is moved to the Cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md). A Handler error and a trap both count as a failed attempt; a trap also ends the Cell's incarnation, so on an OS Node an Event whose Handler traps goes to the dead letters at once. The count is kept in memory per message and starts again after a Node restart. `0` means unlimited: a failing message is retried until it succeeds, but a Command without a Handler is still dead-lettered. An Event that always fails then holds back the other Messages of its Cell. Boards use the fixed default and have no setting. |
+| `execution.max_delivery_attempts` | `3` | How often a failing message is handed to its Handler before it is moved to the Cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md). A Handler error and a trap both count as a failed attempt; a trap also ends the Cell's incarnation, so on an OS Node an Event whose Handler traps goes to the dead letters at once. The count is kept in memory per message and starts again after a Node restart. `0` means unlimited: a failing message is retried until it succeeds, but a Command without a Handler is still dead-lettered. An Event that always fails then holds back the other Messages of its Cell. Boards use the fixed default and have no setting. A failure that a retry can fix does not count here, see `max_temporary_attempts`. |
+| `execution.max_temporary_attempts` | `100` | How many runs in all a message gets when its Handler's transaction keeps failing for a reason that a retry can fix, before it is moved to the Cell's [dead letters](../02_myrmic-cli/06_cells/04_dead-letters.md). That is a conflict with a concurrent transaction, or data that cannot be reached right now, whether the db refuses the commit, a read of the Handler fails and the Handler passes the error on, or a send to another Cell cannot look up that Cell's placement and the Handler then fails. These failures do not count against `max_delivery_attempts`. The Cell waits between the runs, 100 ms at first, doubling up to 5 s, give or take 20%, and its other Messages wait meanwhile; a Command keeps its place in the queue. The reason of the dead letter then starts with `temporary failure 100/100:` and names the error, like `Conflict: ...` or `Unavailable: ...`. `0` means unlimited, and so does leaving it unset when `max_delivery_attempts` is `0`. The count is kept in memory per message and starts again after a Node restart. OS Nodes only: Boards have no setting. |
 
 ## `db`
 

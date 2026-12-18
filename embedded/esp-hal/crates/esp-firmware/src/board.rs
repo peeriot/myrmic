@@ -299,6 +299,10 @@ macro_rules! pipeline {
         #[rustfmt::skip]
         mod pipeline_config {
             #![allow(unused_imports, dead_code, unused_variables)]
+            // Generated code: its shape follows the pipeline file (one
+            // constructor argument per claimed peripheral, nested checks per
+            // step), so style lints on it say nothing about the firmware.
+            #![allow(clippy::all, clippy::pedantic)]
             // Route the generated bare crate paths (`esp_hal::`, `embassy_sync::`,
             // `signal_layer_core::`, ...) through esp-firmware's re-exports, so a
             // firmware crate needs no direct dependency on the infrastructure

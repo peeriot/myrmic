@@ -1,5 +1,7 @@
 use cell_protocol::generations::{GENERATIONS, generation_key, generations_of, newest_placements};
-use cell_protocol::{Gen, PlacementEntry, Sri, placement_claim_key, placement_scope};
+use cell_protocol::{
+    CellCommandError, Gen, PlacementEntry, Sri, placement_claim_key, placement_scope,
+};
 use db_client::v1::{
     Client as DbClient,
     models::{TxId, key_delete, key_get},
@@ -80,20 +82,27 @@ pub async fn placement_exists(session: &Session, sri: &Sri) -> Result<bool> {
     Ok(!generations.is_empty())
 }
 
-pub async fn ensure_placement_exists(session: &Session, sri: &Sri) -> Result<(), &'static str> {
+/// Checks that the cell with the given SRI has a placement, as the pre-flight
+/// of a command send: a missing placement is
+/// [`CellCommandError::CellNotPresent`], a failed lookup
+/// [`CellCommandError::Internal`].
+pub async fn ensure_placement_exists(
+    session: &Session,
+    sri: &Sri,
+) -> core::result::Result<(), CellCommandError> {
     check_presence(placement_exists(session, sri).await, sri)
 }
 
-fn check_presence(present: Result<bool>, sri: &Sri) -> Result<(), &'static str> {
+fn check_presence(present: Result<bool>, sri: &Sri) -> core::result::Result<(), CellCommandError> {
     match present {
         Ok(true) => Ok(()),
         Ok(false) => {
             tracing::warn!("cell not found: {}", sri);
-            Err("cell not found")
+            Err(CellCommandError::CellNotPresent)
         }
         Err(err) => {
             tracing::warn!("unable to lookup [{}]: {}", sri, err);
-            Err("placement check failed")
+            Err(CellCommandError::Internal)
         }
     }
 }
@@ -230,4 +239,34 @@ async fn put_placement(client: &DbClient, tx_id: TxId, entry: &PlacementEntry) -
         value,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> Sri {
+        Sri::of_path("target").unwrap()
+    }
+
+    #[test]
+    fn accepts_a_placed_cell() {
+        assert!(check_presence(Ok(true), &target()).is_ok());
+    }
+
+    #[test]
+    fn reports_a_cell_without_placement_as_not_present() {
+        assert!(matches!(
+            check_presence(Ok(false), &target()),
+            Err(CellCommandError::CellNotPresent)
+        ));
+    }
+
+    #[test]
+    fn reports_a_failed_lookup_as_internal() {
+        assert!(matches!(
+            check_presence(Err(custom_err!("db unreachable")), &target()),
+            Err(CellCommandError::Internal)
+        ));
+    }
 }

@@ -1325,6 +1325,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "zenoh",
 ]
 
 [[package]]
@@ -1418,6 +1419,14 @@ version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
+]
+
+[[package]]
+name = "cell-shared-counter-logic"
+version = "0.8.0"
+dependencies = [
+ "myrmic-sdk",
+ "postcard",
 ]
 
 [[package]]
@@ -4310,9 +4319,14 @@ dependencies = [
  "embassy-time",
  "esp-alloc",
  "esp-hal",
+ "esp-watchdog-record",
  "log",
  "static_assertions",
 ]
+
+[[package]]
+name = "esp-watchdog-record"
+version = "0.8.0"
 
 [[package]]
 name = "esp-wifi-sys-esp32"
@@ -13514,7 +13528,7 @@ dependencies = [
 [[package]]
 name = "zenoh"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -13566,7 +13580,7 @@ dependencies = [
 [[package]]
 name = "zenoh-buffers"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "defmt 0.3.100",
  "portable-atomic-util",
@@ -13576,7 +13590,7 @@ dependencies = [
 [[package]]
 name = "zenoh-codec"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "rand 0.8.8",
  "spin 0.10.1",
@@ -13589,7 +13603,7 @@ dependencies = [
 [[package]]
 name = "zenoh-collections"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "ahash",
  "defmt 0.3.100",
@@ -13598,7 +13612,7 @@ dependencies = [
 [[package]]
 name = "zenoh-config"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "json5 0.4.1",
  "nonempty-collections",
@@ -13623,7 +13637,7 @@ dependencies = [
 [[package]]
 name = "zenoh-core"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "lazy_static",
  "tokio",
@@ -13634,7 +13648,7 @@ dependencies = [
 [[package]]
 name = "zenoh-crypto"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "aes",
  "hmac 0.12.1",
@@ -13647,7 +13661,7 @@ dependencies = [
 [[package]]
 name = "zenoh-keyexpr"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "ahash",
  "getrandom 0.2.17",
@@ -13665,7 +13679,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "zenoh-config",
  "zenoh-link-bt-gatt",
@@ -13684,7 +13698,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-bt-gatt"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "bluer",
@@ -13703,7 +13717,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-commons"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -13739,7 +13753,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-quic"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "rustls-webpki",
@@ -13755,7 +13769,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-quic_datagram"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "rustls-webpki",
@@ -13771,7 +13785,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-tcp"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "socket2 0.5.10",
@@ -13788,7 +13802,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-tls"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -13816,7 +13830,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-udp"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "libc",
@@ -13838,7 +13852,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-unixsock_stream"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "nix 0.29.0",
@@ -13856,7 +13870,7 @@ dependencies = [
 [[package]]
 name = "zenoh-link-ws"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -13876,7 +13890,7 @@ dependencies = [
 [[package]]
 name = "zenoh-macros"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -13912,7 +13926,9 @@ dependencies = [
  "rand_core 0.9.5",
  "static_cell",
  "thiserror 2.0.21",
+ "tokio",
  "trouble-host",
+ "zenoh",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-nano",
@@ -13922,7 +13938,7 @@ dependencies = [
 [[package]]
 name = "zenoh-plugin-storage-manager"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "bincode",
@@ -13949,7 +13965,7 @@ dependencies = [
 [[package]]
 name = "zenoh-plugin-trait"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "git-version",
  "libloading",
@@ -13966,7 +13982,7 @@ dependencies = [
 [[package]]
 name = "zenoh-protocol"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "const_format",
  "defmt 0.3.100",
@@ -13983,7 +13999,7 @@ dependencies = [
 [[package]]
 name = "zenoh-result"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "anyhow",
 ]
@@ -13991,7 +14007,7 @@ dependencies = [
 [[package]]
 name = "zenoh-runtime"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "lazy_static",
  "ron 0.12.2",
@@ -14005,7 +14021,7 @@ dependencies = [
 [[package]]
 name = "zenoh-sync"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "arc-swap",
  "event-listener",
@@ -14019,7 +14035,7 @@ dependencies = [
 [[package]]
 name = "zenoh-task"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "futures",
  "tokio",
@@ -14053,7 +14069,7 @@ dependencies = [
 [[package]]
 name = "zenoh-transport"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "crossbeam-utils",
@@ -14087,7 +14103,7 @@ dependencies = [
 [[package]]
 name = "zenoh-util"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "const_format",
@@ -14113,7 +14129,7 @@ dependencies = [
 [[package]]
 name = "zenoh_backend_traits"
 version = "1.10.2"
-source = "git+https://github.com/peeriot/zenoh.git?rev=5edc96884#5edc96884e92a782479d328aec7b7d8e25d5c9d0"
+source = "git+https://github.com/peeriot/zenoh.git?rev=3049dac53#3049dac5363b5936eeb8f9169596a9216842537a"
 dependencies = [
  "async-trait",
  "const_format",

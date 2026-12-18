@@ -71,9 +71,9 @@ To keep separate groups of machines from merging into one swarm, put them on sep
 
 ## Where a runtime listens
 
-Runtimes find each other by multicast over UDP, on `224.0.0.224:7446`, and then connect over TCP to the endpoint each one listens on. Without `--listen`, and without `zenoh.listen.endpoints` in its configuration, a runtime listens on all interfaces on a random TCP port (`tcp/[::]:0`), chosen anew at each start. Discovery tells the other runtimes which port it picked, so on an open network nothing needs to be set.
+Runtimes find each other by multicast over UDP, on `224.0.0.224:7446`, and then connect over TCP to the endpoint each one listens on. Without `--listen`, and without `zenoh.listen.endpoints` in its configuration, a runtime listens on all interfaces on TCP port 7447 (`tcp/[::]:7447`). If that port is in use, for example by another runtime on the same machine, it warns and listens on a random port instead. Discovery tells the other runtimes which port it took, so on an open network nothing needs to be set.
 
-Give the runtime a fixed port when:
+Pin the port, so it has no such fallback, when:
 
 - a firewall sits between the machines: open that TCP port, and allow UDP from the local network for discovery;
 - the CLI or another host reaches the runtime with `--connect`, which needs the port in advance.

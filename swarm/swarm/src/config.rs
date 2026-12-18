@@ -50,12 +50,16 @@ pub struct PluginConfigs {
     >,
 }
 
+/// The TCP port a runtime listens on unless it is configured otherwise. A fixed
+/// one, so a firewall can open it and other nodes can dial it.
+pub const DEFAULT_PORT: u16 = 7447;
+
 /// Fills the zenoh settings a runtime needs to route across a non-clique
 /// topology, where a plain zenoh default would leave every node a peer.
 ///
 /// Only values still at zenoh's default are touched, so an explicit setting
-/// always wins. An unset mode becomes `router`; a router then listens on an
-/// ephemeral port and multicast-autoconnects to every kind of node. Nothing
+/// always wins. An unset mode becomes `router`; a router then listens on
+/// [`DEFAULT_PORT`] and multicast-autoconnects to every kind of node. Nothing
 /// else is changed when the mode is `peer` or `client`.
 ///
 /// # Errors
@@ -73,10 +77,13 @@ pub fn apply_runtime_defaults(zenoh: &mut zenoh::Config) -> anyhow::Result<()> {
 
     let defaults = zenoh::Config::default();
     let routes = [
-        ("listen/endpoints", r#"["tcp/[::]:0"]"#),
+        (
+            "listen/endpoints",
+            serde_json::json!([format!("tcp/[::]:{DEFAULT_PORT}")]),
+        ),
         (
             "scouting/multicast/autoconnect",
-            r#"["router","peer","client"]"#,
+            serde_json::json!(["router", "peer", "client"]),
         ),
     ];
     for (key, value) in routes {
@@ -94,7 +101,7 @@ pub fn apply_runtime_defaults(zenoh: &mut zenoh::Config) -> anyhow::Result<()> {
         if current.is_null() {
             current = serde_json::json!({});
         }
-        current["router"] = serde_json::from_str(value)?;
+        current["router"] = value;
         set_json(zenoh, key, &current.to_string())?;
     }
 
@@ -127,7 +134,7 @@ mod tests {
         assert_eq!(json(&zenoh, "mode"), "router");
         assert_eq!(
             json(&zenoh, "listen/endpoints")["router"],
-            serde_json::json!(["tcp/[::]:0"])
+            serde_json::json!(["tcp/[::]:7447"])
         );
         assert_eq!(
             json(&zenoh, "scouting/multicast/autoconnect")["router"],
@@ -183,12 +190,12 @@ mod tests {
     #[test]
     fn a_peer_only_list_still_gets_a_router_listener() {
         let mut zenoh =
-            zenoh_from("zenoh:\n  listen:\n    endpoints:\n      peer: [\"tcp/[::]:7447\"]\n");
+            zenoh_from("zenoh:\n  listen:\n    endpoints:\n      peer: [\"tcp/[::]:7448\"]\n");
         apply_runtime_defaults(&mut zenoh).expect("defaults apply");
 
         assert_eq!(
             json(&zenoh, "listen/endpoints")["router"],
-            serde_json::json!(["tcp/[::]:0"])
+            serde_json::json!(["tcp/[::]:7447"])
         );
     }
 

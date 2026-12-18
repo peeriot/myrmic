@@ -21,6 +21,8 @@
 #  cell_memory: 16777216 # bytes per cell
 #  cell_memory_max: 16777216 # defaults to cell_memory
 #  fuel_yield_interval: 1000
+#  max_delivery_attempts: 3 # failed handler runs before a message is dead-lettered, 0 = unlimited
+#  max_temporary_attempts: 100 # runs lost to a conflict or an unreachable db, 0 = unlimited
 #  init_timeout_secs: 10
 
 #telemetry:

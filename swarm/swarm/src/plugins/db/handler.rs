@@ -47,9 +47,10 @@ impl StoreContext {
     /// The placement contract of a routed write landing on this node, shared
     /// by [`tx_begin`] and [`tx_apply`]: absorb the write as a findable sink
     /// when no replica exists, re-arm a running drain when the client proved
-    /// it searched and found nobody better, and refuse (`Err` carries the
-    /// message) when a live replica should take the write instead.
-    fn place_routed_write(&self, scope: &Scope) -> Result<(), String> {
+    /// it searched and found nobody better, and refuse when a live replica should
+    /// take the write instead. Only that refusal is worth a retry: a scope that
+    /// cannot be held has a name no node can serve.
+    pub(super) fn place_routed_write(&self, scope: &Scope) -> Result<(), tx_apply::Error> {
         if self.store.is_replicating(scope) {
             return Ok(());
         }
@@ -69,8 +70,11 @@ impl StoreContext {
             // catch-up load a client's locate can simply lose its race,
             // and re-arming on such a landing flaps the drain forever).
             if replica_visible {
-                return Err(format!(
-                    "scope {scope} is draining here while a live replica exists; re-locate"
+                return Err(tx_apply::Error::new(
+                    tx_apply::ErrorKind::Unavailable,
+                    format!(
+                        "scope {scope} is draining here while a live replica exists; re-locate"
+                    ),
                 ));
             }
 
@@ -80,7 +84,10 @@ impl StoreContext {
                 .map_err(|err| {
                     tracing::warn!("unable to hold scope {scope}: {err}");
 
-                    format!("unable to hold scope {scope}")
+                    tx_apply::Error::new(
+                        tx_apply::ErrorKind::Other,
+                        format!("unable to hold scope {scope}"),
+                    )
                 })?;
         }
 
@@ -213,7 +220,7 @@ impl Handler<tx_apply::Request> for StoreContext {
             finish,
         } = req;
 
-        match target {
+        let applied = match target {
             tx_apply::Target::New {
                 constraint,
                 access,
@@ -223,7 +230,9 @@ impl Handler<tx_apply::Request> for StoreContext {
                     .await
             }
             tx_apply::Target::Existing(id) => self.apply_existing(id, ops, finish).await,
-        }
+        };
+
+        applied.map_err(Some)
     }
 }
 
@@ -241,16 +250,13 @@ impl StoreContext {
         retention_period: Option<core::time::Duration>,
         ops: Vec<TxOp>,
         finish: tx_apply::Finish,
-    ) -> Result<tx_apply::Response, Option<tx_apply::Error>> {
+    ) -> Result<tx_apply::Response, tx_apply::Error> {
         if let tx_begin::Constraint::Routed(scope) | tx_begin::Constraint::RoutedAt(scope, _) =
             &constraint
         {
-            scope.check().map_err(|message| {
-                Some(tx_apply::Error {
-                    message,
-                    index: None,
-                })
-            })?;
+            scope
+                .check()
+                .map_err(|message| tx_apply::Error::new(tx_apply::ErrorKind::Other, message))?;
         }
 
         // Resuming from a version observed on a table event: discovery already
@@ -261,20 +267,17 @@ impl StoreContext {
             match self.store.scope_has_version(scope, *min_version) {
                 Ok(true) => {}
                 Ok(false) => {
-                    return Err(Some(tx_apply::Error {
-                        message: format!(
+                    return Err(tx_apply::Error::new(
+                        tx_apply::ErrorKind::Unavailable,
+                        format!(
                             "node has not applied version {} for the requested scope",
                             min_version
                         ),
-                        index: None,
-                    }));
+                    ));
                 }
                 Err(err) => {
                     tracing::error!("Unable to resolve scope version: {}", err);
-                    return Err(Some(tx_apply::Error {
-                        message: format_error(&err),
-                        index: None,
-                    }));
+                    return Err(refusal(&err));
                 }
             }
         }
@@ -294,12 +297,8 @@ impl StoreContext {
         if let tx_begin::Constraint::Routed(scope) = &constraint
             && matches!(access, tx_begin::Access::Write)
             && !matches!(finish, tx_apply::Finish::Rollback)
-            && let Err(message) = self.place_routed_write(scope)
         {
-            return Err(Some(tx_apply::Error {
-                message,
-                index: None,
-            }));
+            self.place_routed_write(scope)?;
         }
 
         let mut opts = if let Some(retention_period) = retention_period {
@@ -311,17 +310,14 @@ impl StoreContext {
         if !matches!(finish, tx_apply::Finish::KeepOpen) {
             let mut tx = self.store.begin_local(&opts).map_err(|err| {
                 tracing::error!("Unable to start transaction: {}", err);
-                Some(tx_apply::Error {
-                    message: format_error(&err),
-                    index: None,
-                })
+                refusal(&err)
             })?;
 
             let last = match apply_all(&mut tx, ops) {
                 Ok(last) => last,
                 Err(err) => {
                     tx.rollback();
-                    return Err(Some(err));
+                    return Err(err);
                 }
             };
 
@@ -336,10 +332,7 @@ impl StoreContext {
 
             self.finish_commit(tx).await.map_err(|err| {
                 tracing::error!("Failed to commit transaction: {:?}", err);
-                Some(tx_apply::Error {
-                    message: format_error(&err),
-                    index: None,
-                })
+                refusal(&err)
             })?;
 
             return Ok(tx_apply::Response {
@@ -353,10 +346,7 @@ impl StoreContext {
 
         let tx_id = self.new_remote_tx(opts).map_err(|err| {
             tracing::error!("Unable to start transaction: {}", err);
-            Some(tx_apply::Error {
-                message: format_error(&err),
-                index: None,
-            })
+            refusal(&err)
         })?;
 
         let last = self.apply_registered(tx_id, ops)?;
@@ -376,18 +366,15 @@ impl StoreContext {
         id: TxId,
         ops: Vec<TxOp>,
         finish: tx_apply::Finish,
-    ) -> Result<tx_apply::Response, Option<tx_apply::Error>> {
+    ) -> Result<tx_apply::Response, tx_apply::Error> {
         if !matches!(finish, tx_apply::Finish::KeepOpen) {
-            let mut tx = self.remove_tx(id).ok_or_else(|| {
-                tracing::warn!("Unable to find tx");
-                None
-            })?;
+            let mut tx = self.remove_tx(id).ok_or_else(unknown_tx)?;
 
             let last = match apply_all(&mut tx, ops) {
                 Ok(last) => last,
                 Err(err) => {
                     tx.rollback();
-                    return Err(Some(err));
+                    return Err(err);
                 }
             };
 
@@ -402,10 +389,7 @@ impl StoreContext {
 
             self.finish_commit(tx).await.map_err(|err| {
                 tracing::error!("Failed to commit transaction: {:?}", err);
-                Some(tx_apply::Error {
-                    message: format_error(&err),
-                    index: None,
-                })
+                refusal(&err)
             })?;
 
             return Ok(tx_apply::Response {
@@ -431,14 +415,11 @@ impl StoreContext {
         &self,
         id: TxId,
         ops: Vec<TxOp>,
-    ) -> Result<Option<TxOpResponse>, Option<tx_apply::Error>> {
+    ) -> Result<Option<TxOpResponse>, tx_apply::Error> {
         // The registry guard has to be released before the entry can be taken
         // out of it, so the failure travels out of this scope.
         let failure = {
-            let mut tx = self.find_tx(id).ok_or_else(|| {
-                tracing::warn!("Unable to find tx");
-                None
-            })?;
+            let mut tx = self.find_tx(id).ok_or_else(unknown_tx)?;
 
             match apply_all(&mut tx, ops) {
                 Ok(last) => return Ok(last),
@@ -450,8 +431,32 @@ impl StoreContext {
             tx.rollback();
         }
 
-        Err(Some(failure))
+        Err(failure)
     }
+}
+
+/// The answer for a transaction that is not in the registry, because it expired or never was.
+/// Refused rather than left unanswered, so the caller does not mistake it for a lost reply.
+fn unknown_tx() -> tx_apply::Error {
+    tracing::warn!("Unable to find tx");
+
+    tx_apply::Error::new(
+        tx_apply::ErrorKind::Other,
+        String::from("the transaction expired or is unknown"),
+    )
+}
+
+/// The refusal of an application for `err`, naming what a retry can fix.
+fn refusal(err: &anyhow::Error) -> tx_apply::Error {
+    let kind = if err.is::<db::store::Conflict>() {
+        tx_apply::ErrorKind::Conflict
+    } else if err.is::<db::store::Unavailable>() {
+        tx_apply::ErrorKind::Unavailable
+    } else {
+        tx_apply::ErrorKind::Other
+    };
+
+    tx_apply::Error::new(kind, format_error(err))
 }
 
 /// Applies every op in order, returning the last one's response.
@@ -467,6 +472,7 @@ fn apply_all(
         last = Some(apply(tx, op).map_err(|message| tx_apply::Error {
             message: format!("{name}: {message}"),
             index: Some(u32::try_from(index).unwrap_or(u32::MAX)),
+            kind: tx_apply::ErrorKind::Other,
         })?);
     }
 
@@ -546,5 +552,25 @@ impl Handler<tb_peek::Request> for StoreContext {
         req: tb_peek::Request,
     ) -> impl Future<Output = Result<Self::Response, Option<Self::Error>>> {
         ready(self.peek_table(req))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::anyhow;
+    use db::store::{Conflict, Unavailable};
+
+    use super::*;
+
+    #[test]
+    fn a_refusal_names_what_a_retry_can_fix() {
+        let conflict = refusal(&anyhow!(Conflict).context("commit"));
+        let unavailable = refusal(&anyhow!(Unavailable).context("begin"));
+        let other = refusal(&anyhow!("bad key"));
+
+        assert_eq!(conflict.kind, tx_apply::ErrorKind::Conflict);
+        assert_eq!(unavailable.kind, tx_apply::ErrorKind::Unavailable);
+        assert_eq!(other.kind, tx_apply::ErrorKind::Other);
+        assert!(other.message.contains("bad key"), "{}", other.message);
     }
 }

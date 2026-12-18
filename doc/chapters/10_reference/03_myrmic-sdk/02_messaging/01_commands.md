@@ -52,13 +52,15 @@ The payload is decoded before the handler runs. A handler that declares no paylo
 Everything a command handler does commits atomically when it completes, including any command it sent, so nothing is visible outside until then. What happens depends on the outcome:
 
 - **The handler succeeds.** Its work commits and the command is done with.
-- **The handler fails.** Nothing it did takes effect, and the command is delivered again, up to `max_delivery_attempts` in all (see [Runtime configuration](../../01_configuration/01_runtime-configuration.md#execution)). Then it is moved to the cell's [dead letters](../../02_myrmic-cli/06_cells/04_dead-letters.md).
+- **The handler fails.** Nothing it did takes effect, and the command is delivered again, up to `max_delivery_attempts` in all (see [Runtime configuration](../../01_configuration/01_runtime-configuration.md#execution)). Then it is moved to the cell's [dead letters](../../02_myrmic-cli/06_cells/04_dead-letters.md). On an OS Node, a failed commit that a retry can fix, like a conflict with a concurrent transaction, is not a failed attempt (a board counts every failure against the fixed `3`): the command is run again after a pause, before the commands behind it, up to `max_temporary_attempts` times (default `100`).
 - **The handler traps or panics.** The cell crashes: nothing the handler did takes effect, the cell's incarnation ends, and the command is delivered again to the next incarnation at the same identity. The crash counts as a failed attempt too. See [Trap or panic](../11_error-model.md#trap-or-panic).
 - **The cell has no handler for that name.** The command is moved to the cell's dead letters and logged on the node, and the sender is never told.
 
 ### Errors
 
 Sending fails when the command name is invalid, when the payload cannot be encoded, when no cell exists at that identity, or when the runtime rejects the request.
+
+The error text names the cause. When no cell exists at that identity, it is `Target cell not present`; a failure inside the runtime is `Internal error`.
 
 A command name may contain only ASCII letters, digits, and underscores, and may not be empty or contain whitespace.
 

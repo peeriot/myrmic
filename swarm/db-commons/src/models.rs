@@ -1487,6 +1487,8 @@ pub mod sem_describe {
 pub mod tx_apply {
     use core::time::Duration;
 
+    use serde::{Deserialize, Deserializer};
+
     use super::{NodeId, String, TxId, TxOp, TxOpResponse, Vec, tx_begin};
 
     #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -1536,13 +1538,49 @@ pub mod tx_apply {
         pub last: Option<TxOpResponse>,
     }
 
-    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
     pub struct Error {
         pub message: String,
         /// Which op failed, indexing [`Request::ops`]. `None` when the failure
         /// is the application's own: placement refused, transaction missing, or
         /// the commit itself.
         pub index: Option<u32>,
+        /// Whether trying again can help.
+        #[serde(deserialize_with = "kind_or_other")]
+        pub kind: ErrorKind,
+    }
+
+    /// What a refusal says about a retry.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum ErrorKind {
+        /// Deterministic: the same work is refused again.
+        Other,
+        /// The commit lost to a concurrent transaction.
+        Conflict,
+        /// The data cannot be reached or served right now.
+        Unavailable,
+    }
+
+    /// Reads the kind of a refusal, `Other` when it is missing or unknown: a node of another
+    /// version sent it, and only a known kind is worth a retry. Works because the kind is the last
+    /// field of the reply.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "serde expects a `Result` from `deserialize_with`"
+    )]
+    fn kind_or_other<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ErrorKind, D::Error> {
+        Ok(ErrorKind::deserialize(deserializer).unwrap_or(ErrorKind::Other))
+    }
+
+    impl Error {
+        /// A refusal of `kind` that is not tied to one op.
+        pub fn new(kind: ErrorKind, message: String) -> Self {
+            Self {
+                message,
+                index: None,
+                kind,
+            }
+        }
     }
 
     impl Request {
@@ -1606,6 +1644,26 @@ mod tests {
     use super::Subject;
     use super::{MAX_SEGMENT_LEN, SegmentError, check_segment};
     use super::{Operation, Scope, TxOp, tb_append, tx_apply, tx_begin};
+
+    #[test]
+    fn a_refusal_without_a_known_kind_reads_as_other() {
+        let conflict = tx_apply::Error::new(tx_apply::ErrorKind::Conflict, "lost".into());
+        let bytes = postcard::to_allocvec(&conflict).expect("encodes");
+        let (kind, before_the_kind) = bytes.split_last().expect("not empty");
+        let unknown_kind = [before_the_kind, &[9]].concat();
+
+        assert_eq!(*kind, 1);
+        for (bytes, expected) in [
+            (bytes.as_slice(), tx_apply::ErrorKind::Conflict),
+            (before_the_kind, tx_apply::ErrorKind::Other),
+            (unknown_kind.as_slice(), tx_apply::ErrorKind::Other),
+        ] {
+            let read: tx_apply::Error = postcard::from_bytes(bytes).expect("decodes");
+
+            assert_eq!(read.kind, expected);
+            assert_eq!(read.message, "lost");
+        }
+    }
 
     /// Pins the write-side wire. Postcard discriminants are declaration indices
     /// and its structs are bare field concatenations, so adding a [`TxOp`]

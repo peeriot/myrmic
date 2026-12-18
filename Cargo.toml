@@ -49,6 +49,7 @@ members = [
     "embedded/esp-hal/crates/esp-watchdog",
     "embedded/esp-hal/crates/esp-heap",
     "embedded/esp-hal/crates/esp-mmu-consts",
+    "embedded/esp-hal/crates/esp-watchdog-record",
     "embedded/esp-hal/modem-esp32",
     "embedded/esp-hal/crates/esp-firmware",
     "embedded/esp-hal/crates/esp-firmware-macros",
@@ -150,6 +151,7 @@ default-members = [
     "swarm/tutorials/sorg/code/subscriber",
     "embedded/esp-hal/crates/esp-heap",
     "embedded/esp-hal/crates/esp-mmu-consts",
+    "embedded/esp-hal/crates/esp-watchdog-record",
     "embedded/esp-hal/crates/esp-firmware-macros",
     "embedded/esp-hal/crates/esp-firmware-build",
     "embedded/esp-hal/crates/wasm-runtime-macros",
@@ -193,6 +195,7 @@ default-members = [
     "tests/fixtures/cell-runtime-tags-logic",
     "tests/fixtures/cell-seq-helper-logic",
     "tests/fixtures/cell-seq-main-logic",
+    "tests/fixtures/cell-shared-counter-logic",
     "tests/fixtures/cell-spawn-child",
     "tests/fixtures/cell-spawner",
     "tests/fixtures/cell-thermometer",
@@ -229,6 +232,8 @@ publish = false
 [profile.release]
 lto = "thin"
 
+# Firmware size overrides. Keep in sync with the firmware templates in
+# `swarm/myrmic-cli/templates/firmware/` and `firmware-pipeline/`.
 [profile.release.package.modem-esp32]
 opt-level = "s"
 codegen-units = 1
@@ -606,6 +611,7 @@ cell-db-service = { path = "embedded/esp-hal/crates/cell-db-service" }
 esp-common = { path = "embedded/esp-hal/crates/esp-common" }
 esp-network = { path = "embedded/esp-hal/crates/esp-network" }
 esp-mmu-consts = { path = "embedded/esp-hal/crates/esp-mmu-consts" }
+esp-watchdog-record = { path = "embedded/esp-hal/crates/esp-watchdog-record" }
 esp-firmware = { path = "embedded/esp-hal/crates/esp-firmware" }
 esp-firmware-macros = { path = "embedded/esp-hal/crates/esp-firmware-macros" }
 esp-firmware-build = { path = "embedded/esp-hal/crates/esp-firmware-build" }
@@ -653,18 +659,18 @@ myrmic-build = { path = "swarm/myrmic-build" }
 myrmic-flash = { path = "swarm/myrmic-flash" }
 
 # Zenoh
-zenoh = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false, features = [
+zenoh = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false, features = [
     "tracing-instrument",
 ] }
-zenoh-result = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
-zenoh-protocol = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
-zenoh-keyexpr = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
-zenoh-buffers = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
-zenoh-util = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884" }
-zenoh-codec = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
-zenoh-plugin-trait = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884", default-features = false }
-zenoh_backend_traits = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884" }
-zenoh-plugin-storage-manager = { git = "https://github.com/peeriot/zenoh.git", rev = "5edc96884" }
+zenoh-result = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false }
+zenoh-protocol = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false }
+zenoh-keyexpr = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false }
+zenoh-buffers = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false }
+zenoh-util = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53" }
+zenoh-codec = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false }
+zenoh-plugin-trait = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53", default-features = false }
+zenoh_backend_traits = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53" }
+zenoh-plugin-storage-manager = { git = "https://github.com/peeriot/zenoh.git", rev = "3049dac53" }
 
 wamr-rust-sdk = { git = "https://github.com/peeriot/wamr-rust-sdk.git", branch = "fvs-no-std-support", default-features = false }
 

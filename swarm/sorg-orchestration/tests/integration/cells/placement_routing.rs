@@ -658,6 +658,7 @@ fn refusal(operation: &str, held: &Scope) -> Vec<u8> {
             held.database
         ),
         index: None,
+        kind: tx_apply::ErrorKind::Other,
     })
 }
 
