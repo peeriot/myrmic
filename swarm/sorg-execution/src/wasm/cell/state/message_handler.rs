@@ -8,6 +8,8 @@
 //! context from attachments) that the middleware processes before dispatch.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "gpio-linux")]
+use std::sync::Arc;
 use std::time::Duration;
 
 use cell_protocol::{AttemptLimits, Gen, MailboxEvent, Sri};
@@ -26,6 +28,8 @@ use crate::wasm::cell::{CellCommand, CommandOrigin};
 use crate::wasm::cell::{
     CellEvent, CellMessage, CellTimerFinished, CellTimerTick, IncomingMessage,
 };
+#[cfg(feature = "gpio-linux")]
+use crate::wasm::host_functions::{GpioTable, OutputsGuard};
 
 /// A clonable handle the BLE backend uses to deliver a result to the cell: it
 /// enqueues the `command_<export_name>` handler the cell named as its callback,
@@ -141,6 +145,10 @@ pub(crate) struct CellMessageHandler {
     /// active per pin, so a pin's entry is simply replaced when it is re-armed.
     #[cfg(feature = "gpio-linux")]
     watch_tasks: HashMap<u32, AbortHandle>,
+    /// Releases the GPIO output claims of this cell when it is torn down; set
+    /// once the cell first drives a pin.
+    #[cfg(feature = "gpio-linux")]
+    gpio_outputs: Option<OutputsGuard>,
     next_timer_id: u32,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
@@ -190,6 +198,8 @@ impl CellMessageHandler {
             timer_tasks: HashMap::new(),
             #[cfg(feature = "gpio-linux")]
             watch_tasks: HashMap::new(),
+            #[cfg(feature = "gpio-linux")]
+            gpio_outputs: None,
             next_timer_id: 0,
             mailbox_poll_interval,
             mailbox_batch_size,
@@ -224,6 +234,14 @@ impl CellMessageHandler {
     #[cfg(feature = "gpio-linux")]
     pub(crate) fn register_gpio_watch(&mut self, pin: u32, handle: AbortHandle) {
         self.watch_tasks.insert(pin, handle);
+    }
+
+    /// Makes sure the GPIO output claims this cell holds in `table` are
+    /// released when this cell is torn down.
+    #[cfg(feature = "gpio-linux")]
+    pub(crate) fn track_gpio_outputs(&mut self, table: &Arc<GpioTable>) {
+        self.gpio_outputs
+            .get_or_insert_with(|| OutputsGuard::new(Arc::clone(table), self.sri, self.gen_id));
     }
 
     /// Subscribe to an event - spawns a task that listens and forwards events

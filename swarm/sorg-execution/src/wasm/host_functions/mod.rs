@@ -45,7 +45,7 @@ mod tap;
 mod time;
 
 #[cfg(feature = "gpio-linux")]
-pub(crate) use gpio::GpioTable;
+pub(crate) use gpio::{GpioTable, OutputsGuard};
 pub use outlet::link_outlet_functions;
 pub use sl_claim::{CellIdentity, release_sl_claim};
 pub use tap::link_tap_functions;

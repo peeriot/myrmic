@@ -13,6 +13,19 @@
 //! [`GpioTable::outputs`] across calls, the same way embedded keeps a `Flex`
 //! checked out with its output enabled.
 //!
+//! Each output claim belongs to the cell that made it: another cell can't
+//! drive, read or watch that pin while the claim is held, and the cell's
+//! [`OutputsGuard`] releases all its claims when the cell is torn down
+//! (deleted, moved or crashed), returning a line that was an input before the
+//! claim to input. A line that was already an output before the claim is only
+//! released: the kernel's line info has no value, so its earlier level is not
+//! known, and on drivers that don't reset a line on release it keeps the level
+//! the cell last drove. A newer incarnation of the same cell may take a claim over,
+//! so a redeploy is not refused while the older incarnation is still running.
+//! If that redeploy then fails, the older incarnation keeps running, so the
+//! claim is handed back to it instead of released; the line keeps the level
+//! the failed incarnation last drove until the older one drives it again.
+//!
 //! `Watch` is one-shot and asynchronous: it reserves the pin and returns
 //! immediately, then a spawned task waits for the trigger and delivers the
 //! result to the cell's own `command_<name>` handler via [`GpioCallbackSink`]
@@ -21,9 +34,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use cell_protocol::{Gen, Sri};
 use futures::stream::StreamExt;
 use gpio_cdev::{
-    AsyncLineEventHandle, Chip, EventRequestFlags, EventType, Line, LineHandle, LineRequestFlags,
+    AsyncLineEventHandle, Chip, EventRequestFlags, EventType, Line, LineDirection, LineHandle,
+    LineRequestFlags,
 };
 use myrmic_common::types::error::{EINVAL, GENERIC_ERROR, SUCCESS};
 use myrmic_sdk::gpio::Trigger;
@@ -34,26 +49,64 @@ use crate::wasm::cell::state::CellState;
 
 use super::tap::read_guest_str;
 
-/// Default GPIO chip device
-const DEFAULT_CHIP: &str = "/dev/gpiochip0";
-
-/// Label attached to every line this runtime requests, visible to `gpioinfo`.
-const CONSUMER: &str = "myrmic-cell";
-
 /// Runtime-wide GPIO state: the opened chip (`None` if unavailable - fail
 /// closed), any pins currently held as outputs, and the set of pin indices
 /// currently reserved by an in-flight [`Trigger`] watch, so a concurrent
 /// `Set`/`Read`/`Toggle`/second `Watch` on the same pin fails cleanly instead
 /// of racing the kernel line ownership.
+///
+/// Lock order: `outputs`, then `watched` or `chip`. A pin is checked for a
+/// watch and claimed (or reserved) while `outputs` is held, so a watch and an
+/// output claim never hold the same pin.
 pub(crate) struct GpioTable {
     chip: Mutex<Option<Chip>>,
     num_lines: u32,
     /// Pins `Set`/`Toggle` currently hold claimed as output, keyed by pin.
     /// Kept open across calls so the driven level persists on the wire until
-    /// changed again or the claim is released (by `Read`/`Watch` taking the
-    /// pin back for input).
-    outputs: Mutex<HashMap<u32, LineHandle>>,
+    /// changed again or the claim is released (by the owning cell's
+    /// `Read`/`Watch` taking the pin back for input, or by its teardown).
+    outputs: Mutex<HashMap<u32, OutputClaim>>,
     watched: Mutex<HashSet<u32>>,
+}
+
+/// Releases every output claim of one cell when dropped. Each cell that
+/// claims a pin as output holds one, so its claims end with the cell.
+pub(crate) struct OutputsGuard {
+    table: Arc<GpioTable>,
+    owner: Owner,
+}
+
+/// The cell an output claim belongs to: its `Sri` and incarnation.
+type Owner = (Sri, Gen);
+
+/// An output line held open for the cell that drove it, through `handle`.
+struct OutputClaim<H = LineHandle> {
+    owner: Owner,
+    /// The incarnation `owner` took the claim over from, while it is still
+    /// running: the claim goes back to it if `owner` is torn down first (a
+    /// redeploy that failed). One level is enough, since only the latest
+    /// incarnation before `owner` can still be hosted next to it.
+    previous: Option<Owner>,
+    handle: H,
+    /// Whether the line was an input before the claim, so releasing it on
+    /// teardown returns it to input instead of leaving it driven. A line that
+    /// was an output is just released, at the level the cell last drove.
+    was_input: bool,
+}
+
+impl OutputsGuard {
+    pub(crate) fn new(table: Arc<GpioTable>, sri: Sri, gen_id: Gen) -> Self {
+        Self {
+            table,
+            owner: (sri, gen_id),
+        }
+    }
+}
+
+impl Drop for OutputsGuard {
+    fn drop(&mut self) {
+        self.table.release_outputs(self.owner);
+    }
 }
 
 impl GpioTable {
@@ -113,65 +166,140 @@ impl GpioTable {
             .contains(&pin)
     }
 
-    /// Drops any output claim this table holds on `pin`, releasing the line
-    /// back to the kernel so a following `Read`/`Watch` senses the real
-    /// external state instead of our own last-driven level.
-    fn release_output(&self, pin: u32) {
-        self.outputs
+    /// Drops the output claim on `pin` if `owner` may take it over, releasing
+    /// the line back to the kernel so a following `Read` senses the real
+    /// external state instead of our own last-driven level. `false`, keeping
+    /// the claim, if the pin is watched or `owner` may not take it over.
+    fn release_output(&self, pin: u32, owner: Owner) -> bool {
+        // Checked under the `outputs` lock, which a watch holds to reserve the pin.
+        let mut outputs = self.outputs.lock().expect("gpio outputs poisoned");
+        if self.is_watched(pin)
+            || outputs
+                .get(&pin)
+                .is_some_and(|claim| !may_take_over(claim.owner, owner))
+        {
+            return false;
+        }
+        outputs.remove(&pin);
+
+        true
+    }
+
+    /// Drops every output claim `owner` holds, returning each line that was an
+    /// input before its claim to input. A claim `owner` took over from a
+    /// still running incarnation is handed back to it instead, and `owner`
+    /// stops being the incarnation any newer one hands a claim back to.
+    ///
+    /// Runs from [`OutputsGuard`]'s `Drop`, possibly while unwinding, so it
+    /// tolerates a poisoned lock rather than panicking and aborting the process.
+    fn release_outputs(&self, owner: Owner) {
+        let mut outputs = self
+            .outputs
             .lock()
-            .expect("gpio outputs poisoned")
-            .remove(&pin);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (pin, claim) in take_released(&mut outputs, owner) {
+            let OutputClaim {
+                handle, was_input, ..
+            } = claim;
+            // The line has to be released before it can be requested again.
+            drop(handle);
+            if was_input
+                && let Some(line) = self.get_line(pin)
+                && let Err(err) = line.request(LineRequestFlags::INPUT, 0, CONSUMER)
+            {
+                tracing::warn!("GPIO pin {pin} released but not returned to input: {err}");
+            }
+        }
     }
 
     /// Gets a fresh, unrequested [`Line`] for `pin`, or `None` if it's out of
-    /// range or the chip is unavailable.
+    /// range or the chip is unavailable. Tolerates a poisoned lock, since
+    /// `release_outputs` calls it on teardown.
     fn get_line(&self, pin: u32) -> Option<Line> {
         self.chip
             .lock()
-            .expect("gpio chip poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()?
             .get_line(pin)
             .ok()
     }
 
-    /// Drives `pin` to `value`, claiming it as output if it isn't already.
-    fn set(&self, pin: u32, value: u8) -> bool {
-        if !self.is_pin_supported(pin) || self.is_watched(pin) {
+    /// Drives `pin` to `value` for `owner`, claiming it as output if it isn't
+    /// already. `false` if `owner` may not take over the pin's claim.
+    fn set(&self, pin: u32, value: u8, owner: Owner) -> bool {
+        if !self.is_pin_supported(pin) {
             return false;
         }
+        // Checked under the `outputs` lock, which a watch holds to reserve the
+        // pin, so a watch can't take the pin between the check and the claim.
         let mut outputs = self.outputs.lock().expect("gpio outputs poisoned");
-        if let Some(handle) = outputs.get(&pin) {
-            return handle.set_value(value).is_ok();
+        if self.is_watched(pin) {
+            return false;
+        }
+        if let Some(claim) = outputs.get_mut(&pin) {
+            if !may_take_over(claim.owner, owner) {
+                return false;
+            }
+            if claim.handle.set_value(value).is_err() {
+                return false;
+            }
+            // Only a successful call registers the caller's guard, so the
+            // claim moves to the caller only then.
+            take_over(claim, owner);
+
+            return true;
         }
         let Some(line) = self.get_line(pin) else {
             return false;
         };
+        let was_input = is_input(&line);
         match line.request(LineRequestFlags::OUTPUT, value, CONSUMER) {
             Ok(handle) => {
-                outputs.insert(pin, handle);
+                outputs.insert(
+                    pin,
+                    OutputClaim {
+                        owner,
+                        previous: None,
+                        handle,
+                        was_input,
+                    },
+                );
+
                 true
             }
             Err(_) => false,
         }
     }
 
-    /// Flips `pin`'s driven level and returns the resulting value, claiming
-    /// it as output if it isn't already (sensing the pin's current external
-    /// state first, so a never-touched pin toggles away from wherever it
-    /// happened to be rather than an arbitrary default).
-    fn toggle(&self, pin: u32) -> Option<u8> {
-        if !self.is_pin_supported(pin) || self.is_watched(pin) {
+    /// Flips `pin`'s driven level for `owner` and returns the resulting value,
+    /// claiming it as output if it isn't already (sensing the pin's current
+    /// external state first, so a never-touched pin toggles away from wherever
+    /// it happened to be rather than an arbitrary default). `None` if `owner`
+    /// may not take over the pin's claim.
+    fn toggle(&self, pin: u32, owner: Owner) -> Option<u8> {
+        if !self.is_pin_supported(pin) {
             return None;
         }
+        // Checked under the `outputs` lock, as in `set`.
         let mut outputs = self.outputs.lock().expect("gpio outputs poisoned");
-        if let Some(handle) = outputs.get(&pin) {
-            let current = handle.get_value().ok()?;
+        if self.is_watched(pin) {
+            return None;
+        }
+        if let Some(claim) = outputs.get_mut(&pin) {
+            if !may_take_over(claim.owner, owner) {
+                return None;
+            }
+            let current = claim.handle.get_value().ok()?;
             let next = u8::from(current == 0);
-            handle.set_value(next).ok()?;
+            claim.handle.set_value(next).ok()?;
+            // Moved only on success, as in `set`.
+            take_over(claim, owner);
+
             return Some(next);
         }
 
         let sense_line = self.get_line(pin)?;
+        let was_input = is_input(&sense_line);
         let current = sense_line
             .request(LineRequestFlags::INPUT, 0, CONSUMER)
             .and_then(|handle| handle.get_value())
@@ -182,38 +310,63 @@ impl GpioTable {
         let handle = out_line
             .request(LineRequestFlags::OUTPUT, next, CONSUMER)
             .ok()?;
-        outputs.insert(pin, handle);
+        outputs.insert(
+            pin,
+            OutputClaim {
+                owner,
+                previous: None,
+                handle,
+                was_input,
+            },
+        );
+
         Some(next)
     }
 
-    /// Reads `pin`'s current level. Releases any output claim this table
-    /// holds on it first, so this senses the real external signal instead of
-    /// our own last-driven level (mirrors embedded's `Read`, which disables
-    /// the output driver before reading).
-    fn read(&self, pin: u32) -> Option<bool> {
-        if !self.is_pin_supported(pin) || self.is_watched(pin) {
+    /// Reads `pin`'s current level for `owner`. Releases any output claim
+    /// `owner` may take over on it first, so this senses the real external
+    /// signal instead of our own last-driven level (mirrors embedded's `Read`,
+    /// which disables the output driver before reading). `None` if `owner` may
+    /// not take over the pin's claim.
+    fn read(&self, pin: u32, owner: Owner) -> Option<bool> {
+        if !self.is_pin_supported(pin) || !self.release_output(pin, owner) {
             return None;
         }
-        self.release_output(pin);
         let line = self.get_line(pin)?;
         let value = line
             .request(LineRequestFlags::INPUT, 0, CONSUMER)
             .and_then(|handle| handle.get_value())
             .ok()?;
+
         Some(value != 0)
     }
 
-    /// Reserves `pin` for a watch and hands back a fresh [`Line`] to arm it
-    /// on, releasing any output claim first for the same reason as `read`.
-    fn reserve_for_watch(&self, pin: u32) -> Option<Line> {
-        if !self.reserve(pin) {
-            return None;
+    /// Reserves `pin` for a watch by `owner` and hands back a fresh [`Line`]
+    /// to arm it on, releasing any output claim `owner` may take over first,
+    /// for the same reason as `read`. `None` if `owner` may not take over the
+    /// pin's claim.
+    fn reserve_for_watch(&self, pin: u32, owner: Owner) -> Option<Line> {
+        {
+            // The claim is checked and the pin reserved under one lock, so a
+            // pin another cell holds is refused without ever being reserved
+            // (which would fail that cell's `Set`/`Toggle` in the meantime),
+            // and `Set`/`Toggle`/`Read`, which check for a watch under the same
+            // lock, can't claim the pin between the check and the reservation.
+            let mut outputs = self.outputs.lock().expect("gpio outputs poisoned");
+            if outputs
+                .get(&pin)
+                .is_some_and(|claim| !may_take_over(claim.owner, owner))
+                || !self.reserve(pin)
+            {
+                return None;
+            }
+            outputs.remove(&pin);
         }
-        self.release_output(pin);
         let line = self.get_line(pin);
         if line.is_none() {
             self.release(pin);
         }
+
         line
     }
 }
@@ -232,19 +385,31 @@ pub(crate) fn link_gpio_functions(
     }
     {
         let table = Arc::clone(&table);
-        linker.func_wrap("gpio", "gpio_set", move |pin: i32, level: i32| {
-            gpio_set(&table, pin, level)
-        })?;
+        linker.func_wrap(
+            "gpio",
+            "gpio_set",
+            move |mut caller: Caller<'_, CellState>, pin: i32, level: i32| {
+                gpio_set(&table, &mut caller, pin, level)
+            },
+        )?;
     }
     {
         let table = Arc::clone(&table);
-        linker.func_wrap("gpio", "gpio_read", move |pin: i32| gpio_read(&table, pin))?;
+        linker.func_wrap(
+            "gpio",
+            "gpio_read",
+            move |caller: Caller<'_, CellState>, pin: i32| gpio_read(&table, &caller, pin),
+        )?;
     }
     {
         let table = Arc::clone(&table);
-        linker.func_wrap("gpio", "gpio_toggle", move |pin: i32| {
-            gpio_toggle(&table, pin)
-        })?;
+        linker.func_wrap(
+            "gpio",
+            "gpio_toggle",
+            move |mut caller: Caller<'_, CellState>, pin: i32| {
+                gpio_toggle(&table, &mut caller, pin)
+            },
+        )?;
     }
     linker.func_wrap(
         "gpio",
@@ -262,7 +427,12 @@ pub(crate) fn link_gpio_functions(
 }
 
 #[allow(clippy::cast_sign_loss)] // WASM i32 params reinterpreted as pointer/size
-fn gpio_set(table: &GpioTable, pin: i32, level: i32) -> i32 {
+fn gpio_set(
+    table: &Arc<GpioTable>,
+    caller: &mut Caller<'_, CellState>,
+    pin: i32,
+    level: i32,
+) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
@@ -272,7 +442,10 @@ fn gpio_set(table: &GpioTable, pin: i32, level: i32) -> i32 {
         _ => return EINVAL,
     };
 
-    if table.set(pin as u32, value) {
+    let state = caller.data_mut();
+    if table.set(pin as u32, value, (*state.sri(), state.gen_id())) {
+        state.track_gpio_outputs(table);
+
         SUCCESS
     } else {
         GENERIC_ERROR
@@ -280,23 +453,31 @@ fn gpio_set(table: &GpioTable, pin: i32, level: i32) -> i32 {
 }
 
 #[allow(clippy::cast_sign_loss)] // WASM i32 params reinterpreted as pointer/size
-fn gpio_read(table: &GpioTable, pin: i32) -> i32 {
+fn gpio_read(table: &GpioTable, caller: &Caller<'_, CellState>, pin: i32) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
-    match table.read(pin as u32) {
+    let state = caller.data();
+
+    match table.read(pin as u32, (*state.sri(), state.gen_id())) {
         Some(value) => i32::from(value),
         None => GENERIC_ERROR,
     }
 }
 
 #[allow(clippy::cast_sign_loss)] // WASM i32 params reinterpreted as pointer/size
-fn gpio_toggle(table: &GpioTable, pin: i32) -> i32 {
+fn gpio_toggle(table: &Arc<GpioTable>, caller: &mut Caller<'_, CellState>, pin: i32) -> i32 {
     if pin < 0 {
         return EINVAL;
     }
-    match table.toggle(pin as u32) {
-        Some(value) => i32::from(value != 0),
+    let state = caller.data_mut();
+
+    match table.toggle(pin as u32, (*state.sri(), state.gen_id())) {
+        Some(value) => {
+            state.track_gpio_outputs(table);
+
+            i32::from(value != 0)
+        }
         None => GENERIC_ERROR,
     }
 }
@@ -323,7 +504,8 @@ fn gpio_watch(
     };
 
     let pin = pin as u32;
-    let Some(line) = table.reserve_for_watch(pin) else {
+    let state = caller.data();
+    let Some(line) = table.reserve_for_watch(pin, (*state.sri(), state.gen_id())) else {
         return GENERIC_ERROR;
     };
 
@@ -404,5 +586,168 @@ fn decode_trigger(value: i32) -> Option<Trigger> {
         v if v == Trigger::Low as i32 => Some(Trigger::Low),
         v if v == Trigger::High as i32 => Some(Trigger::High),
         _ => None,
+    }
+}
+
+/// Whether `caller` may use a pin whose output claim `holder` holds: only the
+/// same cell, or a newer incarnation of it (a redeploy that starts before the
+/// older incarnation is torn down).
+fn may_take_over(holder: Owner, caller: Owner) -> bool {
+    holder.0 == caller.0 && caller.1 >= holder.1
+}
+
+/// Moves `claim` to `owner`, remembering the incarnation it took the claim
+/// over from so a failed `owner` can hand it back.
+fn take_over<H>(claim: &mut OutputClaim<H>, owner: Owner) {
+    if claim.owner != owner {
+        claim.previous = Some(claim.owner);
+        claim.owner = owner;
+    }
+}
+
+/// Takes every claim `owner` holds out of `outputs`, to be released. A claim
+/// `owner` took over from a still running incarnation is handed back to it
+/// instead, and `owner` stops being the incarnation any newer one hands a
+/// claim back to.
+fn take_released<H>(
+    outputs: &mut HashMap<u32, OutputClaim<H>>,
+    owner: Owner,
+) -> impl Iterator<Item = (u32, OutputClaim<H>)> {
+    for claim in outputs.values_mut() {
+        if claim.previous == Some(owner) {
+            claim.previous = None;
+        } else if claim.owner == owner
+            && let Some(previous) = claim.previous.take()
+        {
+            claim.owner = previous;
+        }
+    }
+
+    outputs.extract_if(move |_, claim| claim.owner == owner)
+}
+
+/// Whether `line` is currently an input. A line whose state can't be read
+/// counts as not an input, so releasing its claim leaves it as it is.
+fn is_input(line: &Line) -> bool {
+    line.info()
+        .is_ok_and(|info| matches!(info.direction(), LineDirection::In))
+}
+
+/// Default GPIO chip device
+const DEFAULT_CHIP: &str = "/dev/gpiochip0";
+
+/// Label attached to every line this runtime requests, visible to `gpioinfo`.
+const CONSUMER: &str = "myrmic-cell";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner(sri_byte: u8, gen_time: u64) -> Owner {
+        let mut bytes = [0u8; 16];
+        bytes[0] = sri_byte;
+
+        (
+            Sri::from_uuid(uuid::Uuid::from_bytes(bytes)),
+            Gen::from_parts(gen_time, 1),
+        )
+    }
+
+    fn claim(owner: Owner, was_input: bool) -> OutputClaim<()> {
+        OutputClaim {
+            owner,
+            previous: None,
+            handle: (),
+            was_input,
+        }
+    }
+
+    #[test]
+    fn owner_keeps_its_claim() {
+        assert!(may_take_over(owner(1, 10), owner(1, 10)));
+    }
+
+    #[test]
+    fn newer_incarnation_takes_claim_over() {
+        assert!(may_take_over(owner(1, 10), owner(1, 11)));
+    }
+
+    #[test]
+    fn older_incarnation_is_refused() {
+        assert!(!may_take_over(owner(1, 11), owner(1, 10)));
+    }
+
+    #[test]
+    fn other_cell_is_refused() {
+        assert!(!may_take_over(owner(1, 10), owner(2, 99)));
+    }
+
+    #[test]
+    fn take_over_by_newer_incarnation_remembers_previous() {
+        for was_input in [true, false] {
+            let mut claim = claim(owner(1, 10), was_input);
+            take_over(&mut claim, owner(1, 11));
+
+            assert_eq!(claim.owner, owner(1, 11));
+            assert_eq!(claim.previous, Some(owner(1, 10)));
+            assert_eq!(claim.was_input, was_input);
+        }
+    }
+
+    #[test]
+    fn take_over_by_owner_keeps_previous() {
+        let mut claim = claim(owner(1, 10), true);
+        take_over(&mut claim, owner(1, 11));
+        take_over(&mut claim, owner(1, 11));
+
+        assert_eq!(claim.owner, owner(1, 11));
+        assert_eq!(claim.previous, Some(owner(1, 10)));
+    }
+
+    #[test]
+    fn teardown_of_sole_owner_releases_its_claims() {
+        let mut outputs = HashMap::from([
+            (3, claim(owner(1, 10), true)),
+            (4, claim(owner(1, 10), false)),
+            (5, claim(owner(2, 10), true)),
+        ]);
+        let mut released: Vec<_> = take_released(&mut outputs, owner(1, 10))
+            .map(|(pin, claim)| (pin, claim.was_input))
+            .collect();
+        released.sort_unstable();
+
+        assert_eq!(released, [(3, true), (4, false)]);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[&5].owner, owner(2, 10));
+    }
+
+    #[test]
+    fn teardown_of_previous_owner_keeps_taken_over_claim() {
+        let mut outputs = HashMap::from([(3, claim(owner(1, 10), true))]);
+        take_over(outputs.get_mut(&3).unwrap(), owner(1, 11));
+
+        assert_eq!(take_released(&mut outputs, owner(1, 10)).count(), 0);
+        assert_eq!(outputs[&3].owner, owner(1, 11));
+        assert_eq!(outputs[&3].previous, None);
+        // With no previous owner left, the successor's teardown releases it.
+        assert_eq!(take_released(&mut outputs, owner(1, 11)).count(), 1);
+        assert!(outputs.is_empty());
+    }
+
+    #[test]
+    fn teardown_of_failed_successor_hands_claim_back() {
+        let mut outputs = HashMap::from([(3, claim(owner(1, 10), true))]);
+        take_over(outputs.get_mut(&3).unwrap(), owner(1, 11));
+
+        assert_eq!(take_released(&mut outputs, owner(1, 11)).count(), 0);
+        assert_eq!(outputs[&3].owner, owner(1, 10));
+        assert_eq!(outputs[&3].previous, None);
+        assert!(outputs[&3].was_input);
+        // The original owner's own teardown then releases it.
+        let released: Vec<_> = take_released(&mut outputs, owner(1, 10)).collect();
+
+        assert_eq!(released.len(), 1);
+        assert!(released[0].1.was_input);
+        assert!(outputs.is_empty());
     }
 }
