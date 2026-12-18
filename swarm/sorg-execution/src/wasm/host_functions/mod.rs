@@ -35,6 +35,8 @@ mod cell;
 mod db;
 mod errors;
 mod gateway;
+#[cfg(feature = "gpio-linux")]
+mod gpio;
 mod logging;
 mod outlet;
 mod runtime;
@@ -42,6 +44,8 @@ mod sl_claim;
 mod tap;
 mod time;
 
+#[cfg(feature = "gpio-linux")]
+pub(crate) use gpio::GpioTable;
 pub use outlet::link_outlet_functions;
 pub use sl_claim::{CellIdentity, release_sl_claim};
 pub use tap::link_tap_functions;
@@ -63,9 +67,13 @@ pub use crate::tri;
 pub(crate) fn link_cell_functions(
     linker: &mut Linker<CellState>,
     live_tags: &LiveTags,
+    #[cfg(feature = "gpio-linux")] gpio_table: &std::sync::Arc<GpioTable>,
 ) -> Result<()> {
     #[cfg(feature = "ble-linux")]
     link_ble_functions(linker)?;
+
+    #[cfg(feature = "gpio-linux")]
+    gpio::link_gpio_functions(linker, std::sync::Arc::clone(gpio_table))?;
 
     link_db_functions(linker)?;
 

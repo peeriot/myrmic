@@ -10,7 +10,7 @@
 
 use embedded_hal::digital::{InputPin, OutputPin};
 use gpio_output_driver::{GpioOutput, GpioOutputConfig, GpioOutputError};
-use signal_layer_types::DigitalState;
+use signal_layer_types::{ApplyOutcome, DigitalState};
 
 /// Hardware-tier configuration (mirrors [`GpioOutputConfig`], flattened so
 /// codegen can assemble it from `config_schema`).
@@ -69,12 +69,18 @@ impl<O: OutputPin, I: InputPin> GpioOutputFeedback<O, I> {
         self.output.init()
     }
 
+    /// Withdraw the retained command — the write path only. Never touches the
+    /// feedback pin, so status still comes solely from a real read.
+    pub fn revert(&mut self, now_ms: u64) -> Result<(), GpioOutputError<O::Error>> {
+        self.output.revert(now_ms)
+    }
+
     /// Apply a command — the write path only. Never populates status.
     pub fn apply(
         &mut self,
         cmd: DigitalState,
         now_ms: u64,
-    ) -> Result<(), GpioOutputError<O::Error>> {
+    ) -> Result<ApplyOutcome, GpioOutputError<O::Error>> {
         self.output.apply(cmd, now_ms)
     }
 

@@ -35,7 +35,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ads1115-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-time",
  "embedded-hal-async",
@@ -731,7 +731,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "bme280-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-time",
  "embedded-hal-async",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "bmp180-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal-async",
  "embedded-hal-mock",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "cadence"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "signal-layer-core",
 ]
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "ccs811-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-time",
  "embedded-hal 1.0.0",
@@ -1138,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "cell-ble-sensor-client"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "cell-blinky-periodic-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "myrmic-sdk",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "cell-cb-receiver-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "cell-cb-sender-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "cell-counter-caller-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "postcard",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "cell-counter-delay-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "postcard",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "cell-counter-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1197,21 +1197,21 @@ dependencies = [
 
 [[package]]
 name = "cell-crash-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-crash-parent"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-db-service"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-protocol",
  "cfg-match",
@@ -1236,14 +1236,14 @@ dependencies = [
 
 [[package]]
 name = "cell-dead-letter-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-docs-counter"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "cell-event-pub-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "cell-event-sub-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1267,14 +1267,14 @@ dependencies = [
 
 [[package]]
 name = "cell-failing-init-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-ff-receiver-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "cell-ff-sender-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1290,21 +1290,30 @@ dependencies = [
 
 [[package]]
 name = "cell-fuel-hog-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-gateway-mount-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
+name = "cell-gpio-loopback"
+version = "0.8.0"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "myrmic-sdk",
+ "serde",
+]
+
+[[package]]
 name = "cell-mailbox"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-protocol",
  "db-client",
@@ -1321,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "cell-nested-caller-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1329,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "cell-nested-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1337,35 +1346,35 @@ dependencies = [
 
 [[package]]
 name = "cell-no-init-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-oob-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-periodic-fixed-delay-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-periodic-macro-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-protocol"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "db-commons",
  "myrmic-common",
@@ -1383,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "cell-room-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "module-examples-common",
  "myrmic-sdk",
@@ -1391,14 +1400,14 @@ dependencies = [
 
 [[package]]
 name = "cell-runtime-tags-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-seq-helper-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1406,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "cell-seq-main-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "serde",
@@ -1414,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "cell-shared-counter-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "postcard",
@@ -1422,21 +1431,21 @@ dependencies = [
 
 [[package]]
 name = "cell-spawn-child"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-spawner"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-thermometer"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "myrmic-sdk-macros",
@@ -1445,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "cell-thermostat-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "postcard",
@@ -1454,21 +1463,21 @@ dependencies = [
 
 [[package]]
 name = "cell-timer-cmd-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-timer-init-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "cell-wdt-selftest-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "postcard",
@@ -1477,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "cell-wdt-spin-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "postcard",
@@ -2639,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "db"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2676,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "db-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "argh",
  "db-client",
@@ -2690,7 +2699,7 @@ dependencies = [
 
 [[package]]
 name = "db-client"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "critical-section",
  "db-commons",
@@ -2715,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "db-commons"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "hex",
@@ -3161,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "dummy_cell"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "myrmic-sdk-macros",
@@ -3820,14 +3829,14 @@ dependencies = [
 
 [[package]]
 name = "esp-alloc"
-version = "0.10.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.11.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "allocator-api2 0.3.1",
  "document-features",
  "enumset",
  "esp-config",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-sync",
  "linked_list_allocator",
  "rlsf",
@@ -3835,12 +3844,12 @@ dependencies = [
 
 [[package]]
 name = "esp-backtrace"
-version = "0.19.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.20.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "esp-config",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-println",
  "heapless 0.9.4",
  "riscv",
@@ -3849,15 +3858,15 @@ dependencies = [
 
 [[package]]
 name = "esp-bootloader-esp-idf"
-version = "0.5.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.6.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "esp-config",
+ "esp-hal",
  "esp-hal-procmacros",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-rom-sys",
- "esp-storage",
  "jiff",
  "sha2 0.11.0",
  "strum 0.27.2",
@@ -3865,7 +3874,7 @@ dependencies = [
 
 [[package]]
 name = "esp-codegen"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -3879,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "esp-common"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-db-service",
  "embassy-futures",
@@ -3902,10 +3911,10 @@ dependencies = [
 [[package]]
 name = "esp-config"
 version = "0.8.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "serde",
  "serde_yaml",
  "somni-expr",
@@ -3913,7 +3922,7 @@ dependencies = [
 
 [[package]]
 name = "esp-firmware"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-protocol",
  "critical-section",
@@ -3938,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "esp-firmware-build"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "esp-codegen",
  "esp-mmu-consts",
@@ -3949,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "esp-firmware-macros"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3958,8 +3967,8 @@ dependencies = [
 
 [[package]]
 name = "esp-hal"
-version = "1.2.0-rc.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "1.2.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "bitfield",
  "bytemuck",
@@ -3981,7 +3990,7 @@ dependencies = [
  "enumset",
  "esp-config",
  "esp-hal-procmacros",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-riscv-rt",
  "esp-rom-sys",
  "esp-sync",
@@ -3992,6 +4001,7 @@ dependencies = [
  "esp32c6",
  "esp32c61",
  "esp32h2",
+ "esp32h4",
  "esp32p4",
  "esp32s2",
  "esp32s3",
@@ -4002,6 +4012,7 @@ dependencies = [
  "nb 1.1.0",
  "paste",
  "portable-atomic",
+ "portable_atomic_enum",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
  "rand_core 0.9.5",
@@ -4017,7 +4028,7 @@ dependencies = [
 [[package]]
 name = "esp-hal-procmacros"
 version = "0.23.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "object 0.37.3",
@@ -4030,7 +4041,7 @@ dependencies = [
 
 [[package]]
 name = "esp-heap"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "esp-alloc",
  "esp-hal",
@@ -4057,18 +4068,18 @@ dependencies = [
 
 [[package]]
 name = "esp-metadata-generated"
-version = "0.5.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
-
-[[package]]
-name = "esp-metadata-generated"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "911aadae41ec99104efa865bd0b6e486b4b735999f9b571963748a46d16495ab"
 
 [[package]]
+name = "esp-metadata-generated"
+version = "0.6.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
+
+[[package]]
 name = "esp-mmu"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cfg-match",
  "critical-section",
@@ -4082,11 +4093,11 @@ dependencies = [
 
 [[package]]
 name = "esp-mmu-consts"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "esp-network"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "edge-nal",
  "edge-nal-embassy",
@@ -4135,14 +4146,13 @@ dependencies = [
 
 [[package]]
 name = "esp-phy"
-version = "0.2.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.3.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
- "embassy-sync 0.8.0",
  "esp-config",
  "esp-hal",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-sync",
  "esp-wifi-sys-esp32c5",
  "esp-wifi-sys-esp32c6",
@@ -4155,11 +4165,11 @@ dependencies = [
 
 [[package]]
 name = "esp-println"
-version = "0.17.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.18.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-sync",
  "log",
  "portable-atomic",
@@ -4167,8 +4177,8 @@ dependencies = [
 
 [[package]]
 name = "esp-radio"
-version = "1.0.0-beta.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "1.0.0-beta.2"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "allocator-api2 0.3.1",
  "bt-hci",
@@ -4186,7 +4196,7 @@ dependencies = [
  "esp-config",
  "esp-hal",
  "esp-hal-procmacros",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-phy",
  "esp-radio-rtos-driver",
  "esp-rom-sys",
@@ -4198,24 +4208,26 @@ dependencies = [
  "esp-wifi-sys-esp32c6",
  "esp-wifi-sys-esp32c61",
  "esp-wifi-sys-esp32h2",
+ "esp-wifi-sys-esp32h4",
  "esp-wifi-sys-esp32s2",
  "esp-wifi-sys-esp32s3",
+ "esp-wifi-sys-esp32s31",
  "esp32c5",
  "esp32c6",
  "esp32c61",
- "heapless 0.9.4",
  "instability",
  "log",
  "num-derive",
  "num-traits",
  "portable-atomic",
  "portable_atomic_enum",
+ "xarxa-driver",
 ]
 
 [[package]]
 name = "esp-radio-rtos-driver"
-version = "0.3.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.4.2"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "esp-sync",
  "portable-atomic",
@@ -4224,7 +4236,7 @@ dependencies = [
 [[package]]
 name = "esp-riscv-rt"
 version = "0.15.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "riscv",
@@ -4234,10 +4246,10 @@ dependencies = [
 [[package]]
 name = "esp-rom-sys"
 version = "0.1.5"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp32c5",
  "esp32c6",
  "esp32c61",
@@ -4245,8 +4257,8 @@ dependencies = [
 
 [[package]]
 name = "esp-rtos"
-version = "0.3.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.4.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "allocator-api2 0.3.1",
  "defmt 1.1.1",
@@ -4259,7 +4271,7 @@ dependencies = [
  "esp-config",
  "esp-hal",
  "esp-hal-procmacros",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-radio-rtos-driver",
  "esp-rom-sys",
  "esp-sync",
@@ -4270,13 +4282,13 @@ dependencies = [
 
 [[package]]
 name = "esp-storage"
-version = "0.9.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+version = "0.10.0"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "esp-hal",
  "esp-hal-procmacros",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "esp-rom-sys",
  "esp-sync",
  "esp32c5",
@@ -4287,20 +4299,20 @@ dependencies = [
 [[package]]
 name = "esp-sync"
 version = "0.3.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "embassy-sync 0.6.2",
  "embassy-sync 0.7.2",
  "embassy-sync 0.8.0",
- "esp-metadata-generated 0.5.0",
+ "esp-metadata-generated 0.6.0",
  "riscv",
  "xtensa-lx",
 ]
 
 [[package]]
 name = "esp-watchdog"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-protocol",
  "critical-section",
@@ -4314,142 +4326,164 @@ dependencies = [
 
 [[package]]
 name = "esp-watchdog-record"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "esp-wifi-sys-esp32"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp-wifi-sys-esp32c2"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp-wifi-sys-esp32c3"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp-wifi-sys-esp32c5"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
+dependencies = [
+ "log",
+]
 
 [[package]]
 name = "esp-wifi-sys-esp32c6"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp-wifi-sys-esp32c61"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
+dependencies = [
+ "log",
+]
 
 [[package]]
 name = "esp-wifi-sys-esp32h2"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "esp-wifi-sys-esp32h4"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp-wifi-sys-esp32s2"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp-wifi-sys-esp32s3"
-version = "0.2.0"
-source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=2ea8e3e#2ea8e3e6c2f49be41b8536e0d3b7f8058a6c1aa6"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "esp-wifi-sys-esp32s31"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-wifi-sys.git?rev=5afc3a3#5afc3a38cc1abcd463e3b5140f0ac742de44053f"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "esp32"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2f9714c79477940e5c7848b3832af89cd3bcd79abf4067e6938ae90de187a45"
+version = "0.42.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32c2"
-version = "0.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "496afd4a776ec7c96c90fb665894895a1a9f8a7fd5a9d75779fa09d63f9d40a1"
+version = "0.31.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32c3"
-version = "0.33.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffb892f670ff857033c1624f99ecba1a3f3cafa05c45d734bc129388276715cf"
+version = "0.34.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32c5"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97afa80d8110c7234f840252baa8ee8de28f78e8dc233d2d430c0ccfbe59a2b5"
+version = "0.4.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32c6"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a207a5d6886ca89b4f220606dcf3779ca869803df192508314939186ae8de1ee"
+version = "0.25.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32c61"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8690ba8b6292db301db513bb9b24263499c9a1ecd22b263dd4210ef12d47fe1"
+version = "0.5.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32h2"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "083a75597f85acaabc0b05998f22455d78c33c4d23ff5f12df2b9590e46f571b"
+version = "0.21.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
+dependencies = [
+ "vcell",
+]
+
+[[package]]
+name = "esp32h4"
+version = "0.1.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32p4"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c4b1a8cb0d4831d710437f72a73246682919c16ef37a99788f1e26d9f49fe20"
+version = "0.4.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "critical-section",
  "vcell",
@@ -4457,27 +4491,24 @@ dependencies = [
 
 [[package]]
 name = "esp32s2"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbeb62af2f2ca94a85be9ab22f8ad97c23ba79b9b3d3e4e20f3e0957bc5f2b2d"
+version = "0.33.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32s3"
-version = "0.36.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab08eb1f516ba72b7eb272cdd88cd74899552292a294b831b2143a3e60f1666a"
+version = "0.37.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "vcell",
 ]
 
 [[package]]
 name = "esp32s31"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0c27f1306a6588a4944e8e6dfd691ea4b675866fddd64e51be277f33ecd8ccf"
+version = "0.3.0"
+source = "git+https://github.com/esp-rs/esp-pacs.git?rev=5cb8c50#5cb8c50df887fb2653953dbc03a5f05dc07f11d3"
 dependencies = [
  "critical-section",
  "vcell",
@@ -4557,21 +4588,21 @@ dependencies = [
 
 [[package]]
 name = "event_publish"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "event_subscribe"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "event_subscribe_b"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
@@ -4584,7 +4615,7 @@ checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
 name = "fan-curve"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-signal-layer-types",
  "signal-layer-core",
@@ -4653,7 +4684,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "filestore-client"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "claims",
@@ -4684,7 +4715,7 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "firmware-examples"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-executor",
  "embassy-time",
@@ -5137,13 +5168,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09831ec59b80be69e75d29cf36e16afbbe5fd1af9c1bf4689ad91c77db5aa6a6"
 dependencies = [
  "bitflags 2.13.2",
+ "futures",
  "libc",
  "nix 0.27.1",
+ "tokio",
 ]
 
 [[package]]
 name = "gpio-output-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "log",
@@ -5152,7 +5185,7 @@ dependencies = [
 
 [[package]]
 name = "gpio-output-feedback-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "gpio-output-driver",
@@ -5625,7 +5658,7 @@ dependencies = [
 
 [[package]]
 name = "hysteresis"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-signal-layer-types",
  "signal-layer-core",
@@ -5937,7 +5970,7 @@ dependencies = [
 
 [[package]]
 name = "introspection-client"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -5953,7 +5986,7 @@ dependencies = [
 
 [[package]]
 name = "introspection-common"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -6025,15 +6058,6 @@ name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
 dependencies = [
  "either",
 ]
@@ -6504,7 +6528,7 @@ checksum = "2b23ac50abb8261cb38c6e2a7192d3302e0836dac1628f6a93b82b4fad185897"
 
 [[package]]
 name = "linux-codegen"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "include_dir",
@@ -6533,7 +6557,7 @@ dependencies = [
 
 [[package]]
 name = "linux-gpio-shim"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -6544,7 +6568,7 @@ dependencies = [
 
 [[package]]
 name = "linux-i2c-shim"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -6566,7 +6590,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linux-spi-shim"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -6648,7 +6672,7 @@ dependencies = [
 
 [[package]]
 name = "lsm6dso32-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-time",
  "embedded-hal-async",
@@ -6725,7 +6749,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "max-value"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "signal-layer-core",
 ]
@@ -6879,7 +6903,7 @@ dependencies = [
 
 [[package]]
 name = "min-value"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "signal-layer-core",
 ]
@@ -6923,7 +6947,7 @@ dependencies = [
 
 [[package]]
 name = "modem-esp32"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "ads1115-driver",
  "bme280-driver",
@@ -6957,7 +6981,7 @@ dependencies = [
 
 [[package]]
 name = "moving-average"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "signal-layer-core",
 ]
@@ -6970,7 +6994,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "myrmic-build"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "aot-compiler",
@@ -6993,7 +7017,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base32",
@@ -7047,7 +7071,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-common"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "claims",
  "embedded-io 0.6.1",
@@ -7072,7 +7096,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-flash"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "dialoguer",
@@ -7084,7 +7108,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-sdk"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "critical-section",
@@ -7105,7 +7129,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-sdk-macros"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7122,7 +7146,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-signal-layer-types"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "heapless 0.9.4",
  "postcard",
@@ -7131,7 +7155,7 @@ dependencies = [
 
 [[package]]
 name = "myrmic-tags"
-version = "0.7.1"
+version = "0.8.0"
 
 [[package]]
 name = "nanorand"
@@ -7814,7 +7838,7 @@ dependencies = [
 
 [[package]]
 name = "outlet-bridge"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "myrmic-signal-layer-types",
@@ -8183,7 +8207,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pipeline-backend-api"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "indexmap 2.14.2",
@@ -8196,7 +8220,7 @@ dependencies = [
 
 [[package]]
 name = "pipeline-codegen"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "indexmap 2.14.2",
@@ -8567,7 +8591,7 @@ dependencies = [
 
 [[package]]
 name = "pwm-output-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "log",
@@ -10080,7 +10104,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-core"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "critical-section",
  "heapless 0.9.4",
@@ -10092,7 +10116,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-ipc"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "postcard",
@@ -10104,7 +10128,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-linux-rt"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "postcard",
@@ -10115,7 +10139,7 @@ dependencies = [
 
 [[package]]
 name = "signal-layer-logger"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "myrmic-sdk-macros",
@@ -10144,7 +10168,7 @@ dependencies = [
 
 [[package]]
 name = "sim-source-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal-async",
  "embedded-hal-mock",
@@ -10194,7 +10218,7 @@ checksum = "85636c14b73d81f541e525f585c0a2109e6744e1565b5c1668e31c70c10ed65c"
 
 [[package]]
 name = "skey"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -10208,7 +10232,7 @@ dependencies = [
 
 [[package]]
 name = "skey-macros"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "darling 0.21.3",
  "heck",
@@ -10231,7 +10255,7 @@ checksum = "e794b692443f8d9b677cd41c867347df2902844d7b7f5775f47fcb37b9e7965b"
 
 [[package]]
 name = "slow-init-cell-logic"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
  "myrmic-sdk-macros",
@@ -10308,7 +10332,7 @@ dependencies = [
 
 [[package]]
 name = "sorg-client"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "cell-mailbox",
@@ -10329,7 +10353,7 @@ dependencies = [
 
 [[package]]
 name = "sorg-common"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-mailbox",
  "cell-protocol",
@@ -10355,7 +10379,7 @@ dependencies = [
 
 [[package]]
 name = "sorg-ctl"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "clap",
  "comfy-table",
@@ -10374,7 +10398,7 @@ dependencies = [
 
 [[package]]
 name = "sorg-execution"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
@@ -10391,6 +10415,7 @@ dependencies = [
  "flume 0.11.1",
  "futures",
  "futures-util",
+ "gpio-cdev",
  "heapless 0.9.4",
  "http 1.5.0",
  "mime_guess",
@@ -10431,7 +10456,7 @@ dependencies = [
 
 [[package]]
 name = "sorg-orchestration"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "cell-protocol",
@@ -10531,7 +10556,7 @@ dependencies = [
 
 [[package]]
 name = "spi-loopback-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embedded-hal-async",
  "embedded-hal-mock",
@@ -10781,7 +10806,7 @@ checksum = "b7401a30af6cb5818bb64852270bb722533397edcfc7344954a38f420819ece2"
 
 [[package]]
 name = "swarm"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "cell-protocol",
@@ -10844,7 +10869,7 @@ dependencies = [
 
 [[package]]
 name = "swarm-api"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "flume 0.11.1",
@@ -10857,7 +10882,7 @@ dependencies = [
 
 [[package]]
 name = "swarm-cli"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -10870,7 +10895,7 @@ dependencies = [
 
 [[package]]
 name = "swarm-gateway"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
@@ -10899,7 +10924,7 @@ dependencies = [
 
 [[package]]
 name = "swarm-onboarding"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -10935,14 +10960,14 @@ dependencies = [
 
 [[package]]
 name = "swarm-onboarding-request"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "swarm-telemetry"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base32",
@@ -10979,7 +11004,7 @@ dependencies = [
 
 [[package]]
 name = "swarm-telemetry-embedded"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-executor",
  "embassy-sync 0.8.0",
@@ -11116,7 +11141,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "tap-bridge"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
@@ -11172,7 +11197,7 @@ dependencies = [
 
 [[package]]
 name = "test-fixtures"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cell-protocol",
  "sorg-common",
@@ -11181,7 +11206,7 @@ dependencies = [
 
 [[package]]
 name = "test-framework"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "bollard",
@@ -11223,7 +11248,7 @@ dependencies = [
 
 [[package]]
 name = "test-framework-macros"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -11311,7 +11336,7 @@ dependencies = [
 
 [[package]]
 name = "threshold-trigger"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-signal-layer-types",
  "signal-layer-core",
@@ -11806,14 +11831,14 @@ dependencies = [
 
 [[package]]
 name = "trace_example_intermediate"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
 
 [[package]]
 name = "trace_example_sink"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "myrmic-sdk",
 ]
@@ -12359,7 +12384,7 @@ dependencies = [
 
 [[package]]
 name = "veml7700-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-time",
  "embedded-hal-async",
@@ -12555,7 +12580,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-runtime"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "bitflags 2.13.2",
  "cell-protocol",
@@ -12588,7 +12613,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-runtime-macros"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -12597,7 +12622,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-storage"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cfg-match",
  "crc",
@@ -13309,7 +13334,7 @@ dependencies = [
 
 [[package]]
 name = "wsen-itds-driver"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "embassy-time",
  "embedded-hal-async",
@@ -13374,6 +13399,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xarxa-driver"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "241eb997638d080753b73e5335427d3a27568678aafa6c0e0564485257e90738"
+dependencies = [
+ "critical-section",
+ "document-features",
+]
+
+[[package]]
 name = "xattr"
 version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13386,7 +13421,7 @@ dependencies = [
 [[package]]
 name = "xtensa-lx"
 version = "0.13.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "critical-section",
 ]
@@ -13394,7 +13429,7 @@ dependencies = [
 [[package]]
 name = "xtensa-lx-rt"
 version = "0.23.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "document-features",
  "xtensa-lx",
@@ -13404,7 +13439,7 @@ dependencies = [
 [[package]]
 name = "xtensa-lx-rt-proc-macros"
 version = "0.5.0"
-source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#2d554a6b3bfff7b73d76ba97db158ff280f01876"
+source = "git+https://github.com/peeriot/esp-hal.git?branch=feature%2Fble-host-npl-upstream#b982947d0f16052b7fa7743a4b115b1c22469fff"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -13865,7 +13900,7 @@ dependencies = [
 
 [[package]]
 name = "zenoh-nano"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "async-compat",
  "bt-hci",
@@ -14012,7 +14047,7 @@ dependencies = [
 
 [[package]]
 name = "zenoh-traits"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "critical-section",
  "defmt 1.1.1",

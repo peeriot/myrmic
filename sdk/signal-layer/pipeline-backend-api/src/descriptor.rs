@@ -54,6 +54,13 @@ pub struct DriverWrite {
     pub command_type: String,
     /// How the driver drives its output.
     pub mode: OutputMode,
+    /// Inactivity period (ms): how long the device may hold a retained command
+    /// no writer refreshes before the sink task withdraws it (discards the
+    /// command and reverts the device). Device-declared, not user
+    /// configuration, and mandatory — an output driver without it cannot ship,
+    /// because a missing period silently disables a security control
+    /// (REQ-SIG-003-SEC-001).
+    pub inactivity_ms: u64,
 }
 
 /// Hardware capabilities a driver requires from the board.

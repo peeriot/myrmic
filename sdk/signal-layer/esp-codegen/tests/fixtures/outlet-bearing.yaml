@@ -9,3 +9,10 @@ outlets:
   - name: relay1_cmd
     type: DigitalState
     device: relay1
+
+# Reserved withdrawal-state tap (REQ-SIG-003-SEC-001): pins the arming emit.
+taps:
+  - name: relay1_arming
+    kind: retained
+    type: OutletArming
+    source: relay1_cmd.arming

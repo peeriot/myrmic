@@ -15,7 +15,7 @@ An Application interacts with Covered Code through this interface when its WebAs
 | `db` | 21 | `blob_link`, `blob_move`, `blob_resolve`, `blob_store`, `blob_unlink`, `find_measurement`, `key_delete`, `key_get`, `key_prefix`, `key_put`, `path_resolve`, `paths_list`, `publish_measurement`, `sem_select`, `sem_update`, `tb_append`, `tb_count`, `tb_delete`, `tb_get`, `tb_insert`, `tb_list` |
 | `error` | 1 | `report_error` |
 | `gateway` | 2 | `gateway_mount`, `gateway_unmount` |
-| `gpio` | 5 | `is_pin_supported`, `read`, `set`, `wait_for_edge`, `wait_for_level` |
+| `gpio` | 5 | `gpio_is_pin_supported`, `gpio_read`, `gpio_set`, `gpio_toggle`, `gpio_watch` |
 | `logging` | 1 | `log_host` |
 | `outlet` | 5 | `outlet_list_entry`, `outlet_list_len`, `outlet_resolve`, `outlet_type_id`, `outlet_write_retained` |
 | `runtime` | 3 | `runtime_id_host`, `runtime_tags_host`, `runtime_tags_len_host` |

@@ -61,6 +61,7 @@ plugin-embedded-log = [
 plugin-gateway = ["dep:swarm-gateway"]
 
 ble-linux = ["sorg-execution/ble-linux", "zenoh/transport_bt_gatt"]
+gpio-linux = ["sorg-execution/gpio-linux"]
 
 telemetry-export-db = ["swarm-telemetry/export-db"]
 telemetry-export-otlp = ["swarm-telemetry/export-otlp"]

@@ -1,6 +1,7 @@
 //! Per-outlet Embassy sink task: construct driver → init → ticker → read outlet
-//! → apply on change → (hybrid) read status back and publish feedback taps. The
-//! write-side mirror of `source_task.rs`.
+//! → apply on change, withdraw (discard + revert) once no writer refreshes the
+//! command within the device-declared inactivity period → (hybrid) read status
+//! back and publish feedback taps. The write-side mirror of `source_task.rs`.
 
 use anyhow::{Result, anyhow, bail};
 use proc_macro2::{Ident, Span, TokenStream};
@@ -10,6 +11,7 @@ use crate::ChipBackend;
 use crate::descriptor::{DriverSchema, OutputMode, Scope};
 use crate::manifest::DeviceEntry;
 use crate::pipeline::{Outlet, PipelineFile};
+use crate::validate::{OUTLET_ARMING_FIELD, OUTLET_ERROR_FIELD};
 
 use super::helpers::{
     config_value_tokens, outlet_static_ident, pascal_case, snake_ident, tap_static_ident,
@@ -18,9 +20,6 @@ use super::helpers::{
 /// How often the latest command is (re-)applied / status is polled when no
 /// cadence is configured.
 const DEFAULT_WRITE_INTERVAL_MS: u64 = 100;
-
-/// The reserved outlet status field naming the error Event tap (`<outlet>.error`).
-const OUTLET_ERROR_FIELD: &str = "error";
 
 #[allow(clippy::too_many_lines)] // codegen: single quote! block, not meaningfully splittable
 pub(crate) fn emit_sink_task(
@@ -124,7 +123,7 @@ pub(crate) fn emit_sink_task(
     let mut status_updates = TokenStream::new();
     for tap in &pipeline.taps {
         if let Some(field) = tap.source.strip_prefix(&outlet_prefix) {
-            if field == OUTLET_ERROR_FIELD {
+            if field == OUTLET_ERROR_FIELD || field == OUTLET_ARMING_FIELD {
                 continue;
             }
             let tap_static = tap_static_ident(&tap.name);
@@ -137,6 +136,44 @@ pub(crate) fn emit_sink_task(
         .iter()
         .find(|t| t.source == format!("{}.{OUTLET_ERROR_FIELD}", outlet.name))
         .map(|t| tap_static_ident(&t.name));
+
+    // Withdrawal deadline the backing device declares (REQ-SIG-003-SEC-001),
+    // and the optional reserved `<outlet>.arming` Retained tap reporting it.
+    let inactivity_ms = write.inactivity_ms;
+    let inactivity_u32 = u32::try_from(inactivity_ms).map_err(|_| {
+        anyhow!(
+            "driver `{}`: writes.inactivity_ms {} exceeds u32::MAX",
+            device.driver,
+            inactivity_ms
+        )
+    })?;
+    let arming_static = pipeline
+        .taps
+        .iter()
+        .find(|t| t.source == format!("{}.{OUTLET_ARMING_FIELD}", outlet.name))
+        .map(|t| tap_static_ident(&t.name));
+    let arming_value = |armed: bool| {
+        quote! {
+            signal_layer_types::OutletArming {
+                armed: #armed,
+                inactivity_ms: #inactivity_u32,
+            }
+        }
+    };
+    let armed = arming_static.as_ref().map(|a| {
+        let value = arming_value(true);
+        quote! { #a.update(ts, #value); }
+    });
+    let disarmed = arming_static.as_ref().map(|a| {
+        let value = arming_value(false);
+        quote! { #a.update(ts, #value); }
+    });
+    // Published before the first command, so a cell can read the inactivity
+    // period before it writes rather than after.
+    let initially_disarmed = arming_static.as_ref().map(|a| {
+        let value = arming_value(false);
+        quote! { #a.update(Timestamp(#now_millis_expr), #value); }
+    });
 
     let hybrid = !status_updates.is_empty();
     if hybrid && driver_schema.outputs.is_empty() {
@@ -187,24 +224,49 @@ pub(crate) fn emit_sink_task(
             if driver.init().is_err() {
                 log::error!("[{}] outlet init failed", #device_id_str);
             }
+            #initially_disarmed
             // Apply the latest command on a fixed cadence, re-applying only when
-            // a new command is written (slot timestamp); then poll device status
-            // (hybrid drivers only).
-            let mut last_ts = None;
+            // a new command is written (slot timestamp). A retained command no
+            // writer refreshes within the device-declared inactivity period is
+            // withdrawn: discarded from the slot and the device reverted
+            // (REQ-SIG-003-SEC-001). Then poll device status (hybrid drivers only).
+            let mut lifetime = signal_layer_core::OutletLifetime::new(#inactivity_ms);
             let mut ticker = #interval_expr;
             loop {
                 ticker.next().await;
                 let now = #now_millis_expr;
                 let ts = Timestamp(now);
-                if let Some((slot_ts, cmd)) = #outlet_static.read() {
-                    if last_ts != Some(slot_ts) {
-                        if driver.apply(cmd, now).is_err() {
+                match lifetime.poll(#outlet_static.read(), now) {
+                    signal_layer_core::OutletAction::Apply(cmd) => match driver.apply(cmd, now) {
+                        Ok(signal_layer_types::ApplyOutcome::Applied) => { #armed }
+                        // The driver's protective interval held the command
+                        // back: offer it again next tick, without a fault.
+                        Ok(signal_layer_types::ApplyOutcome::Held) => {
+                            lifetime.apply_pending();
+                        }
+                        Err(_) => {
                             log::error!("[{}] outlet apply failed", #device_id_str);
+                            lifetime.apply_pending();
+                            #write_err
+                        }
+                    },
+                    signal_layer_core::OutletAction::Withdraw => {
+                        if driver.revert(now).is_err() {
+                            // The slot is kept so the withdrawal fires again next tick.
+                            log::error!("[{}] outlet revert failed", #device_id_str);
+                            lifetime.revert_failed();
                             #write_err
                         } else {
-                            last_ts = Some(slot_ts);
+                            #outlet_static.clear();
+                            log::warn!(
+                                "[{}] outlet command withdrawn: no write within {} ms",
+                                #device_id_str,
+                                #inactivity_ms
+                            );
+                            #disarmed
                         }
                     }
+                    signal_layer_core::OutletAction::Idle => {}
                 }
                 #readback
             }

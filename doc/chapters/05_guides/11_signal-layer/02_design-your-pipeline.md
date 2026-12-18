@@ -164,7 +164,7 @@ outlets:
 ```
 
 `type` is the value type the device's driver accepts, `DigitalState` for an on/off output
-and `PwmDuty` for a duty fraction, and it is checked against the driver rather than trusted.
+and `PwmDuty` for a power gate plus a duty fraction, and it is checked against the driver rather than trusted.
 A device can be driven by exactly one outlet, so there is never a question of who is writing
 to it.
 

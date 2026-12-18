@@ -21,7 +21,7 @@ use zenoh::Session;
 
 use crate::Result;
 use crate::wasm::cell::state::{Attempts, DropHandle};
-#[cfg(feature = "ble-linux")]
+#[cfg(any(feature = "ble-linux", feature = "gpio-linux"))]
 use crate::wasm::cell::{CellCommand, CommandOrigin};
 use crate::wasm::cell::{
     CellEvent, CellMessage, CellTimerFinished, CellTimerTick, IncomingMessage,
@@ -73,6 +73,53 @@ impl BleCallbackSink {
     }
 }
 
+/// A clonable handle the GPIO backend uses to deliver a watch result to the
+/// cell: it enqueues the `command_<export_name>` handler the cell named as
+/// its callback, with `payload` as the argument. Same shape and delivery path
+/// as [`BleCallbackSink`].
+#[cfg(feature = "gpio-linux")]
+#[derive(Clone)]
+pub(crate) struct GpioCallbackSink {
+    snd: mpsc::Sender<IncomingMessage>,
+    sri: Sri,
+}
+
+#[cfg(feature = "gpio-linux")]
+impl GpioCallbackSink {
+    /// Delivers a callback, awaiting channel capacity. Drops it if the cell's
+    /// message channel has closed (the cell is gone).
+    pub(crate) async fn deliver(&self, export_name: String, payload: Vec<u8>) {
+        let cmd = match myrmic_common::cells::Command::new(export_name) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                tracing::error!(
+                    "cell {sri} named an unusable gpio callback: {err}",
+                    sri = self.sri
+                );
+                return;
+            }
+        };
+
+        // The cell is acting on its own registration, so it is its own sender.
+        let message = CellMessage::Command(CellCommand {
+            cmd,
+            payload: Some(payload),
+            origin: CommandOrigin::Local,
+            ready: None,
+            sender: Some(self.sri.as_uuid()),
+        });
+
+        let _ = self
+            .snd
+            .send(IncomingMessage {
+                span_context: None,
+                message,
+                queued_at: None,
+            })
+            .await;
+    }
+}
+
 // @TODO jezza - 15 Sept 2026: Make this configurable at some point.
 const QUEUE_CAPACITY: usize = 16;
 
@@ -89,6 +136,11 @@ pub(crate) struct CellMessageHandler {
     event_tasks: HashMap<String, JoinHandle<()>>,
     event_handlers: HashSet<String>,
     timer_tasks: HashMap<u32, AbortHandle>,
+    /// Background tasks of armed GPIO watches, keyed by pin, aborted on
+    /// teardown so a watch never outlives its cell. Only one watch can be
+    /// active per pin, so a pin's entry is simply replaced when it is re-armed.
+    #[cfg(feature = "gpio-linux")]
+    watch_tasks: HashMap<u32, AbortHandle>,
     next_timer_id: u32,
     mailbox_poll_interval: Duration,
     mailbox_batch_size: usize,
@@ -136,6 +188,8 @@ impl CellMessageHandler {
             event_tasks: HashMap::new(),
             event_handlers,
             timer_tasks: HashMap::new(),
+            #[cfg(feature = "gpio-linux")]
+            watch_tasks: HashMap::new(),
             next_timer_id: 0,
             mailbox_poll_interval,
             mailbox_batch_size,
@@ -152,6 +206,24 @@ impl CellMessageHandler {
             snd: self.message_snd.clone(),
             sri: self.sri,
         }
+    }
+
+    /// Returns a sink the GPIO backend uses to deliver watch callbacks into
+    /// this cell's message loop.
+    #[cfg(feature = "gpio-linux")]
+    pub(crate) fn gpio_sink(&self) -> GpioCallbackSink {
+        GpioCallbackSink {
+            snd: self.message_snd.clone(),
+            sri: self.sri,
+        }
+    }
+
+    /// Registers the background task of an armed GPIO watch on `pin` so it is
+    /// aborted when this cell is torn down. Replaces any prior entry for `pin`,
+    /// whose one-shot watch has already resolved.
+    #[cfg(feature = "gpio-linux")]
+    pub(crate) fn register_gpio_watch(&mut self, pin: u32, handle: AbortHandle) {
+        self.watch_tasks.insert(pin, handle);
     }
 
     /// Subscribe to an event - spawns a task that listens and forwards events
@@ -399,6 +471,12 @@ impl Drop for CellMessageHandler {
             task.abort();
         }
         for (_, handle) in self.timer_tasks.drain() {
+            handle.abort();
+        }
+        // Aborting drops each watch task's future, whose `WatchGuard` then
+        // releases the pin's reservation back to the table.
+        #[cfg(feature = "gpio-linux")]
+        for (_, handle) in self.watch_tasks.drain() {
             handle.abort();
         }
         self.command_task.abort();

@@ -98,11 +98,10 @@ So the grow-bed *runs* on `node3` while its state is *kept* on `node2`. That is 
 
 ## Step 6 - Kill the Node Running the Bed
 
-Find the process id of the node the bed runs on - `node3` here - and kill it:
+Kill the node the bed runs on - `node3` here:
 
 ```bash
-myrmic runtimes list
-kill -9 <pid of node3>
+myrmic runtimes delete node3 --signal kill
 ```
 
 Terminal 2 goes quiet: the bed is gone, nobody publishes `bed_state`. The sensor keeps publishing `moisture` into the void.

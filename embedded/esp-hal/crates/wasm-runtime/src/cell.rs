@@ -1,4 +1,3 @@
-#[cfg(feature = "ble")]
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -68,6 +67,13 @@ pub enum CellMessage {
     /// turns it into an ordinary command call on delivery.
     #[cfg(feature = "ble")]
     BleCallback {
+        export_name: String,
+        payload: Vec<u8>,
+    },
+    /// GPIO watch callback - invoke the `command_<export_name>` handler the cell named as a
+    /// callback, passing `payload` as its argument. Enqueued by [`crate::async_request::gpio`]'s
+    /// watch task once the armed trigger fires.
+    GpioCallback {
         export_name: String,
         payload: Vec<u8>,
     },

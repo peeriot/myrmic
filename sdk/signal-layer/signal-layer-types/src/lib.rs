@@ -21,14 +21,24 @@ pub struct DigitalState {
     pub on: bool,
 }
 
-/// Command payload for a PWM outlet, as a duty-cycle fraction in `0.0..=1.0`.
+/// Command payload for a PWM outlet: a power gate plus a duty-cycle fraction
+/// in `0.0..=1.0`.
+///
+/// `power` and `duty` travel in one write so they cannot disagree: a driver
+/// clamps a requested duty to its configured range (a protective floor), so
+/// `duty: 0.0` alone cannot express "off" on a device with a minimum duty —
+/// the gate can, bypassing the floor.
 ///
 /// The value carried here is only the *declared type* half of validation:
 /// the backing PWM driver still has to clamp it to its allowed range and
 /// honour its own protective limits before applying it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PwmDuty {
-    /// Duty cycle as a fraction of full scale, nominally `0.0..=1.0`.
+    /// Whether the channel is energized at all. `false` de-energizes the
+    /// output regardless of `duty`, bypassing the driver's duty floor.
+    pub power: bool,
+    /// Duty cycle as a fraction of full scale, nominally `0.0..=1.0`, clamped
+    /// to the driver's configured range when powered.
     pub duty: f32,
 }
 
@@ -41,6 +51,38 @@ pub enum OutletFault {
     WriteFailed,
     /// Reading the device's status back failed.
     ReadFailed,
+}
+
+/// What an output driver did with a command, returned from its `apply`.
+///
+/// Not a wire type: it never leaves the firmware. It lives here because this
+/// is the one crate every output driver already depends on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    /// The device is in the commanded state, including when it already was.
+    Applied,
+    /// A protective limit held the command back and the device did not move.
+    /// The applying loop offers the same command again on the next tick.
+    Held,
+}
+
+/// Arming state of an outlet, published on its reserved `<outlet>.arming`
+/// Retained tap (opt-in per pipeline, like `<outlet>.error`).
+///
+/// Level, not edge: the consumer of a withdrawal is typically a replacement or
+/// restarted cell that was not running when it happened, so the fact has to be
+/// readable after the fact. Carries the device-declared inactivity period too,
+/// because a cell is compiled with no knowledge of any pipeline — without it a
+/// writer cannot deliberately choose a refresh rate that holds its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutletArming {
+    /// `true` once a command reached the device; `false` before the first one
+    /// did, and again once the retained command was withdrawn because no
+    /// writer refreshed it within the inactivity period.
+    pub armed: bool,
+    /// The inactivity period (ms) the backing device declares: a writer that
+    /// refreshes faster than this holds its position.
+    pub inactivity_ms: u32,
 }
 
 /// Fired by a threshold step when the monitored value crosses its configured limit.

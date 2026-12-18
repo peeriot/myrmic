@@ -414,6 +414,20 @@ impl<'buf> WamrRuntime<'buf> {
             })
     }
 
+    /// Delivers a GPIO watch result to the cell. Same shape as
+    /// [`handle_ble_callback`](Self::handle_ble_callback): the callback the cell armed is one of
+    /// its `command_*` handlers, so this is the command path with the cell as its own sender.
+    pub fn handle_gpio_callback(&self, export_name: &str, payload: Vec<u8>) -> Result<(), Error> {
+        let command =
+            Command::new(export_name.to_owned()).map_err(|err| Error::GuestFunctionException {
+                function: export_name.to_owned(),
+                exception: format!("unusable gpio callback name: {err}"),
+            })?;
+        let sender = send_request_and_wait(CellHost::GetSri);
+
+        self.handle_command(&command, Some(payload), Some(sender), CommandOrigin::Local)
+    }
+
     /// Handles a Cell [`Event`] by processing it and propagating it to the loaded WASM module.
     ///
     /// A failing handler is run again, [`EVENT_RETRY_DELAY`] apart, until it succeeds or

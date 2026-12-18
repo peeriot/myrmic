@@ -109,11 +109,14 @@ pub(crate) enum CommandOrigin {
     /// handler's transaction once the handler succeeds, so a command whose
     /// handling failed is left queued and delivered again.
     Mailbox(cell_mailbox::CommandReceipt),
-    /// Raised by the host for the cell itself — a BLE result landing on the
-    /// callback it registered. Nothing to consume.
-    // The BLE backend is the only local raiser today, so without it nothing
-    // constructs this.
-    #[cfg_attr(not(feature = "ble-linux"), allow(dead_code))]
+    /// Raised by the host for the cell itself - a BLE result or GPIO watch
+    /// outcome landing on the callback it registered. Nothing to consume.
+    // The BLE and GPIO backends are the only local raisers today, so without
+    // either of them nothing constructs this.
+    #[cfg_attr(
+        not(any(feature = "ble-linux", feature = "gpio-linux")),
+        allow(dead_code)
+    )]
     Local,
 }
 

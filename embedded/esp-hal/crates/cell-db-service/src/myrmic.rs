@@ -52,7 +52,7 @@ fn intrinsic_tags(zid: ZenohIdProto) -> Vec<String> {
         tags.push(String::from(myrmic_tags::TAG_BLE));
     }
     // Add hardware capabilities
-    tags.push(String::from("gpio"));
+    tags.push(String::from(myrmic_tags::TAG_GPIO));
     // Found at boot, not by target: a C5-N4 module carries no PSRAM chip.
     if esp_heap::psram_size() > 0 {
         tags.push(String::from(myrmic_tags::TAG_PSRAM));

@@ -3,6 +3,7 @@
 //! The bodies live in `wasm_runtime` (the `service` module); the tasks stay in
 //! the binary so the embassy-executor version remains a firmware-side choice.
 
+use embassy_executor::Spawner;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Receiver, Sender};
 use esp_common::esp_radio_rtos_driver::queue::QueueHandle;
@@ -18,6 +19,7 @@ use esp_common::esp_watchdog::liveness::{Task, bump};
 #[embassy_executor::task]
 pub async fn wasm_request_handler(
     pins: Pins,
+    gpio_spawner: Spawner,
     db_requests: Sender<'static, CriticalSectionRawMutex, DbClientRequest, 1>,
     db_responses: Receiver<'static, CriticalSectionRawMutex, DbClientResponse, 1>,
     zenoh_requests: RequestsSender,
@@ -30,6 +32,7 @@ pub async fn wasm_request_handler(
     log::info!("Starting WASM request handler");
     wasm_runtime::async_request::request_handler(
         pins,
+        gpio_spawner,
         db_requests,
         db_responses,
         zenoh_requests,

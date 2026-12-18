@@ -20,6 +20,9 @@ use signal_layer_types::{DriverHealth, HealthEvent, SourceId};
 // atomics via critical-section on targets without hardware atomic support.
 pub use portable_atomic_util::Arc;
 
+mod outlet_lifetime;
+pub use outlet_lifetime::{OutletAction, OutletLifetime};
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -923,7 +926,7 @@ mod tests {
         );
     }
 
-    /// The ticket's concrete case (swarm#1315): `PwmDuty { duty: 0.5 }`
+    /// The ticket's concrete case (swarm#1315): `PwmDuty { power: true, duty: 0.5 }`
     /// encodes to 4 bytes whose first byte parses as `DigitalState`'s bool —
     /// before the strict decode this was accepted and switched the relay off.
     #[test]
@@ -932,7 +935,14 @@ mod tests {
 
         let slot: RetainedSlot<DigitalState> = RetainedSlot::new();
         let mut pwm_bytes = [0u8; 8];
-        let pwm_bytes = postcard::to_slice(&PwmDuty { duty: 0.5 }, &mut pwm_bytes).unwrap();
+        let pwm_bytes = postcard::to_slice(
+            &PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            &mut pwm_bytes,
+        )
+        .unwrap();
 
         let result = AnyWritable::write_bytes(&slot, Timestamp(1), pwm_bytes);
         assert!(
@@ -1087,14 +1097,30 @@ mod tests {
         );
 
         let mut buf = [0u8; 8];
-        let bytes = postcard::to_slice(&PwmDuty { duty: 0.5 }, &mut buf).unwrap();
+        let bytes = postcard::to_slice(
+            &PwmDuty {
+                power: true,
+                duty: 0.5,
+            },
+            &mut buf,
+        )
+        .unwrap();
         registry
             .get(handle)
             .unwrap()
             .write_bytes(Timestamp(3), bytes)
             .unwrap();
 
-        assert_eq!(FAN.read(), Some((Timestamp(3), PwmDuty { duty: 0.5 })));
+        assert_eq!(
+            FAN.read(),
+            Some((
+                Timestamp(3),
+                PwmDuty {
+                    power: true,
+                    duty: 0.5
+                }
+            ))
+        );
     }
 
     #[test]

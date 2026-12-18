@@ -109,6 +109,7 @@ cell-fuel-hog-logic
 cell-ff-receiver-logic
 cell-ff-sender-logic
 cell-gateway-mount-logic
+cell-gpio-loopback
 cell-nested-logic
 cell-no-init-logic
 cell-oob-logic

@@ -58,6 +58,12 @@ pub fn intrinsic(session: &Session) -> Vec<String> {
         // requiring `ble` is never placed on a node that cannot serve it.
         #[cfg(feature = "ble-linux")]
         tags.push(String::from(myrmic_tags::TAG_BLE));
+
+        // Advertised only when the gpio-cdev backend is compiled in, so a
+        // cell requiring `gpio` is never placed on a node that cannot serve
+        // it.
+        #[cfg(feature = "gpio-linux")]
+        tags.push(String::from(myrmic_tags::TAG_GPIO));
     }
 
     tags

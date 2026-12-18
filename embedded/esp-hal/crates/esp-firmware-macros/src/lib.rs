@@ -10,8 +10,8 @@
 //! names the binding `esp_hal::init` produces rather than a copy of it. Both
 //! follow from the same fact: claiming hardware moves individual fields out,
 //! and a partially-moved `Peripherals` can neither cross a function boundary
-//! nor be re-bound — but it can stay in scope. The boot sequence takes `PSRAM`,
-//! `TIMG0` and `FROM_CPU_INTR0` that way, `board!` takes the board's parts, and
+//! nor be re-bound — but it can stay in scope. The boot sequence takes `PSRAM`
+//! and `TIMG0` that way, `board!` takes the board's parts, and
 //! whatever is left is still there in the body.
 
 use proc_macro::TokenStream;
@@ -196,10 +196,7 @@ fn expand(f: &ItemFn) -> syn::Result<TokenStream2> {
                 let __esp_fw_timg0 = ::esp_firmware::esp_hal::timer::timg::TimerGroup::new(
                     #periph.TIMG0,
                 );
-                ::esp_firmware::esp_rtos::start(
-                    __esp_fw_timg0.timer0,
-                    #periph.FROM_CPU_INTR0,
-                );
+                ::esp_firmware::esp_rtos::start(__esp_fw_timg0.timer0);
                 ::esp_firmware::__boot_late();
 
                 #build_board

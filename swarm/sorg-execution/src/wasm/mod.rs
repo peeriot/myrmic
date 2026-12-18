@@ -62,7 +62,20 @@ impl WasmEnvironment {
             }
         });
 
-        let linker_cells = linker_for_cells(&engine, tap_client, live_tags)?;
+        // One shared GpioTable per environment, captured in the linker closures the
+        // same way tap_client is - opening the chip once and failing closed (every
+        // pin reported unsupported) rather than the chip being unavailable taking
+        // down the whole cell host.
+        #[cfg(feature = "gpio-linux")]
+        let gpio_table = Arc::new(host_functions::GpioTable::open());
+
+        let linker_cells = linker_for_cells(
+            &engine,
+            tap_client,
+            live_tags,
+            #[cfg(feature = "gpio-linux")]
+            &gpio_table,
+        )?;
 
         Ok(Self {
             engine,
@@ -78,9 +91,15 @@ fn linker_for_cells(
     engine: &Engine,
     tap_client: Arc<signal_layer_ipc::TapClient>,
     live_tags: &LiveTags,
+    #[cfg(feature = "gpio-linux")] gpio_table: &Arc<host_functions::GpioTable>,
 ) -> Result<Linker<CellState>> {
     let mut linker = Linker::new(engine);
-    link_cell_functions(&mut linker, live_tags)?;
+    link_cell_functions(
+        &mut linker,
+        live_tags,
+        #[cfg(feature = "gpio-linux")]
+        gpio_table,
+    )?;
     host_functions::link_tap_functions(&mut linker, Arc::clone(&tap_client))?;
     host_functions::link_outlet_functions(&mut linker, tap_client)?;
     Ok(linker)

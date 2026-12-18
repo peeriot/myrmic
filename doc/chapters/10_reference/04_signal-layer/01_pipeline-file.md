@@ -87,6 +87,7 @@ Wherever a `source:` or an `input:` is expected, one of these forms is accepted:
 | `<step id>` | the output of a step |
 | `<outlet name>.<status field>` | a read-back from a device that reports its state |
 | `<outlet name>.error` | faults from that outlet, as `OutletFault` |
+| `<outlet name>.arming` | the outlet's withdrawal state, as `OutletArming` (retained) |
 
 ## Payload types
 
@@ -99,9 +100,10 @@ These are the type names accepted in a tap's or outlet's `type` field.
 | `i32`, `i64` | signed values |
 | `bool` | on/off state, such as a contact read-back |
 | `DigitalState` | value for an on/off output |
-| `PwmDuty` | value for a duty-cycle output |
+| `PwmDuty` | power gate + duty for a duty-cycle output |
 | `ThresholdAlarm` | event from a threshold step |
 | `OutletFault` | event from an outlet's `.error` |
+| `OutletArming` | retained state from an outlet's `.arming`: whether the retained command stands, plus the device's inactivity period |
 | `HealthEvent` | a change of source health, on `_signal_layer_health` |
 | `DriverHealth` | current health of a source, on `_signal_layer_health.<source id>` |
 

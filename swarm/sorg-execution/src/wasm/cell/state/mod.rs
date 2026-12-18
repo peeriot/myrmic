@@ -26,6 +26,8 @@ pub use message_handler::MAX_TIMERS;
 
 #[cfg(feature = "ble-linux")]
 pub(crate) use ble::CellBle;
+#[cfg(feature = "gpio-linux")]
+pub(crate) use message_handler::GpioCallbackSink;
 
 #[cfg(feature = "ble-linux")]
 mod ble;
@@ -77,6 +79,8 @@ pub(crate) struct CellState {
     placement_error: Option<application::Error>,
     #[cfg(feature = "ble-linux")]
     ble: CellBle,
+    #[cfg(feature = "gpio-linux")]
+    gpio: GpioCallbackSink,
 }
 
 impl CellState {
@@ -111,6 +115,8 @@ impl CellState {
         );
         #[cfg(feature = "ble-linux")]
         let ble = CellBle::new(msg_handler.ble_sink());
+        #[cfg(feature = "gpio-linux")]
+        let gpio = msg_handler.gpio_sink();
         let state = Self {
             sri,
             gen_id,
@@ -125,6 +131,8 @@ impl CellState {
             current_span_context: None,
             verified_targets: HashSet::new(),
             placement_error: None,
+            #[cfg(feature = "gpio-linux")]
+            gpio,
             #[cfg(feature = "ble-linux")]
             ble,
         };
@@ -348,6 +356,20 @@ impl CellState {
     #[cfg(feature = "ble-linux")]
     pub(crate) fn ble(&self) -> &CellBle {
         &self.ble
+    }
+
+    /// The sink a GPIO watch's background task uses to deliver its result
+    /// back into this cell.
+    #[cfg(feature = "gpio-linux")]
+    pub(crate) fn gpio_sink(&self) -> GpioCallbackSink {
+        self.gpio.clone()
+    }
+
+    /// Records an armed GPIO watch's background task so it is aborted when this
+    /// cell is torn down.
+    #[cfg(feature = "gpio-linux")]
+    pub(crate) fn register_gpio_watch(&mut self, pin: u32, handle: tokio::task::AbortHandle) {
+        self.msg_handler.register_gpio_watch(pin, handle);
     }
 }
 

@@ -3,6 +3,7 @@
 use anyhow::Context as _;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -272,10 +273,7 @@ pub fn read_package_metadata<M>(
 where
     M: Default + DeserializeOwned,
 {
-    let content = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("unable to read: {}", manifest_path.display()))?;
-    let root: toml::Value = toml::from_str(&content)
-        .with_context(|| format!("unable to parse: {}", manifest_path.display()))?;
+    let root = parse_manifest(manifest_path)?;
 
     let Some(package) = root.get("package") else {
         return Ok(None);
@@ -342,6 +340,25 @@ fn apply_target_table(
         None => {}
     }
     Ok(())
+}
+
+/// The crate's `[features]` table: each feature with the features and optional
+/// dependencies it enables. Empty when the manifest declares none.
+pub fn read_features(manifest_path: &Path) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    match parse_manifest(manifest_path)?.get("features") {
+        Some(table) => table
+            .clone()
+            .try_into()
+            .with_context(|| format!("unable to parse [features]: {}", manifest_path.display())),
+        None => Ok(BTreeMap::new()),
+    }
+}
+
+fn parse_manifest(manifest_path: &Path) -> anyhow::Result<toml::Value> {
+    let content = std::fs::read_to_string(manifest_path)
+        .with_context(|| format!("unable to read: {}", manifest_path.display()))?;
+    toml::from_str(&content)
+        .with_context(|| format!("unable to parse: {}", manifest_path.display()))
 }
 
 /// Expects a `cargo build` invocation, and will add `"--message-format", "json-render-diagnostics"` to the command args,
@@ -546,6 +563,17 @@ mod tests {
         (dir, path)
     }
 
+    fn manifest_with(tail: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Cargo.toml");
+        std::fs::write(
+            &path,
+            format!("[package]\nname = \"fw\"\nversion = \"0.1.0\"\n{tail}"),
+        )
+        .unwrap();
+        (dir, path)
+    }
+
     fn read_for(path: &Path, cargo_target: &CargoTarget) -> anyhow::Result<Probe> {
         Ok(read_package_metadata::<Probe>(path, cargo_target)?.unwrap())
     }
@@ -600,5 +628,21 @@ mod tests {
         let (_dir, path) = crate_with(PER_TARGET);
         let err = format!("{:#}", read_for(&path, &CargoTarget::Auto).unwrap_err());
         assert!(err.contains("ambiguous"), "{err}");
+    }
+
+    #[test]
+    fn read_features_returns_the_features_table() {
+        let (_dir, path) = manifest_with(
+            "\n[features]\ndefault = [\"esp32c6\"]\nesp32c6 = [\"esp-firmware/esp32c6\"]\n",
+        );
+        let features = read_features(&path).unwrap();
+        assert_eq!(features["default"], ["esp32c6"]);
+        assert_eq!(features["esp32c6"], ["esp-firmware/esp32c6"]);
+    }
+
+    #[test]
+    fn read_features_is_empty_without_a_features_table() {
+        let (_dir, path) = manifest_with("");
+        assert!(read_features(&path).unwrap().is_empty());
     }
 }

@@ -69,10 +69,16 @@ use myrmic_sdk::Outlet;
 use myrmic_sdk::signal_layer::{DigitalState, PwmDuty};
 
 let fan = Outlet::resolve("fan1_duty")?.unwrap();
-fan.write_typed(&PwmDuty { duty: 0.5 })?;        // 50 % PWM on GPIO3
+fan.write_typed(&PwmDuty { power: true, duty: 0.5 })?;   // 50 % PWM on GPIO3
+fan.write_typed(&PwmDuty { power: false, duty: 0.0 })?;  // off: GPIO3 at 0 %
 let relay = Outlet::resolve("relay1_cmd")?.unwrap();
-relay.write_typed(&DigitalState { on: true })?;  // GPIO2 high
+relay.write_typed(&DigitalState { on: true })?;          // GPIO2 high
 ```
+
+With `hardware.min_duty` set on `fan1` (e.g. `0.2`), verify the gate against the floor: a
+powered `duty: 0.0` write scopes as 20 % (clamped up), while the `power: false` write reaches
+a flat 0 % immediately — off bypasses the floor and does not wait out
+`min_update_interval_ms`.
 
 The outlet names come from the pipeline, not the device ids: `actuators-demo` declares
 `relay1_cmd` and `fan1_duty` (see [`../pipelines/actuators-demo.yaml`](../pipelines/actuators-demo.yaml)).
@@ -97,6 +103,27 @@ not inferred from the write. Forcing a read/apply failure emits an `OutletFault`
 In the board manifest, give a second device the same GPIO as `relay1` (`out: 2`), then
 rebuild. Codegen (in `build.rs`) **fails** with "GPIO2 is claimed by both …" — the pin can be
 owned by the pipeline or the cell GPIO host function, never both (resolved at codegen time).
+
+## Test 6 — retained-command withdrawal (REQ-SIG-003-SEC-001)
+
+**Pipeline:** `feedback-demo` (declares the reserved `relay_arming` tap). A cell writes
+`relay_cmd` **once** and then stops writing — simulating a writer that was undeployed or
+crashed.
+
+- Before the write, `relay_arming` already reads `armed: false, inactivity_ms: 30000`.
+- GPIO14 asserts on the write; `relay_arming` reads `armed: true, inactivity_ms: 30000`.
+- After 30 s of silence (one write-interval of slack), GPIO14 **drops on its own**: the retained
+  command was withdrawn and the driver reverted. The firmware logs
+  `outlet command withdrawn: no write within 30000 ms`.
+- `relay_arming` now reads `armed: false` — also from a cell deployed *after* the withdrawal
+  (the tap is retained; that is the point).
+- Have the cell refresh the same value every second instead: the relay holds indefinitely —
+  an identical rewrite counts as a write.
+- Write again after a withdrawal: the relay re-asserts and `relay_arming` returns to
+  `armed: true`.
+
+Exercises the sink-task withdrawal path end to end on the digital driver; the PWM path shares
+the same `OutletLifetime` core and driver `revert()` contract.
 
 ---
 

@@ -58,7 +58,7 @@ Defaults to `$XDG_RUNTIME_DIR/myrmic/` when set, otherwise `<tempdir>/myrmic-<us
 
 `--tmp`
 
-Use an ephemeral in-memory database that is discarded when the runtime stops. Overrides any database directory set in the configuration file. Without this, the runtime uses a persistent database under the data folder, keyed by its stable node id.
+Use a temporary database in a new directory under `$TMPDIR` (`/tmp` unless `$TMPDIR` says otherwise), deleted when the runtime stops. It is on disk unless `/tmp` is a RAM disk; for a database in RAM, start the runtime with `TMPDIR=/dev/shm`. Overrides any database directory set in the configuration file. Without this, the runtime uses a persistent database under the data folder, keyed by its stable node id.
 
 `-v` / `--verbose`
 
@@ -87,7 +87,7 @@ myrmic runtimes start --tag my-tag-1 --tag my-tag-2
 myrmic runtimes start ./my-runtime.yml
 ```
 
-4. Start a throwaway runtime with an in-memory database:
+4. Start a throwaway runtime with a temporary database:
 
 ```bash
 myrmic runtimes start --tmp
