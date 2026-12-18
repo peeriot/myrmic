@@ -14,36 +14,21 @@ use embassy_futures::block_on;
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Timer, with_timeout};
-use zenoh_protocol::core::ZenohIdProto;
 use zenoh_protocol::network::{DeclareBody, NetworkBody, NetworkMessage};
 
 use zenoh_nano::dispatch::{Dispatch, SubscriberPool};
-use zenoh_nano::link::{PipeLink, PipeLinkReceive, PipeLinkSend, PipeRead, PipeWrite};
-use zenoh_nano::network::Network;
+use zenoh_nano::link::PipeLink;
+use zenoh_nano::ops::Locality;
 use zenoh_nano::ops::get::{Get, GetResult};
 use zenoh_nano::ops::publish::Publisher;
 use zenoh_nano::ops::queryable::Queryable;
 use zenoh_nano::ops::subscribe::Subscriber;
-use zenoh_nano::rng::{RandomSource, RngCore};
+use zenoh_nano::rng::RandomSource;
 use zenoh_nano::session::{Session, SessionError, SessionResources};
 
-struct TestRng;
+use self::common::{TestRng, bytes, connect_pipes, rng_guard, with_session_pair};
 
-impl RngCore for TestRng {
-    fn next_u32(&mut self) -> u32 {
-        rand::rng().next_u32()
-    }
-    fn next_u64(&mut self) -> u64 {
-        rand::rng().next_u64()
-    }
-    fn fill_bytes(&mut self, dst: &mut [u8]) {
-        rand::rng().fill_bytes(dst);
-    }
-}
-
-fn bytes(buf: &zenoh_nano::buffers::ZBuf) -> Vec<u8> {
-    buf.to_zslice().as_slice().to_vec()
-}
+mod common;
 
 /// Runs `test`, a test with no session runner, and fails it rather than hang if it sends more
 /// outgoing messages than their queue holds
@@ -79,66 +64,14 @@ fn redeclared(pool: &SubscriberPool) -> Vec<(&'static str, String)> {
     consumers
 }
 
-/// `RandomSource` is a process-wide singleton that panics on double-init, so tests that build a
-/// transport must not create one concurrently. Serialize them (nextest already isolates by process;
-/// this also makes `cargo test`'s threaded runner safe). Held until the caller's `RandomSource` is
-/// dropped.
-fn rng_guard() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// Exhaustively exercise the dispatcher end-to-end over a pipe-connected session pair.
 ///
 /// Everything runs inside a single `block_on` so the global `RandomSource` is created and dropped
 /// exactly once (it is a process-wide singleton).
 #[test]
 fn dispatcher_end_to_end() {
-    let _ = env_logger::builder().is_test(true).try_init();
-    let _rng_guard = rng_guard();
-
-    let mut rng_impl = TestRng;
-    let rng = RandomSource::new(&mut rng_impl);
-
     // A publishes / answers queries; B subscribes / queries.
-    let res_a: SessionResources = SessionResources::new();
-    let res_b: SessionResources = SessionResources::new();
-    let pool_a: SubscriberPool = SubscriberPool::new();
-    let pool_b: SubscriberPool = SubscriberPool::new();
-
-    let mut pipe1: PipeLink = PipeLink::new();
-    let mut pipe2: PipeLink = PipeLink::new();
-    let (pipe1_read, pipe1_write) = pipe1.split();
-    let (pipe2_read, pipe2_write) = pipe2.split();
-
-    block_on(async {
-        let connect = Network::connect(
-            PipeLinkReceive::new(PipeRead::new(pipe1_read), 100),
-            PipeLinkSend::new(PipeWrite::new(pipe2_write), 100),
-            Duration::from_secs(30),
-            rng.clone(),
-            ZenohIdProto::rand(),
-        );
-        let accept = Network::accept(
-            PipeLinkReceive::new(PipeRead::new(pipe2_read), 100),
-            PipeLinkSend::new(PipeWrite::new(pipe1_write), 100),
-            Duration::from_secs(30),
-            rng,
-            ZenohIdProto::rand(),
-        );
-        let (net_a, net_b) = join(connect, accept).await;
-        let net_a = net_a.unwrap();
-        let net_b = net_b.unwrap();
-
-        let (sess_a, mut run_a) = Session::new(&res_a, &pool_a);
-        let (sess_b, mut run_b) = Session::new(&res_b, &pool_b);
-
-        // Keep both session transports pumping for the duration of the test logic.
-        let run_a_f = async { run_a.run(net_a).await.expect("session runner A failed") };
-        let run_b_f = async { run_b.run(net_b).await.expect("session runner B failed") };
-        let runners = join(run_a_f, run_b_f);
-
+    with_session_pair(async |sess_a, sess_b| {
         let a_side = async {
             let mut publisher = Publisher::declare(sess_a, "foo/1").await.unwrap();
             let mut queryable = Queryable::declare(sess_a, "q/x").await.unwrap();
@@ -211,17 +144,14 @@ fn dispatcher_end_to_end() {
             assert!(exhausted, "subscriber pool never reported exhaustion");
         };
 
-        // The test logic finishes; the runners loop forever, so select drops them once we're done.
-        match select(join(a_side, b_side), runners).await {
-            Either::First(((), ())) => {}
-            Either::Second(_) => panic!("a session runner exited before the test finished"),
-        }
+        join(a_side, b_side).await;
     });
 }
 
 /// The re-declaration set the session runner drains on (re)connect is built from the routing table
-/// by `collect_redeclares`. Assert it covers every registered subscriber and queryable (and shrinks
-/// when a consumer is dropped). No transport is needed, so this is fully deterministic.
+/// by `collect_redeclares`. Assert it covers every registered subscriber and queryable that admits
+/// remote traffic, skips the session-local ones (which must never be declared to the router), and
+/// shrinks when a consumer is dropped. No transport is needed, so this is fully deterministic.
 #[test]
 fn collect_redeclares_covers_registered_consumers() {
     let res: SessionResources = SessionResources::new();
@@ -233,18 +163,37 @@ fn collect_redeclares_covers_registered_consumers() {
         let sub_a = Subscriber::declare(sess, "a/*").await.unwrap();
         let _sub_b = Subscriber::declare(sess, "b").await.unwrap();
         let _queryable = Queryable::declare(sess, "q/x").await.unwrap();
+        let _local_sub = Subscriber::declare_with_allowed_origin(sess, "c", Locality::SessionLocal)
+            .await
+            .unwrap();
+        let _local_queryable =
+            Queryable::declare_with_allowed_origin(sess, "q/local", Locality::SessionLocal)
+                .await
+                .unwrap();
 
-        // Two subscribers + one queryable must all be re-declared; the get path is not persistent
-        // and never appears here.
+        // Two subscribers + one queryable must all be re-declared; the session-local consumers and
+        // the get path (not persistent) never appear here.
         let mut redeclares = Vec::new();
         pool.collect_redeclares(&mut redeclares);
         assert_eq!(redeclares.len(), 3, "expected 2 subscribers + 1 queryable");
+
+        // A remote-only subscriber still talks to the router, so it is re-declared.
+        let _remote_sub = Subscriber::declare_with_allowed_origin(sess, "d", Locality::Remote)
+            .await
+            .unwrap();
+        let mut redeclares = Vec::new();
+        pool.collect_redeclares(&mut redeclares);
+        assert_eq!(
+            redeclares.len(),
+            4,
+            "expected the remote-only subscriber too"
+        );
 
         // Dropping a subscriber frees its slot and removes it from the re-declare set.
         drop(sub_a);
         let mut redeclares = Vec::new();
         pool.collect_redeclares(&mut redeclares);
-        assert_eq!(redeclares.len(), 2);
+        assert_eq!(redeclares.len(), 3);
     });
 }
 
@@ -494,26 +443,7 @@ fn subscription_survives_reconnect() {
             let pool_a: SubscriberPool = SubscriberPool::new();
             let mut pipe1: PipeLink = PipeLink::new();
             let mut pipe2: PipeLink = PipeLink::new();
-            let (p1r, p1w) = pipe1.split();
-            let (p2r, p2w) = pipe2.split();
-
-            let connect = Network::connect(
-                PipeLinkReceive::new(PipeRead::new(p1r), 100),
-                PipeLinkSend::new(PipeWrite::new(p2w), 100),
-                Duration::from_secs(30),
-                rng.clone(),
-                ZenohIdProto::rand(),
-            );
-            let accept = Network::accept(
-                PipeLinkReceive::new(PipeRead::new(p2r), 100),
-                PipeLinkSend::new(PipeWrite::new(p1w), 100),
-                Duration::from_secs(30),
-                rng.clone(),
-                ZenohIdProto::rand(),
-            );
-            let (net_a, net_b) = join(connect, accept).await;
-            let net_a = net_a.unwrap();
-            let net_b = net_b.unwrap();
+            let (net_a, net_b) = connect_pipes(&mut pipe1, &mut pipe2, &rng).await;
 
             let (sess_a, mut run_a) = Session::new(&res_a, &pool_a);
 
