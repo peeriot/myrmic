@@ -62,11 +62,15 @@ Asking for a pin only checks that the node offers it. The pin is never reserved,
 
 A read reports the level at that moment. A write returns once the node has written the pin, and the driven level holds until the next write or toggle. A toggle flips the driven level and reports the level it ended up at.
 
+On Linux, a write or toggle claims the pin as an output for the cell that made it, and the claim lasts until the cell reads or watches the pin itself or the cell is removed (deleted, moved to another node, or crashed). When the cell is removed, the pin is released: a pin that was an input before the cell drove it goes back to being an input, and a pin that was already an output is left at the level the cell last drove. A newer deployment of the same cell takes the claim over; if that deployment fails, the claim goes back to the deployment still running.
+
 A watch is one-shot and non-blocking: `watch` registers a callback and returns at once, without waiting for the trigger. The host invokes the named callback exactly once, with the pin's level at the moment the trigger fired. A level trigger (`Trigger::Low`/`Trigger::High`) fires immediately if the pin is already at that level; an edge trigger (`Trigger::Rising`/`Trigger::Falling`/`Trigger::Any`) always waits for the transition, even if the pin is already at the level the edge would produce. To keep observing a pin, arm a new watch from inside the callback that just fired.
 
 ### Errors
 
 A read, a write, a toggle, or arming a watch fails when the node does not offer the pin. Only one watch can be armed on a given pin at a time - arming a second one before the first fires fails, as does any read, write, or toggle on a pin with a watch pending, since the host holds it until the watch resolves.
+
+On Linux, a pin that one cell drives is not available to any other cell: another cell's read, write, toggle, or watch on it fails until the driving cell is removed.
 
 ### Limits
 

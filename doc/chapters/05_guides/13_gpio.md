@@ -85,6 +85,8 @@ let Some(pin) = Gpio4::try_get() else {
 
 Claiming a pin does not reserve it - nothing stops another part of the cell claiming the same `GpioN` again. It is a handle to talk to the host about that pin, not an exclusive lock.
 
+> **Note:** On Linux, a pin is not shared between cells: once a cell drives a pin, any other cell's read, write, toggle, or watch on it fails until the driving cell is removed. Removing the cell (deleting it, or moving it to another node) releases the pins it drove.
+
 ## Read and drive a pin
 
 `GpioN` implements the standard `embedded-hal` digital I/O traits, so a pin is read and driven the same way as with any other `embedded-hal`-based crate.

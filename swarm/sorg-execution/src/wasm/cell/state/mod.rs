@@ -371,6 +371,16 @@ impl CellState {
     pub(crate) fn register_gpio_watch(&mut self, pin: u32, handle: tokio::task::AbortHandle) {
         self.msg_handler.register_gpio_watch(pin, handle);
     }
+
+    /// Makes sure the GPIO output claims this cell holds in `table` are
+    /// released when the cell is torn down.
+    #[cfg(feature = "gpio-linux")]
+    pub(crate) fn track_gpio_outputs(
+        &mut self,
+        table: &std::sync::Arc<crate::wasm::host_functions::GpioTable>,
+    ) {
+        self.msg_handler.track_gpio_outputs(table);
+    }
 }
 
 impl crate::wasm::host_functions::CellIdentity for CellState {
