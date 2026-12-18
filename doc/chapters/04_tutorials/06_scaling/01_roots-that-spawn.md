@@ -15,6 +15,8 @@ myrmic runtimes start -n node3 --tag sectorB --detached
 myrmic runtimes start -n node4 --tag sectorB --detached
 ```
 
+The first runtime listens on port 7447. Each further one on the same machine warns that the port is in use and takes a random one, which is fine here.
+
 Give them a few seconds to find each other:
 
 ```bash

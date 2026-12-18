@@ -1,5 +1,7 @@
 use introspection_client::v1::Client;
+use introspection_common::v1::TOPIC_NODE_STATUS;
 use test_framework::enable_test_logging;
+use test_framework::wait_for_value;
 use test_framework::{
     in_process,
     overlay::MulticastGroup,
@@ -170,5 +172,48 @@ async fn own_status() -> anyhow::Result<()> {
     assert_plugin_configured(plugins, "introspection");
     assert_plugin_configured(plugins, "orchestration");
     assert_plugin_configured(plugins, "db");
+    Ok(())
+}
+
+/// A node that never answers must not cost the caller the answers of the others.
+#[test_framework::test]
+async fn a_silent_node_keeps_the_other_answers() -> anyhow::Result<()> {
+    enable_test_logging("debug");
+
+    // Arrange - one node that answers, and a session that takes the query and never replies
+    let group = MulticastGroup::new_local();
+    let node = in_process::StoppedRt::new(&group).db().start().await?;
+
+    let silent = zenoh::open(group.get_zenoh_config())
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to open a zenoh session: {err}"))?;
+    let queries = silent
+        .declare_queryable(TOPIC_NODE_STATUS)
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to declare the silent queryable: {err}"))?;
+
+    let mut config = group.get_zenoh_config();
+    config
+        .insert_json5("queries_default_timeout", "1000")
+        .map_err(|err| anyhow::anyhow!("failed to set the query timeout: {err}"))?;
+    let session = zenoh::open(config)
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to open a zenoh session: {err}"))?;
+    let client = Client::new(session).await;
+
+    // Act - query until the silent session got one; held, so it stays unanswered
+    let mut held = vec![];
+    let status = wait_for_value! { what: "a status query that reached both nodes";
+        let status = client.swarm_status().await?;
+        let before = held.len();
+        while let Ok(Some(query)) = queries.try_recv() {
+            held.push(query);
+        }
+        (held.len() > before && !status.is_empty()).then_some(status)
+    }?;
+
+    // Assert
+    assert_eq!(1, status.len());
+    assert_eq!(node.get_zid(), status[0].id);
     Ok(())
 }

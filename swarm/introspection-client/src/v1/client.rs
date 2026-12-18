@@ -1,13 +1,13 @@
 use std::future::Future;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
 use introspection_common::v1::{
     NodeStatus, ParticipantInfo, TOPIC_NODE_STATUS, topic_current_nodes, topic_node_join,
     topic_node_leave,
 };
 
-use tracing::error;
+use tracing::{error, warn};
 use zenoh::{Session, config::ZenohId, query::ConsolidationMode};
 
 pub struct Client {
@@ -22,6 +22,8 @@ impl Client {
         Self { session, id }
     }
 
+    /// The status of every node that answered. A node that stays silent until the
+    /// query times out is missing from the result, it doesn't fail the call.
     pub async fn swarm_status(&self) -> Result<Vec<NodeStatus>> {
         let mut node_statuses = self.query_node_statuses().await?;
         remove_connecting_node(&mut node_statuses, &self.id);
@@ -96,13 +98,12 @@ impl Client {
                         .context("deserializing node status")?;
                     node_statuses.push(node_status);
                 }
-                Err(err_payload) => {
-                    let err_msg = err_payload
-                        .payload()
-                        .try_to_string()
-                        .context("reading err reply")?;
-                    bail!("failed getting swarm status: {err_msg}");
-                }
+                // zenoh reports a node that didn't answer in time this way, without naming it. The
+                // other answers still hold.
+                Err(err) => warn!(
+                    "a node gave no status: {}",
+                    err.payload().try_to_string().unwrap_or_default()
+                ),
             }
         }
 
@@ -240,8 +241,8 @@ pub async fn declare_participant(session: &Session, info: ParticipantInfo) -> Re
     tokio::task::spawn(async move {
         while let Ok(query) = queryable.recv_async().await {
             let status = NodeStatus::of_session(&session, Some(info.clone()), vec![]).await;
-            // Never `reply_err` here: consumers treat one error reply as a
-            // failure of the whole status query.
+            // Never `reply_err` here: older consumers treat one error reply as
+            // a failure of the whole status query.
             match serde_json::to_vec(&status) {
                 Ok(payload) => {
                     if let Err(err) = query.reply(query.key_expr(), payload).await {

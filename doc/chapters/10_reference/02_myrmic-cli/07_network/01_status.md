@@ -27,6 +27,8 @@ Since the swarm uses [Zenoh](https://zenoh.io) for messaging, runtimes appear as
 
 In a terminal the listing is live: it refreshes every `--interval` until interrupted with Ctrl+C, and the last state stays on screen afterwards. A node that joins fades in green; a node that leaves fades out struck through in red before its row goes. If a refresh fails, the previous listing stays up and the error is shown above it until the next refresh succeeds.
 
+A runtime that is registered in the swarm but does not answer is still listed, and named again below the table with `No answer from`. It may be overloaded, cut off from the network, or stopped without leaving the swarm. Boards never answer this query, so they are not named there. With a runtime that stays silent, the listing takes as long as the query timeout (`--timeout`).
+
 When the output is not a terminal (piped into another command, say) the listing is printed once, as if `--once` had been given.
 
 ## Options
