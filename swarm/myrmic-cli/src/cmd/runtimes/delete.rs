@@ -78,60 +78,72 @@ pub fn handle(ctx: &Ctx, cmd: Delete) -> anyhow::Result<()> {
         anyhow::bail!("no runtimes at {}", pid_path.display());
     };
 
-    let mut filtered = vec![];
-    while let Some(name) = names.pop() {
-        let pos = all_pids
+    // A name that fails does not keep the others from being stopped. The caller
+    // reports the error returned here, so report the ones before it.
+    let mut failure = None;
+    for name in &names {
+        let position = all_pids
             .iter()
             .position(|pid| pid.file_stem() == name.as_str());
 
-        let Some(pos) = pos else {
-            anyhow::bail!("no runtime {name:?} found in {}", pid_path.display());
+        let result = match position {
+            Some(position) => stop(ctx, &all_pids.swap_remove(position), signal),
+            None => Err(anyhow::anyhow!(
+                "no runtime {name:?} found in {}",
+                pid_path.display()
+            )),
         };
 
-        let pid = all_pids.swap_remove(pos);
-        filtered.push(pid);
+        if let Err(err) = result
+            && let Some(previous) = failure.replace(err)
+        {
+            crate::error!(ctx, "{}", crate::format_error(&previous));
+        }
     }
-    let pids = filtered;
 
-    for pid in pids {
-        match pid.send_signal(signal.number())? {
-            SignalOutcome::Sent(p) => {
-                crate::info!(
-                    &ctx,
-                    "sent {} to runtime {:?} (pid {p})",
-                    signal.name(),
-                    pid.file_stem()
-                );
-                wait_for_exit(&pid, p)?;
-            }
-            SignalOutcome::Unreachable => {
-                anyhow::bail!(
-                    "runtime {:?} is running in another pid namespace; stop it from there",
-                    pid.file_stem()
-                );
-            }
-            SignalOutcome::Stale => {
+    failure.map_or(Ok(()), Err)
+}
+
+/// Signal a runtime and wait for it to exit, or remove the PID file of one that
+/// is already gone.
+fn stop(ctx: &Ctx, pid: &Pid, signal: Signal) -> anyhow::Result<()> {
+    match pid.send_signal(signal.number())? {
+        SignalOutcome::Sent(p) => {
+            crate::info!(
+                ctx,
+                "sent {} to runtime {:?} (pid {p})",
+                signal.name(),
+                pid.file_stem()
+            );
+            wait_for_exit(pid, p)?;
+        }
+        SignalOutcome::Unreachable => {
+            anyhow::bail!(
+                "runtime {:?} is running in another pid namespace; stop it from there",
+                pid.file_stem()
+            );
+        }
+        SignalOutcome::Stale => {
+            crate::warn!(
+                ctx,
+                "runtime {:?} is not running; removing stale pid file {}",
+                pid.file_stem(),
+                pid.path.display()
+            );
+            if let Err(err) = pid.remove() {
                 crate::warn!(
                     ctx,
-                    "runtime {:?} is not running; removing stale pid file {}",
-                    pid.file_stem(),
-                    pid.path.display()
-                );
-                if let Err(err) = pid.remove() {
-                    crate::warn!(
-                        ctx,
-                        "failed to remove stale pid file {}: {err}",
-                        pid.path.display()
-                    );
-                }
-            }
-            SignalOutcome::NotFound => {
-                anyhow::bail!(
-                    "no runtime {:?} (pid file {} not found)",
-                    pid.file_stem(),
+                    "failed to remove stale pid file {}: {err}",
                     pid.path.display()
                 );
             }
+        }
+        SignalOutcome::NotFound => {
+            anyhow::bail!(
+                "no runtime {:?} (pid file {} not found)",
+                pid.file_stem(),
+                pid.path.display()
+            );
         }
     }
 

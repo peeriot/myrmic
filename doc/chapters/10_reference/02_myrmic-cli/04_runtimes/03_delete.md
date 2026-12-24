@@ -17,6 +17,8 @@ Only runtimes on this machine, started by the same user, can be stopped: the com
 
 If a runtime process is gone but its PID file remains, the stale file is removed and a warning is printed.
 
+If a NAME does not exist or its runtime cannot be stopped, the command still stops the others, reports each failure, and exits with an error.
+
 ## Options
 `--signal SIGNAL`
 
